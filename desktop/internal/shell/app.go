@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +21,20 @@ import (
 	"vsummary/desktop/internal/download"
 	"vsummary/desktop/internal/runtime"
 )
+
+// FileDropPayload is the payload of the vsummary:file-drop page event.
+type FileDropPayload struct {
+	Paths  []string `json:"paths"`
+	Source string   `json:"source"` // "drop" | "launch"
+}
+
+var fileDropEvent = mygo.NewEvent[FileDropPayload]("vsummary:file-drop")
+
+var downloadSavedEvent = mygo.NewEvent[download.SavedDownload]("vsummary:download-saved")
+
+// dropEmitFunc delivers one drop payload. Tests replace it because a real
+// mygo.Window cannot be built without a running app.
+type dropEmitFunc func(payload FileDropPayload) error
 
 // Options configures the shell.
 type Options struct {
@@ -73,6 +89,16 @@ type App struct {
 	// splashStageEval overrides how a stage write reaches the page. Its zero
 	// value means "evaluate in the window's WebView"; only tests set it.
 	splashStageEval splashStageEvalFunc
+
+	// dropMu guards dropReady and pendingDrop. A drop that arrives before the
+	// app page finished loading is buffered so the startup gesture is not lost.
+	dropMu      sync.Mutex
+	dropReady   bool
+	pendingDrop *FileDropPayload
+	// dropEmit is only set by tests.
+	dropEmit dropEmitFunc
+	// showWindow is only set by tests; nil means App.ShowWindow.
+	showWindow func()
 
 	supMu sync.Mutex
 	sup   *runtime.Supervisor
@@ -150,9 +176,27 @@ func (a *App) onReady() {
 		win.Hide()
 		a.opts.Log.Printf("main window hidden to tray")
 	})
+	win.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if e == nil {
+			return
+		}
+		a.EmitDroppedPaths(e.Paths, "drop")
+	})
 
 	page := win.Page()
-	download.New(a.opts.DownloadsDir, a.opts.Log).Attach(page)
+	handler := download.New(a.opts.DownloadsDir, a.opts.Log)
+	handler.OnSaved = func(saved download.SavedDownload) {
+		a.opts.Log.Printf("download: saved event path=%q dir=%q bytes=%d", saved.Path, saved.Dir, saved.Bytes)
+		win := a.windowSnapshot()
+		if win == nil || win.IsDestroyed() {
+			a.opts.Log.Printf("download: window is gone; dropping saved event for %q", saved.Path)
+			return
+		}
+		if err := downloadSavedEvent.Emit(win, saved); err != nil {
+			a.opts.Log.Printf("download: emit saved event for %q failed: %v", saved.Path, err)
+		}
+	}
+	handler.Attach(page)
 	page.LoadHTML(assets.SplashHTML, "")
 
 	if !a.opts.NoTray {
@@ -180,10 +224,120 @@ func (a *App) ShowWindow() {
 	win.Focus()
 }
 
-func (a *App) page() *mygo.Page {
+func (a *App) windowSnapshot() *mygo.Window {
 	a.winMu.Lock()
-	win := a.win
-	a.winMu.Unlock()
+	defer a.winMu.Unlock()
+	return a.win
+}
+
+// NormalizeDroppedPaths trims, drops empty entries, cleans and de-duplicates
+// dropped paths, keeping the first occurrence order.
+func NormalizeDroppedPaths(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(paths))
+	normalized := make([]string, 0, len(paths))
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		path = filepath.Clean(path)
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		normalized = append(normalized, path)
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
+}
+
+// EmitDroppedPaths publishes dropped or launched paths to the page. Before the
+// app page is ready only the newest batch is buffered; the page pulls it with
+// ConsumePendingDrop once its listeners are registered. Empty input just shows
+// the window when one exists.
+func (a *App) EmitDroppedPaths(paths []string, source string) {
+	if source == "" {
+		source = "drop"
+	}
+	normalized := NormalizeDroppedPaths(paths)
+	if len(normalized) == 0 {
+		a.showWindowIfExists()
+		return
+	}
+	payload := FileDropPayload{Paths: normalized, Source: source}
+
+	a.dropMu.Lock()
+	if !a.dropReady {
+		a.pendingDrop = &payload
+		a.dropMu.Unlock()
+		a.showWindowIfExists()
+		return
+	}
+	a.dropMu.Unlock()
+	a.sendDrop(payload)
+}
+
+// ConsumePendingDrop marks the page ready and atomically takes the pending
+// drop (newest batch wins). It returns nil when nothing is pending.
+func (a *App) ConsumePendingDrop() *FileDropPayload {
+	a.dropMu.Lock()
+	a.dropReady = true
+	payload := a.pendingDrop
+	a.pendingDrop = nil
+	a.dropMu.Unlock()
+	return payload
+}
+
+// showWindowIfExists raises the window, but never schedules a deferred show:
+// on a cold start the window does not exist yet and OnReadyToShow must be the
+// only thing that makes it visible.
+func (a *App) showWindowIfExists() {
+	if a.windowSnapshot() == nil {
+		return
+	}
+	if a.showWindow != nil {
+		a.showWindow()
+		return
+	}
+	a.ShowWindow()
+}
+
+// resetDropReadiness makes drops buffer again while the page is rebuilt.
+func (a *App) resetDropReadiness() {
+	a.dropMu.Lock()
+	a.dropReady = false
+	a.dropMu.Unlock()
+}
+
+func (a *App) sendDrop(payload FileDropPayload) {
+	if a.dropEmit != nil {
+		if err := a.dropEmit(payload); err != nil {
+			a.opts.Log.Printf("file-drop: emit failed: %v", err)
+		}
+		return
+	}
+	win := a.windowSnapshot()
+	if win == nil || win.IsDestroyed() {
+		a.opts.Log.Printf("file-drop: window is gone; buffering %d path(s)", len(payload.Paths))
+		a.dropMu.Lock()
+		a.pendingDrop = &payload
+		a.dropMu.Unlock()
+		return
+	}
+	if err := fileDropEvent.Emit(win, payload); err != nil {
+		a.opts.Log.Printf("file-drop: emit %d path(s) failed: %v", len(payload.Paths), err)
+		return
+	}
+	a.opts.Log.Printf("file-drop: emitted %d path(s) source=%s", len(payload.Paths), payload.Source)
+}
+
+func (a *App) page() *mygo.Page {
+	win := a.windowSnapshot()
 	if win == nil || win.IsDestroyed() {
 		return nil
 	}
@@ -328,6 +482,8 @@ func (a *App) showSplash() {
 	// The reload resets #stage to its default line: retire writers from the
 	// previous round so none of them repaints the old stage over the new page.
 	a.invalidateSplashStage()
+	// The page is being rebuilt: buffer new drops until it pulls again.
+	a.resetDropReadiness()
 	if p := a.page(); p != nil {
 		p.LoadHTML(assets.SplashHTML, "")
 	}
@@ -439,6 +595,8 @@ func (a *App) showError(cause error) {
 	// The error page replaces the splash: retire stage writers first so a
 	// delayed update cannot repaint a line over the failure page.
 	a.invalidateSplashStage()
+	// The app page is not (or no longer) there: buffer new drops for a retry.
+	a.resetDropReadiness()
 	p := a.page()
 	if p == nil {
 		return

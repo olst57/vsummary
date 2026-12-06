@@ -1,4 +1,8 @@
-export function createLocalWorkspaceApi(coreApi){const {fetchJson,toProgressSnapshot,loadProviderUsage}=coreApi;
+import { desktopBridge as defaultDesktopBridge } from "../desktop/desktopBridge.js";
+
+export function createLocalWorkspaceApi(coreApi, options = {}){const {fetchJson,toProgressSnapshot,loadProviderUsage}=coreApi;
+const bridge = options.desktopBridge ?? defaultDesktopBridge;
+const isDesktopShell = () => Boolean(bridge?.isDesktop?.());
 
 
 async function loadApplicationUpdateStatus() {
@@ -21,7 +25,13 @@ async function scheduleApplicationUpdate() {
   return { targetVersion: payload.target_version, restartAfterSeconds: payload.restart_after_seconds };
 }
 
-const selectLegacyMigrationSource = () => fetchJson("/api/legacy-migration/select-source", { method: "POST" });
+async function selectLegacyMigrationSource() {
+  if (isDesktopShell()) {
+    const directory = await bridge.pickDirectory("选择旧版 VSummary 数据目录");
+    return { path: directory ?? null };
+  }
+  return fetchJson("/api/legacy-migration/select-source", { method: "POST" });
+}
 
 const inspectLegacyMigration = (path, convertHardlinks = false) => fetchJson("/api/legacy-migration/inspect", {
   method: "POST",
@@ -147,13 +157,49 @@ const cancelFasterWhisperModelDownload = (provider, modelId) => fetchJson(`/api/
 const subscribeRagModelDownloadProgress = (modelKey, listener) => subscribeProgress(`/api/rag/models/${encodeURIComponent(modelKey)}/download/progress`, listener, "RAG 模型下载进度连接已中断");
 const subscribeFasterWhisperModelDownloadProgress = (provider, modelId, listener) => subscribeProgress(`/api/asr/${encodeURIComponent(provider)}/models/${encodeURIComponent(modelId)}/download/progress`, listener, "模型下载进度连接已中断");
 
+async function inspectLocalMediaPaths(sourcePaths) {
+  const payload = await fetchJson("/api/import/local/inspect-paths", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_paths: Array.isArray(sourcePaths) ? sourcePaths : [] }) });
+  return {
+    sourcePaths: Array.isArray(payload.source_paths) ? payload.source_paths.filter((path) => typeof path === "string" && path) : [],
+    hardlinkAvailable: payload.hardlink_available !== false,
+    incompatibleSourceNames: Array.isArray(payload.incompatible_source_names) ? payload.incompatible_source_names.filter((name) => typeof name === "string" && name) : [],
+  };
+}
+
 async function selectLocalMedia() {
+  if (isDesktopShell()) {
+    const pickedPaths = await bridge.pickMediaFiles();
+    if (!Array.isArray(pickedPaths) || !pickedPaths.length) {
+      return { sourcePaths: [], hardlinkAvailable: true, incompatibleSourceNames: [] };
+    }
+    return inspectLocalMediaPaths(pickedPaths);
+  }
   const payload = await fetchJson("/api/import/local/select", { method: "POST" });
   return { sourcePaths: Array.isArray(payload.source_paths) ? payload.source_paths.filter((path) => typeof path === "string" && path) : [], hardlinkAvailable: payload.hardlink_available !== false };
 }
 
-const relinkExternalVideo = (seriesId, videoId) => fetchJson(`/api/videos/${encodeURIComponent(seriesId)}/${encodeURIComponent(videoId)}/relink`, { method: "POST" });
-const relinkSeriesFromFolder = (seriesId, videoId = null) => fetchJson(`/api/series/${encodeURIComponent(seriesId)}/relink-folder${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ""}`, { method: "POST" });
+const relinkExternalVideo = async (seriesId, videoId) => {
+  const url = `/api/videos/${encodeURIComponent(seriesId)}/${encodeURIComponent(videoId)}/relink`;
+  if (!isDesktopShell()) {
+    return fetchJson(url, { method: "POST" });
+  }
+  const sourcePath = await bridge.pickSingleMediaFile("重新链接媒体文件");
+  if (!sourcePath) {
+    return { relinked: false, relinked_count: 0 };
+  }
+  return fetchJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_path: sourcePath }) });
+};
+const relinkSeriesFromFolder = async (seriesId, videoId = null) => {
+  const url = `/api/series/${encodeURIComponent(seriesId)}/relink-folder${videoId ? `?video_id=${encodeURIComponent(videoId)}` : ""}`;
+  if (!isDesktopShell()) {
+    return fetchJson(url, { method: "POST" });
+  }
+  const directory = await bridge.pickDirectory("选择媒体所在文件夹（按文件名自动匹配）");
+  if (!directory) {
+    return { relinked: false, relinked_count: 0 };
+  }
+  return fetchJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ directory }) });
+};
 const importLocalSeries = (seriesTitle, sourcePaths, storageMode) => fetchJson("/api/import/local/series/from-paths", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ series_title: seriesTitle, source_paths: sourcePaths, storage_mode: storageMode }) });
 const importLocalPlaygroundVideos = (sourcePaths) => fetchJson("/api/import/local/playground/from-paths", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_paths: sourcePaths }) });
 const importLocalSeriesVideos = (seriesId, sourcePaths) => fetchJson(`/api/import/local/series/${encodeURIComponent(seriesId)}/from-paths`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_paths: sourcePaths }) });
@@ -197,5 +243,5 @@ function subscribeProgress(path, listener, connectionErrorMessage) {
 }
 async function withTimeout(milliseconds, operation) { const controller = new AbortController(); const timeoutId = window.setTimeout(() => controller.abort(), milliseconds); try { return await operation(controller.signal); } finally { window.clearTimeout(timeoutId); } }
 
-return {loadApplicationUpdateStatus,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun,loadWorkspaceSettings,loadProviderSettings,loadProviderUsage,loadOpenaiApiKey,loadAsrApiKey,updateWorkspaceSettings,updateProviderSettings,testProviderSettings,discoverProviderModels,testAsrSettings,loadFasterWhisperModels,loadRagModels,downloadRagModel,cancelRagModelDownload,downloadFasterWhisperModel,cancelFasterWhisperModelDownload,subscribeRagModelDownloadProgress,subscribeFasterWhisperModelDownloadProgress,selectLocalMedia,relinkExternalVideo,relinkSeriesFromFolder,importLocalSeries,importLocalPlaygroundVideos,importLocalSeriesVideos,initExternalCookie,loadChaoxingStatus,initChaoxing,cancelChaoxingInit,loadChaoxingCourses,importChaoxingCourse,cancelChaoxingImport};
+return {loadApplicationUpdateStatus,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun,loadWorkspaceSettings,loadProviderSettings,loadProviderUsage,loadOpenaiApiKey,loadAsrApiKey,updateWorkspaceSettings,updateProviderSettings,testProviderSettings,discoverProviderModels,testAsrSettings,loadFasterWhisperModels,loadRagModels,downloadRagModel,cancelRagModelDownload,downloadFasterWhisperModel,cancelFasterWhisperModelDownload,subscribeRagModelDownloadProgress,subscribeFasterWhisperModelDownloadProgress,selectLocalMedia,inspectLocalMediaPaths,relinkExternalVideo,relinkSeriesFromFolder,importLocalSeries,importLocalPlaygroundVideos,importLocalSeriesVideos,initExternalCookie,loadChaoxingStatus,initChaoxing,cancelChaoxingInit,loadChaoxingCourses,importChaoxingCourse,cancelChaoxingImport};
 }

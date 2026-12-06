@@ -16,19 +16,191 @@ import (
 type DesktopBridge struct {
 	DataRoot string
 	Retry    func() error
+
+	// Version, Mode, Port, PreferredPort, PortFallbackReason and Origin are
+	// filled by main.go once the port is known; GetRuntimeInfo reports them.
+	Version            string
+	Mode               string
+	Port               int
+	PreferredPort      int
+	PortFallbackReason string
+	Origin             string
+
+	// Test seams: nil means the real implementation.
+	OpenDialog       func(opts mygo.OpenDialogOptions) ([]string, error)
+	ShowNotification func(opts mygo.NotificationOptions) error
+	RevealPath       func(name string, args ...string) error
+	// ConsumePendingDrop is wired by main.go to shell.App.ConsumePendingDrop.
+	ConsumePendingDrop func() *PendingFileDrop
+}
+
+// RuntimeInfo is the read-only runtime description exposed to the page.
+type RuntimeInfo struct {
+	IsDesktop          bool   `json:"isDesktop"`
+	Version            string `json:"version"`
+	Mode               string `json:"mode"`
+	Port               int    `json:"port"`
+	PreferredPort      int    `json:"preferredPort"`
+	PortFallbackReason string `json:"portFallbackReason"`
+	Origin             string `json:"origin"`
+	DataRoot           string `json:"dataRoot"`
+}
+
+// PendingFileDrop is a drop buffered before the page registered its listeners.
+// It mirrors shell.FileDropPayload on the JavaScript boundary.
+type PendingFileDrop struct {
+	Paths  []string `json:"paths"`
+	Source string   `json:"source"`
+}
+
+// mediaExtensions matches src/backend/local/desktop_media_picker.py.
+var mediaExtensions = []string{
+	"mp4", "mov", "mkv", "avi", "webm", "m4v",
+	"mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma",
+}
+
+func mediaFilters() []mygo.FileFilter {
+	return []mygo.FileFilter{{
+		Name:       "媒体文件",
+		Extensions: append([]string(nil), mediaExtensions...),
+	}}
 }
 
 // PickMediaFiles opens the native multi-select media picker. Cancelling
 // returns (nil, nil), which the page sees as null.
 func (b *DesktopBridge) PickMediaFiles() ([]string, error) {
-	return mygo.Dialog.Open(mygo.OpenDialogOptions{
+	return b.openDialog(mygo.OpenDialogOptions{
 		Title:    "选择媒体文件",
 		Multiple: true,
-		Filters: []mygo.FileFilter{{
-			Name:       "媒体文件",
-			Extensions: []string{"mp4", "mkv", "webm", "mov", "mp3", "m4a", "wav"},
-		}},
+		Filters:  mediaFilters(),
 	})
+}
+
+// PickSingleMediaFile opens the native single-select media picker. Cancelling
+// returns ("", nil).
+func (b *DesktopBridge) PickSingleMediaFile(title string) (string, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "选择媒体文件"
+	}
+	paths, err := b.openDialog(mygo.OpenDialogOptions{
+		Title:    title,
+		Multiple: false,
+		Filters:  mediaFilters(),
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return paths[0], nil
+}
+
+// PickDirectory opens the native directory picker. Cancelling returns
+// ("", nil).
+func (b *DesktopBridge) PickDirectory(title string) (string, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "选择文件夹"
+	}
+	paths, err := b.openDialog(mygo.OpenDialogOptions{
+		Title:     title,
+		Directory: true,
+		Multiple:  false,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return paths[0], nil
+}
+
+// RevealInFolder selects a file in Explorer, or opens a directory in it.
+func (b *DesktopBridge) RevealInFolder(path string) error {
+	cleaned := strings.TrimSpace(path)
+	if cleaned == "" {
+		return errors.New("reveal: path is empty")
+	}
+	cleaned = filepath.Clean(cleaned)
+	info, err := os.Stat(cleaned)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("reveal: %s does not exist", cleaned)
+		}
+		return fmt.Errorf("reveal: stat %s: %w", cleaned, err)
+	}
+	if info.IsDir() {
+		return b.revealPath("explorer.exe", cleaned)
+	}
+	return b.revealPath("explorer.exe", "/select,"+cleaned)
+}
+
+// Notify shows a native notification. An empty title defaults to "VSummary";
+// an empty title and body is an error.
+func (b *DesktopBridge) Notify(title, body string) error {
+	title = strings.TrimSpace(title)
+	body = strings.TrimSpace(body)
+	if title == "" && body == "" {
+		return errors.New("notification: title and body are both empty")
+	}
+	if title == "" {
+		title = "VSummary"
+	}
+	opts := mygo.NotificationOptions{Title: title, Body: body}
+	if b.ShowNotification != nil {
+		return b.ShowNotification(opts)
+	}
+	if err := mygo.NewNotification(opts).Show(); err != nil {
+		return fmt.Errorf("notification: %w", err)
+	}
+	return nil
+}
+
+// GetRuntimeInfo returns the read-only runtime description for the page.
+func (b *DesktopBridge) GetRuntimeInfo() RuntimeInfo {
+	return RuntimeInfo{
+		IsDesktop:          true,
+		Version:            b.Version,
+		Mode:               b.Mode,
+		Port:               b.Port,
+		PreferredPort:      b.PreferredPort,
+		PortFallbackReason: b.PortFallbackReason,
+		Origin:             b.Origin,
+		DataRoot:           b.DataRoot,
+	}
+}
+
+// ConsumePendingFileDrop returns the drop buffered before the page was ready.
+// It returns (nil, nil) when nothing is pending or no source is configured.
+func (b *DesktopBridge) ConsumePendingFileDrop() (*PendingFileDrop, error) {
+	if b.ConsumePendingDrop == nil {
+		return nil, nil
+	}
+	pending := b.ConsumePendingDrop()
+	if pending == nil {
+		return nil, nil
+	}
+	return pending, nil
+}
+
+func (b *DesktopBridge) openDialog(opts mygo.OpenDialogOptions) ([]string, error) {
+	if b.OpenDialog != nil {
+		return b.OpenDialog(opts)
+	}
+	return mygo.Dialog.Open(opts)
+}
+
+func (b *DesktopBridge) revealPath(name string, args ...string) error {
+	if b.RevealPath != nil {
+		return b.RevealPath(name, args...)
+	}
+	if err := exec.Command(name, args...).Start(); err != nil {
+		return fmt.Errorf("reveal: start %s: %w", name, err)
+	}
+	return nil
 }
 
 // RetryStartup asks the shell to rerun its startup sequence.

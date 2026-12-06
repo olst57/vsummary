@@ -66,6 +66,13 @@ type Options struct {
 	ExitAfter      time.Duration
 	DesktopExe     string
 
+	// LaunchPaths holds positional arguments the OS passed when the app was
+	// started for a file ("open with" or a file association). The flag parser
+	// stops at the first positional argument, so these must all be trailing
+	// and must not look like flags. The shell resolves and forwards them to
+	// the page as a "launch" file drop.
+	LaunchPaths []string
+
 	// OrigLocalAppData is the value of LOCALAPPDATA before ApplyProcessEnv.
 	// The Python backend gets it back so browser-profile readers keep working.
 	OrigLocalAppData string
@@ -93,8 +100,15 @@ func ParseArgs(args []string, exePath string) (*Options, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
-	if fs.NArg() > 0 {
-		return nil, fmt.Errorf("unexpected arguments: %v", fs.Args())
+	// Positional arguments are media paths forwarded by the OS ("open with",
+	// file associations). A flag-shaped one means a misplaced option, which
+	// stays a usage error.
+	launchPaths := make([]string, 0, fs.NArg())
+	for _, arg := range fs.Args() {
+		if strings.HasPrefix(arg, "-") {
+			return nil, fmt.Errorf("unexpected argument: %q", arg)
+		}
+		launchPaths = append(launchPaths, arg)
 	}
 	pythonExplicit := false
 	fs.Visit(func(f *flag.Flag) {
@@ -170,6 +184,7 @@ func ParseArgs(args []string, exePath string) (*Options, error) {
 		DataRoot:       root,
 		RepoRoot:       repo,
 		ExitAfter:      time.Duration(*exitAfter) * time.Second,
+		LaunchPaths:    launchPaths,
 	}, nil
 }
 

@@ -7,6 +7,9 @@ export function WorkspaceImportModal({
   mode = "series",
   targetSeriesId = null,
   targetSeriesTitle = "",
+  initialSourcePaths = null,
+  initialHardlinkAvailable = true,
+  initialSeriesTitle = "",
   onClose,
   onResolveSeries,
   onResolveVideo,
@@ -35,11 +38,11 @@ export function WorkspaceImportModal({
   const [sourceType, setSourceType] = useState("local");
   const [externalProvider, setExternalProvider] = useState("bilibili");
   const [url, setUrl] = useState("");
-  const [seriesTitle, setSeriesTitle] = useState("");
-  const [sourcePaths, setSourcePaths] = useState([]);
-  const [storageMode, setStorageMode] = useState("hardlink");
+  const [seriesTitle, setSeriesTitle] = useState(() => (typeof initialSeriesTitle === "string" ? initialSeriesTitle : ""));
+  const [sourcePaths, setSourcePaths] = useState(() => toInitialSourcePaths(initialSourcePaths));
+  const [storageMode, setStorageMode] = useState(() => (initialHardlinkAvailable === false ? "external_reference" : "hardlink"));
   const [storageModeCustomized, setStorageModeCustomized] = useState(false);
-  const [hardlinkAvailable, setHardlinkAvailable] = useState(true);
+  const [hardlinkAvailable, setHardlinkAvailable] = useState(initialHardlinkAvailable !== false);
   const [status, setStatus] = useState("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [preview, setPreview] = useState(null);
@@ -787,4 +790,23 @@ function toChaoxingInitErrorMessage(error) {
     return "超星初始化已中断";
   }
   return message;
+}
+function toInitialSourcePaths(initialSourcePaths) {
+  if (!Array.isArray(initialSourcePaths)) {
+    return [];
+  }
+  const paths = [];
+  const seen = new Set();
+  for (const candidate of initialSourcePaths) {
+    if (typeof candidate !== "string") {
+      continue;
+    }
+    const trimmed = candidate.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    paths.push(trimmed);
+  }
+  return paths;
 }

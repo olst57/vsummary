@@ -40,6 +40,9 @@ func run() error {
 	opts.DesktopExe = exe
 	// Capture the system value before this process redirects the variable.
 	opts.OrigLocalAppData = os.Getenv("LOCALAPPDATA")
+	// "Open with" and file-association launches append the file as a
+	// positional argument, whose relative form is against our own cwd.
+	launchBase, _ := os.Getwd()
 
 	if err := config.PrepareDirs(opts.DataRoot); err != nil {
 		return err
@@ -95,6 +98,19 @@ func run() error {
 	if !singleinstance.Acquire(log, func(args []string, workingDir string) {
 		if app == nil {
 			log.Printf("singleinstance: app not initialized yet; ignoring activation")
+			return
+		}
+		// Forwarded args may still carry flags; ParseArgs keeps only the
+		// positional file paths ("open with"). Fall back to the raw args
+		// when that launch used an option this build does not know.
+		launchArgs := args
+		if parsed, err := config.ParseArgs(args, exe); err == nil {
+			launchArgs = parsed.LaunchPaths
+		} else {
+			log.Printf("singleinstance: cannot parse forwarded args: %v", err)
+		}
+		if paths := launchMediaPaths(launchArgs, workingDir); len(paths) > 0 {
+			app.EmitDroppedPaths(paths, "launch")
 			return
 		}
 		app.ShowWindow()
@@ -158,6 +174,15 @@ func run() error {
 		}
 	}
 
+	// The port, origin and fallback reason are final now; the page reads them
+	// back through DesktopBridge.GetRuntimeInfo (Bind kept the pointer).
+	desktopBridge.Version = config.AppVersion
+	desktopBridge.Mode = string(opts.Mode)
+	desktopBridge.Port = opts.Port
+	desktopBridge.PreferredPort = preferredPort
+	desktopBridge.PortFallbackReason = portFallbackReason
+	desktopBridge.Origin = origin
+
 	// First line of desktop.log: proves production build and trust setup.
 	log.Printf("isDev=%v name=%q version=%q origins=%v dataRoot=%q repoRoot=%q",
 		mygo.IsDev(), mygo.App.Name(), mygo.App.Version(), []string{origin}, opts.DataRoot, opts.RepoRoot)
@@ -201,8 +226,22 @@ func run() error {
 		NewSupervisor:      newSupervisor,
 	})
 	desktopBridge.Retry = app.RetryStartup
+	// The bridge type mirrors shell.FileDropPayload; convert at the seam so
+	// bridge does not depend on shell.
+	desktopBridge.ConsumePendingDrop = func() *bridge.PendingFileDrop {
+		if pending := app.ConsumePendingDrop(); pending != nil {
+			return &bridge.PendingFileDrop{Paths: pending.Paths, Source: pending.Source}
+		}
+		return nil
+	}
 
 	app.Register()
 	defer app.Shutdown(3 * time.Second)
+	// A file-association launch queues the file until the app page loads;
+	// EmitDroppedPaths buffers it and the page pulls it once its listeners
+	// are registered. A launch without files does nothing here.
+	if paths := launchMediaPaths(opts.LaunchPaths, launchBase); len(paths) > 0 {
+		app.EmitDroppedPaths(paths, "launch")
+	}
 	return mygo.App.Run()
 }

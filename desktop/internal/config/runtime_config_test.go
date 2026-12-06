@@ -222,3 +222,28 @@ func TestLoggerWriteTimestampsAndBuffersChildOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestParseArgsCollectsLaunchPaths(t *testing.T) {
+	opts, err := ParseArgs([]string{`C:\media\clip.mp4`, `relative.mp4`}, "")
+	if err != nil {
+		t.Fatalf("ParseArgs: %v", err)
+	}
+	want := []string{`C:\media\clip.mp4`, "relative.mp4"}
+	if len(opts.LaunchPaths) != len(want) {
+		t.Fatalf("LaunchPaths = %v, want %v", opts.LaunchPaths, want)
+	}
+	for i := range want {
+		if opts.LaunchPaths[i] != want[i] {
+			t.Errorf("LaunchPaths[%d] = %q, want %q", i, opts.LaunchPaths[i], want[i])
+		}
+	}
+	if opts.Mode != ModeMock {
+		t.Errorf("Mode = %v, want the default mock mode", opts.Mode)
+	}
+}
+
+func TestParseArgsRejectsFlagShapedLaunchPath(t *testing.T) {
+	if _, err := ParseArgs([]string{"clip.mp4", "--mock"}, ""); err == nil {
+		t.Fatal("ParseArgs accepted a flag after a positional argument")
+	}
+}

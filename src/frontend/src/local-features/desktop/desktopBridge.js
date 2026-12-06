@@ -1,0 +1,220 @@
+/**
+ * Thin desktop-shell bridge over the mygo runtime.
+ *
+ * Every method here degrades safely when `window.mygo` is absent: an ordinary
+ * browser (start.bat / start.command / plain Chrome) keeps working exactly as
+ * before, and nothing in the UI ever throws because a native dialog, the
+ * notification service or the shell itself is unavailable.
+ */
+
+export const SUPPORTED_MEDIA_EXTENSIONS = [
+  ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v",
+  ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
+];
+
+const FILE_DROP_EVENT = "vsummary:file-drop";
+const DOWNLOAD_SAVED_EVENT = "vsummary:download-saved";
+
+function trimmedString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function uniqueStrings(values) {
+  const result = [];
+  const seen = new Set();
+  for (const value of values) {
+    if (typeof value !== "string") {
+      continue;
+    }
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function coerceEventPayload(payload) {
+  if (typeof payload === "string") {
+    try {
+      const parsed = JSON.parse(payload);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return payload && typeof payload === "object" ? payload : {};
+}
+
+function normalizeFileDropPayload(payload) {
+  const raw = coerceEventPayload(payload);
+  const paths = uniqueStrings(Array.isArray(raw.paths) ? raw.paths : []);
+  const rawSource = trimmedString(raw.source);
+  return { paths, source: rawSource || "drop" };
+}
+
+function normalizeDownloadSavedPayload(payload) {
+  const raw = coerceEventPayload(payload);
+  const bytes = typeof raw.bytes === "number" && Number.isFinite(raw.bytes) ? raw.bytes : 0;
+  return {
+    path: typeof raw.path === "string" ? raw.path : "",
+    dir: typeof raw.dir === "string" ? raw.dir : "",
+    name: typeof raw.name === "string" ? raw.name : "",
+    bytes,
+  };
+}
+
+/**
+ * Keep only real audio/video paths: non-empty strings whose extension is in
+ * `SUPPORTED_MEDIA_EXTENSIONS` (case-insensitive), order preserved, deduped.
+ */
+export function filterSupportedMediaPaths(paths) {
+  if (!Array.isArray(paths)) {
+    return [];
+  }
+  return uniqueStrings(paths).filter((path) => {
+    const lower = path.toLowerCase();
+    return SUPPORTED_MEDIA_EXTENSIONS.some((extension) => lower.endsWith(extension));
+  });
+}
+
+export function createDesktopBridge(win = typeof window !== "undefined" ? window : undefined) {
+  function isDesktop() {
+    return typeof win?.mygo?.call === "function";
+  }
+
+  async function call(method, ...args) {
+    return await win.mygo.call(method, ...args);
+  }
+
+  async function pickSinglePath(method, title) {
+    if (!isDesktop()) {
+      return null;
+    }
+    let picked;
+    try {
+      picked = await call(method, title);
+    } catch {
+      return null;
+    }
+    const trimmed = trimmedString(picked);
+    return trimmed || null;
+  }
+
+  async function pickMediaFiles() {
+    if (!isDesktop()) {
+      return [];
+    }
+    let picked;
+    try {
+      picked = await call("DesktopBridge.PickMediaFiles");
+    } catch {
+      return [];
+    }
+    return Array.isArray(picked) ? uniqueStrings(picked) : [];
+  }
+
+  function subscribe(eventName, listener, normalize) {
+    if (typeof listener !== "function" || !isDesktop()) {
+      return () => {};
+    }
+    const on = win?.mygo?.on;
+    if (typeof on !== "function") {
+      return () => {};
+    }
+    let unsubscribe = null;
+    try {
+      unsubscribe = on(eventName, (payload) => {
+        listener(normalize(payload));
+      });
+    } catch {
+      return () => {};
+    }
+    return () => {
+      if (typeof unsubscribe === "function") {
+        try {
+          unsubscribe();
+        } catch {
+          // Unsubscribing is best-effort cleanup; never surface it to the UI.
+        }
+      }
+    };
+  }
+
+  return {
+    isDesktop,
+    pickMediaFiles,
+    pickSingleMediaFile: (title = "选择媒体文件") => pickSinglePath("DesktopBridge.PickSingleMediaFile", title),
+    pickDirectory: (title = "选择文件夹") => pickSinglePath("DesktopBridge.PickDirectory", title),
+    async revealInFolder(path) {
+      const target = trimmedString(path);
+      if (!isDesktop() || !target) {
+        return false;
+      }
+      try {
+        await call("DesktopBridge.RevealInFolder", target);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async notify(title, body) {
+      if (!isDesktop()) {
+        return false;
+      }
+      try {
+        await call("DesktopBridge.Notify", title, body);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async getRuntimeInfo() {
+      if (!isDesktop()) {
+        return null;
+      }
+      try {
+        const info = await call("DesktopBridge.GetRuntimeInfo");
+        return info && typeof info === "object" ? info : null;
+      } catch {
+        return null;
+      }
+    },
+    onFileDrop(listener) {
+      return subscribe(FILE_DROP_EVENT, listener, normalizeFileDropPayload);
+    },
+    /**
+     * Cold-start handshake: a file dropped (or opened via a second launch)
+     * before the page was ready is buffered by the shell. The page pulls that
+     * batch once, after registering its `onFileDrop` listener, so the drop is
+     * never lost. Returns `null` when there is nothing pending or the shell
+     * cannot answer; never throws.
+     */
+    async consumePendingFileDrop() {
+      if (!isDesktop()) {
+        return null;
+      }
+      let pending;
+      try {
+        pending = await call("DesktopBridge.ConsumePendingFileDrop");
+      } catch {
+        return null;
+      }
+      const normalized = normalizeFileDropPayload(pending);
+      return normalized.paths.length ? normalized : null;
+    },
+    onDownloadSaved(listener) {
+      return subscribe(DOWNLOAD_SAVED_EVENT, listener, normalizeDownloadSavedPayload);
+    },
+    isWindowInactive() {
+      if (win?.document?.hidden === true) {
+        return true;
+      }
+      return win?.mygo?.windowActive === false;
+    },
+  };
+}
+
+export const desktopBridge = createDesktopBridge();

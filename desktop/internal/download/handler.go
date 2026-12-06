@@ -22,6 +22,17 @@ type Handler struct {
 	Log          *config.Logger
 	// Save is replaceable for tests; it defaults to the native save dialog.
 	Save func(defaultName string) (string, error)
+	// OnSaved is called once after a download was moved to its final path.
+	// A cancelled or failed download never calls it.
+	OnSaved func(SavedDownload)
+}
+
+// SavedDownload describes a download that reached its final path.
+type SavedDownload struct {
+	Path  string `json:"path"`
+	Dir   string `json:"dir"`
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
 }
 
 // New returns a handler storing temporary files under downloadsDir.
@@ -95,6 +106,14 @@ func (h *Handler) finish(d *mygo.Download) {
 		h.Log.Printf("download: move %q -> %q failed: %v", d.Path, dst, err)
 		h.cleanupTemp(d.Path)
 		return
+	}
+	if h.OnSaved != nil {
+		h.OnSaved(SavedDownload{
+			Path:  dst,
+			Dir:   filepath.Dir(dst),
+			Name:  filepath.Base(dst),
+			Bytes: size,
+		})
 	}
 	h.Log.Printf("download: saved src=%q dst=%q bytes=%d", d.Path, dst, size)
 	_ = os.RemoveAll(tempDir)

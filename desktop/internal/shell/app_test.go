@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -471,5 +473,256 @@ func TestShowSplashRetiresPreviousRoundStageUpdate(t *testing.T) {
 	}
 	if calls, _ := rec.snapshot(); calls != 0 {
 		t.Fatalf("stage writes = %d after showSplash, want 0", calls)
+	}
+}
+
+func equalStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestNormalizeDroppedPaths(t *testing.T) {
+	got := NormalizeDroppedPaths([]string{
+		"  C:\\media\\a.mp4  ",
+		"",
+		"C:/media/a.mp4",
+		"C:\\media\\b.mp4",
+		"   ",
+		"C:\\media\\b.mp4",
+	})
+	want := []string{
+		filepath.Clean(`C:\media\a.mp4`),
+		filepath.Clean(`C:\media\b.mp4`),
+	}
+	if !equalStrings(got, want) {
+		t.Fatalf("NormalizeDroppedPaths = %v, want %v", got, want)
+	}
+
+	if got := NormalizeDroppedPaths([]string{"", "  "}); got != nil {
+		t.Errorf("all-empty paths = %v, want nil", got)
+	}
+	if got := NormalizeDroppedPaths(nil); got != nil {
+		t.Errorf("nil paths = %v, want nil", got)
+	}
+	if got := NormalizeDroppedPaths([]string{`C:\media\`}); !equalStrings(got, []string{filepath.Clean(`C:\media\`)}) {
+		t.Errorf("trailing separator = %v, want the cleaned path", got)
+	}
+}
+
+func TestEmitDroppedPathsBuffersNewestBatchUntilReady(t *testing.T) {
+	app := New(Options{})
+
+	app.EmitDroppedPaths([]string{"C:\\old.mp4"}, "launch")
+	if app.pendingDrop == nil {
+		t.Fatal("the first batch was not buffered")
+	}
+	if app.dropReady {
+		t.Fatal("a drop before LoadURL must not mark the page ready")
+	}
+
+	app.EmitDroppedPaths([]string{"C:\\new.mp4"}, "drop")
+	if app.pendingDrop == nil {
+		t.Fatal("the second batch was not buffered")
+	}
+	if want := []string{filepath.Clean(`C:\new.mp4`)}; !equalStrings(app.pendingDrop.Paths, want) {
+		t.Fatalf("pending paths = %v, want only the newest batch %v", app.pendingDrop.Paths, want)
+	}
+	if app.pendingDrop.Source != "drop" {
+		t.Errorf("pending source = %q", app.pendingDrop.Source)
+	}
+}
+
+func TestConsumePendingDropTakesNewestBatchOnce(t *testing.T) {
+	app := New(Options{})
+	app.EmitDroppedPaths([]string{"C:\\old.mp4"}, "launch")
+	app.EmitDroppedPaths([]string{"C:\\new.mp4"}, "drop")
+
+	pending := app.ConsumePendingDrop()
+	if pending == nil {
+		t.Fatal("ConsumePendingDrop returned nil, want the buffered batch")
+	}
+	if want := []string{filepath.Clean(`C:\new.mp4`)}; !equalStrings(pending.Paths, want) {
+		t.Errorf("pending paths = %v, want only the newest batch %v", pending.Paths, want)
+	}
+	if pending.Source != "drop" {
+		t.Errorf("pending source = %q", pending.Source)
+	}
+	if !app.dropReady {
+		t.Fatal("ConsumePendingDrop did not mark the page ready")
+	}
+	if app.pendingDrop != nil {
+		t.Fatalf("pending drop = %+v after consume, want nil", app.pendingDrop)
+	}
+	if again := app.ConsumePendingDrop(); again != nil {
+		t.Fatalf("second ConsumePendingDrop = %+v, want nil", again)
+	}
+}
+
+func TestConsumePendingDropThenEmitSendsRealtime(t *testing.T) {
+	app := New(Options{})
+	app.EmitDroppedPaths([]string{"C:\\launch.mp4"}, "launch")
+	if pending := app.ConsumePendingDrop(); pending == nil {
+		t.Fatal("the launch batch was not consumed")
+	}
+
+	var got []FileDropPayload
+	app.dropEmit = func(payload FileDropPayload) error {
+		got = append(got, payload)
+		return nil
+	}
+	app.EmitDroppedPaths([]string{"C:\\live.mp4"}, "drop")
+
+	if len(got) != 1 {
+		t.Fatalf("emitted batches = %d, want the live batch", len(got))
+	}
+	if want := []string{filepath.Clean(`C:\live.mp4`)}; !equalStrings(got[0].Paths, want) {
+		t.Errorf("emitted paths = %v, want %v", got[0].Paths, want)
+	}
+	if got[0].Source != "drop" {
+		t.Errorf("emitted source = %q", got[0].Source)
+	}
+	if app.pendingDrop != nil {
+		t.Errorf("a ready page must not buffer, pending = %+v", app.pendingDrop)
+	}
+}
+
+func TestEmitDroppedPathsEmitsWhenReady(t *testing.T) {
+	app := New(Options{})
+	app.dropReady = true
+
+	var got []FileDropPayload
+	app.dropEmit = func(payload FileDropPayload) error {
+		got = append(got, payload)
+		return nil
+	}
+	app.EmitDroppedPaths([]string{" C:\\a.mp4 ", "C:/a.mp4", ""}, "")
+
+	if len(got) != 1 {
+		t.Fatalf("emitted batches = %d, want 1", len(got))
+	}
+	if want := []string{filepath.Clean(`C:\a.mp4`)}; !equalStrings(got[0].Paths, want) {
+		t.Errorf("emitted paths = %v, want %v", got[0].Paths, want)
+	}
+	if got[0].Source != "drop" {
+		t.Errorf("empty source = %q, want the drop default", got[0].Source)
+	}
+	if app.pendingDrop != nil {
+		t.Errorf("a ready page must not buffer, pending = %+v", app.pendingDrop)
+	}
+}
+
+func TestEmitDroppedPathsEmptyDoesNotEmit(t *testing.T) {
+	app := New(Options{})
+	app.dropReady = true
+
+	emitted := 0
+	app.dropEmit = func(FileDropPayload) error {
+		emitted++
+		return nil
+	}
+	app.EmitDroppedPaths([]string{"   ", ""}, "launch")
+
+	if emitted != 0 {
+		t.Fatalf("empty paths emitted %d batch(es), want 0", emitted)
+	}
+	if app.pendingDrop != nil {
+		t.Fatalf("empty paths buffered %+v, want nothing", app.pendingDrop)
+	}
+}
+
+func TestEmitDroppedPathsColdStartBuffersWithoutShowing(t *testing.T) {
+	app := New(Options{})
+	shows := 0
+	app.showWindow = func() { shows++ }
+
+	app.EmitDroppedPaths([]string{"C:\\launch.mp4"}, "launch")
+
+	if app.pendingDrop == nil {
+		t.Fatal("a cold-start drop was not buffered")
+	}
+	if shows != 0 {
+		t.Fatalf("cold start showed the window %d time(s); OnReadyToShow must own visibility", shows)
+	}
+
+	app.EmitDroppedPaths(nil, "")
+	if shows != 0 {
+		t.Fatalf("empty paths showed the window %d time(s) without a window", shows)
+	}
+}
+
+func TestShowSplashAndShowErrorResetDropReadiness(t *testing.T) {
+	app := New(Options{})
+	app.EmitDroppedPaths([]string{"C:\\pending.mp4"}, "launch")
+	app.dropReady = true
+
+	app.showSplash()
+	if app.dropReady {
+		t.Error("showSplash left the page marked ready")
+	}
+	if app.pendingDrop == nil {
+		t.Error("showSplash dropped the buffered batch")
+	}
+
+	app.dropReady = true
+	app.showError(errors.New("boom"))
+	if app.dropReady {
+		t.Error("showError left the page marked ready")
+	}
+	if app.pendingDrop == nil {
+		t.Error("showError dropped the buffered batch")
+	}
+}
+
+func TestConsumePendingDropConcurrentWithEmit(t *testing.T) {
+	app := New(Options{})
+	app.dropEmit = func(FileDropPayload) error { return nil }
+
+	const rounds = 32
+	var wg sync.WaitGroup
+	for i := 0; i < rounds; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			app.EmitDroppedPaths([]string{fmt.Sprintf(`C:\drop-%d.mp4`, i)}, "drop")
+		}(i)
+		go func() {
+			defer wg.Done()
+			_ = app.ConsumePendingDrop()
+		}()
+	}
+	wg.Wait()
+
+	// No emitter is left: the last batch (if any) must drain, leaving nothing
+	// behind and the page marked ready for realtime drops.
+	_ = app.ConsumePendingDrop()
+	if app.pendingDrop != nil {
+		t.Fatalf("pending drop = %+v after concurrent drain", app.pendingDrop)
+	}
+	if !app.dropReady {
+		t.Fatal("a consumed page must stay ready")
+	}
+}
+
+func TestFileDropPayloadJSONNames(t *testing.T) {
+	data, err := json.Marshal(FileDropPayload{Paths: []string{`C:\a.mp4`}, Source: "drop"})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if _, ok := decoded["paths"]; !ok {
+		t.Errorf("payload %s has no paths field", data)
+	}
+	if _, ok := decoded["source"]; !ok {
+		t.Errorf("payload %s has no source field", data)
 	}
 }

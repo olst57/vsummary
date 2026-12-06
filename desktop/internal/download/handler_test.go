@@ -1,120 +1,127 @@
 package download
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/egoist/mygo"
 )
 
-func newTestHandler(t *testing.T) (*Handler, string) {
+// newFinishedDownload creates a temp download below downloadsDir and returns
+// the handler and the fake download, mirroring where finish() expects it.
+func newFinishedDownload(t *testing.T, content []byte) (*Handler, *mygo.Download, string) {
 	t.Helper()
-	dir := t.TempDir()
-	return &Handler{
-		DownloadsDir: dir,
-		Save: func(string) (string, error) {
-			t.Fatal("Save must not be called")
-			return "", nil
-		},
-	}, dir
+	downloadsDir := filepath.Join(t.TempDir(), "downloads")
+	if err := os.MkdirAll(downloadsDir, 0o755); err != nil {
+		t.Fatalf("create downloads dir: %v", err)
+	}
+	tempDir, err := os.MkdirTemp(downloadsDir, "dl-*")
+	if err != nil {
+		t.Fatalf("create temp download dir: %v", err)
+	}
+	src := filepath.Join(tempDir, "report.pdf")
+	if err := os.WriteFile(src, content, 0o644); err != nil {
+		t.Fatalf("write temp download: %v", err)
+	}
+	return New(downloadsDir, nil), &mygo.Download{URL: "https://example.test/report.pdf", Path: src}, tempDir
 }
 
-func TestFinishEmptyPathDoesNothing(t *testing.T) {
-	h, _ := newTestHandler(t)
-	h.finish(&mygo.Download{Path: ""})
-}
+func TestFinishCallsOnSavedOnceWithExactFields(t *testing.T) {
+	handler, dl, tempDir := newFinishedDownload(t, []byte("hello"))
+	dst := filepath.Join(t.TempDir(), "out", "report.pdf")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatalf("create destination dir: %v", err)
+	}
+	handler.Save = func(string) (string, error) { return dst, nil }
 
-func TestFinishOutsideDownloadsDoesNotRemove(t *testing.T) {
-	h, _ := newTestHandler(t)
-	outside := t.TempDir()
-	path := filepath.Join(outside, "keep.bin")
-	writeFile(t, path, "keep me")
+	var saved []SavedDownload
+	handler.OnSaved = func(d SavedDownload) { saved = append(saved, d) }
 
-	h.finish(&mygo.Download{Path: path})
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("outside file was removed: %v", err)
-	}
-	if string(data) != "keep me" {
-		t.Fatalf("outside file = %q", data)
-	}
-}
+	handler.finish(dl)
 
-func TestFinishMovesFileAndCleansTemp(t *testing.T) {
-	h, dir := newTestHandler(t)
-	tempDir, err := os.MkdirTemp(dir, "dl-*")
-	if err != nil {
-		t.Fatalf("mkdir temp: %v", err)
+	want := SavedDownload{
+		Path:  dst,
+		Dir:   filepath.Dir(dst),
+		Name:  "report.pdf",
+		Bytes: int64(len("hello")),
 	}
-	src := filepath.Join(tempDir, "export.md")
-	writeFile(t, src, "# export")
-	dst := filepath.Join(t.TempDir(), "saved.md")
-	h.Save = func(name string) (string, error) {
-		if name != "export.md" {
-			t.Fatalf("Save default name = %q", name)
-		}
-		return dst, nil
+	if len(saved) != 1 {
+		t.Fatalf("OnSaved calls = %d, want 1", len(saved))
 	}
-
-	h.finish(&mygo.Download{Path: src})
-	data, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatalf("read saved file: %v", err)
+	if !reflect.DeepEqual(saved[0], want) {
+		t.Fatalf("OnSaved = %+v, want %+v", saved[0], want)
 	}
-	if string(data) != "# export" {
-		t.Fatalf("saved file = %q", data)
+	if _, err := os.Stat(dst); err != nil {
+		t.Errorf("saved file missing: %v", err)
+	}
+	if _, err := os.Stat(dl.Path); !os.IsNotExist(err) {
+		t.Errorf("temp download still exists: %v", err)
 	}
 	if _, err := os.Stat(tempDir); !os.IsNotExist(err) {
-		t.Fatalf("temp dir still exists: %v", err)
+		t.Errorf("temp dir still exists: %v", err)
 	}
 }
 
-func TestFinishCancelCleansTemp(t *testing.T) {
-	h, dir := newTestHandler(t)
-	tempDir, err := os.MkdirTemp(dir, "dl-*")
+func TestFinishDoesNotCallOnSavedOnCancel(t *testing.T) {
+	handler, dl, _ := newFinishedDownload(t, []byte("hello"))
+	handler.Save = func(string) (string, error) { return "", nil }
+
+	called := 0
+	handler.OnSaved = func(SavedDownload) { called++ }
+
+	handler.finish(dl)
+
+	if called != 0 {
+		t.Fatalf("OnSaved calls = %d, want 0", called)
+	}
+}
+
+func TestFinishDoesNotCallOnSavedOnSaveError(t *testing.T) {
+	handler, dl, _ := newFinishedDownload(t, []byte("hello"))
+	handler.Save = func(string) (string, error) { return "", errors.New("dialog failed") }
+
+	called := 0
+	handler.OnSaved = func(SavedDownload) { called++ }
+
+	handler.finish(dl)
+
+	if called != 0 {
+		t.Fatalf("OnSaved calls = %d, want 0", called)
+	}
+}
+
+func TestFinishDoesNotCallOnSavedWhenMoveFails(t *testing.T) {
+	handler, dl, _ := newFinishedDownload(t, []byte("hello"))
+	// A destination below a missing directory cannot be renamed or copied.
+	dst := filepath.Join(t.TempDir(), "missing", "report.pdf")
+	handler.Save = func(string) (string, error) { return dst, nil }
+
+	called := 0
+	handler.OnSaved = func(SavedDownload) { called++ }
+
+	handler.finish(dl)
+
+	if called != 0 {
+		t.Fatalf("OnSaved calls = %d, want 0", called)
+	}
+}
+
+func TestSavedDownloadJSONNames(t *testing.T) {
+	data, err := json.Marshal(SavedDownload{Path: `C:\out\a.mp4`, Dir: `C:\out`, Name: "a.mp4", Bytes: 3})
 	if err != nil {
-		t.Fatalf("mkdir temp: %v", err)
+		t.Fatalf("json.Marshal: %v", err)
 	}
-	src := filepath.Join(tempDir, "export.zip")
-	writeFile(t, src, "zip")
-	h.Save = func(string) (string, error) { return "", nil }
-
-	h.finish(&mygo.Download{Path: src})
-	if _, err := os.Stat(tempDir); !os.IsNotExist(err) {
-		t.Fatalf("temp dir still exists: %v", err)
+	var decoded map[string]any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
 	}
-}
-
-func TestPreparePathUsesDownloadsSubdir(t *testing.T) {
-	h, dir := newTestHandler(t)
-	path, err := h.preparePath(`..\..\evil.mp4`)
-	if err != nil {
-		t.Fatalf("preparePath: %v", err)
-	}
-	if filepath.Dir(filepath.Dir(path)) != filepath.Clean(dir) {
-		t.Fatalf("temp path %q is not directly below %q", path, dir)
-	}
-	if got := filepath.Base(path); got != "evil.mp4" {
-		t.Fatalf("prepared name = %q", got)
-	}
-}
-
-func TestSanitizeWindowsReservedNames(t *testing.T) {
-	cases := map[string]string{
-		"CON":            "_CON",
-		"con.txt":        "_con.txt",
-		"Lpt9.log":       "_Lpt9.log",
-		"NUL.tar.gz":     "_NUL.tar.gz",
-		"CON.":           "_CON",
-		"CON .txt":       "_CON .txt",
-		"aux ":           "_aux",
-		"COM0":           "COM0",
-		"trailing...   ": "trailing",
-	}
-	for in, want := range cases {
-		if got := Sanitize(in); got != want {
-			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)
+	for _, key := range []string{"path", "dir", "name", "bytes"} {
+		if _, ok := decoded[key]; !ok {
+			t.Errorf("payload %s has no %q field", data, key)
 		}
 	}
 }

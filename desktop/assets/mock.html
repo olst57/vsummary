@@ -39,6 +39,12 @@
   .field input:focus, .field textarea:focus {
     outline: 2px solid #3b82f6; outline-offset: 1px; border-color: #3b82f6;
   }
+  .records { margin-top: 10px; display: grid; gap: 8px; }
+  .record {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: #0b1220; border: 1px solid #1e293b; border-radius: 8px; padding: 10px;
+  }
+  .record > div { min-width: 0; word-break: break-all; }
   .error { color: #fca5a5; }
   .ok { color: #86efac; }
 </style>
@@ -61,8 +67,20 @@
 
     <section>
       <h2>桥接</h2>
-      <p class="note">调用 Go 端 DesktopBridge.PickMediaFiles，返回绝对路径 JSON。</p>
-      <button id="pick">选择媒体文件</button>
+      <p class="note">调用 Go 端 DesktopBridge 方法，结果以 JSON 展示。</p>
+      <button id="pick">选择媒体文件（多选）</button>
+      <button id="pick-single">单选媒体文件</button>
+      <button id="pick-dir">选择文件夹</button>
+      <div class="field">
+        <span>通知标题（留空默认 VSummary）</span>
+        <input type="text" id="notify-title" placeholder="导出完成">
+      </div>
+      <div class="field">
+        <span>通知正文</span>
+        <input type="text" id="notify-body" value="来自 mock 自检台">
+      </div>
+      <button id="notify">发送通知</button>
+      <button id="runtime">读取运行时信息</button>
       <pre id="pick-result">（尚未调用）</pre>
     </section>
 
@@ -87,6 +105,19 @@
       <a class="btn" href="/mock/export.md" download="poc-export.md">导出 Markdown</a>
       <a class="btn" href="/mock/export.zip" download="poc-export.zip">导出 ZIP</a>
       <p class="note">应先落到 &lt;data-root&gt;\downloads，再由保存框决定目标。</p>
+    </section>
+
+    <section>
+      <h2>原生事件</h2>
+      <p class="note">页面加载即订阅 vsummary:file-drop 与 vsummary:download-saved。</p>
+      <dl>
+        <dt>最近拖放</dt><dd id="drop-summary">-</dd>
+        <dt>最近保存</dt><dd id="saved-summary">-</dd>
+      </dl>
+      <pre id="drop-paths">（暂无拖放事件）</pre>
+      <div id="saved-records" class="records">
+        <p class="note">（暂无保存事件）</p>
+      </div>
     </section>
   </div>
 
@@ -154,23 +185,105 @@
     if (es) { es.close(); es = null; }
   };
 
-  $("pick").onclick = async () => {
+  async function callBridge(label, method, ...args) {
     const out = $("pick-result");
     out.className = "";
     if (!window.mygo) {
       out.textContent = "window.mygo 不可用（bridge 未注入）";
       out.className = "error";
-      return;
+      return undefined;
     }
     try {
-      const files = await window.mygo.call("DesktopBridge.PickMediaFiles");
-      out.textContent = files === null ? "已取消（null）" : JSON.stringify(files, null, 2);
-      out.className = files === null ? "" : "ok";
+      const value = await window.mygo.call("DesktopBridge." + method, ...args);
+      out.textContent = label + "\n" + (value === null || value === undefined
+        ? (method === "RevealInFolder" ? "已请求打开所在文件夹" : "null / 无返回（取消或完成）")
+        : JSON.stringify(value, null, 2));
+      out.className = "ok";
+      return value;
     } catch (err) {
-      out.textContent = "调用失败: " + String(err && err.message ? err.message : err);
+      const message = "调用失败: " + String(err && err.message ? err.message : err);
+      out.textContent = label + "\n" + message;
       out.className = "error";
+      showError(label + " " + message);
+      return undefined;
     }
-  };
+  }
+
+  $("pick").onclick = () => callBridge("PickMediaFiles", "PickMediaFiles");
+  $("pick-single").onclick = () => callBridge("PickSingleMediaFile", "PickSingleMediaFile", "选择媒体文件");
+  $("pick-dir").onclick = () => callBridge("PickDirectory", "PickDirectory", "选择文件夹");
+  $("notify").onclick = () => callBridge("Notify", "Notify", $("notify-title").value, $("notify-body").value);
+  $("runtime").onclick = () => callBridge("GetRuntimeInfo", "GetRuntimeInfo");
+
+  const droppedBatches = [];
+  const savedRecords = [];
+
+  function renderDrop(payload) {
+    const paths = payload && Array.isArray(payload.paths)
+      ? payload.paths.filter((path) => typeof path === "string" && path.trim() !== "")
+      : [];
+    const source = payload && typeof payload.source === "string" ? payload.source : "drop";
+    $("drop-summary").textContent = paths.length ? source + " · " + paths.length + " 个路径" : "-";
+    if (!paths.length) return;
+    droppedBatches.unshift({ paths, source, at: new Date().toLocaleTimeString() });
+    droppedBatches.length = Math.min(droppedBatches.length, 5);
+    $("drop-paths").textContent = droppedBatches
+      .map((item) => "[" + item.at + "] " + item.source + "\n" + item.paths.join("\n"))
+      .join("\n\n");
+  }
+
+  function renderSaved(payload) {
+    if (!payload || typeof payload.path !== "string" || payload.path === "") return;
+    const record = {
+      path: payload.path,
+      dir: typeof payload.dir === "string" ? payload.dir : "",
+      name: typeof payload.name === "string" ? payload.name : "",
+      bytes: Number.isFinite(payload.bytes) ? payload.bytes : 0,
+    };
+    $("saved-summary").textContent = (record.name || "(未命名)") + " · " + record.bytes + " bytes";
+    savedRecords.unshift(record);
+    savedRecords.length = Math.min(savedRecords.length, 5);
+
+    const host = $("saved-records");
+    host.textContent = "";
+    for (const item of savedRecords) {
+      const row = document.createElement("div");
+      row.className = "record";
+
+      const text = document.createElement("div");
+      const name = document.createElement("strong");
+      name.textContent = item.name || "(未命名)";
+      text.appendChild(name);
+      const meta = document.createElement("div");
+      meta.className = "note";
+      meta.textContent = item.dir + " · " + item.bytes + " bytes";
+      text.appendChild(meta);
+
+      const open = document.createElement("button");
+      open.type = "button";
+      open.textContent = "打开所在文件夹";
+      open.onclick = () => callBridge("RevealInFolder", "RevealInFolder", item.path);
+
+      row.appendChild(text);
+      row.appendChild(open);
+      host.appendChild(row);
+    }
+  }
+
+  if (window.mygo && typeof window.mygo.on === "function") {
+    window.mygo.on("vsummary:file-drop", renderDrop);
+    window.mygo.on("vsummary:download-saved", renderSaved);
+    // Pull the drop buffered while the page was loading. Go clears it, so a
+    // retry cannot deliver the same batch twice.
+    callBridge("ConsumePendingFileDrop", "ConsumePendingFileDrop").then((pending) => {
+      if (pending && Array.isArray(pending.paths) && pending.paths.length > 0) {
+        renderDrop(pending);
+      }
+    });
+  } else {
+    $("drop-summary").textContent = "window.mygo 不可用";
+    $("saved-summary").textContent = "window.mygo 不可用";
+  }
 </script>
 </body>
 </html>
