@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -32,6 +33,8 @@ type DesktopBridge struct {
 	RevealPath       func(name string, args ...string) error
 	// ConsumePendingDrop is wired by main.go to shell.App.ConsumePendingDrop.
 	ConsumePendingDrop func() *PendingFileDrop
+	// RequestUpdateExitFn is wired by main.go to shell.App.QuitForUpdate.
+	RequestUpdateExitFn func(delay time.Duration) error
 }
 
 // RuntimeInfo is the read-only runtime description exposed to the page.
@@ -209,6 +212,21 @@ func (b *DesktopBridge) RetryStartup() error {
 		return errors.New("retry is not configured")
 	}
 	return b.Retry()
+}
+
+// RequestUpdateExit asks the shell to stop gracefully and exit for an
+// update. The delay is clamped to [0, 30] seconds.
+func (b *DesktopBridge) RequestUpdateExit(delaySeconds int) error {
+	if delaySeconds < 0 {
+		delaySeconds = 0
+	}
+	if delaySeconds > 30 {
+		delaySeconds = 30
+	}
+	if b.RequestUpdateExitFn == nil {
+		return errors.New("request update exit is not configured")
+	}
+	return b.RequestUpdateExitFn(time.Duration(delaySeconds) * time.Second)
 }
 
 // OpenLogsDir shows <DataRoot>\logs in Explorer, creating it first so the

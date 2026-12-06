@@ -49,6 +49,49 @@ PACKAGE_VARIANTS: dict[str, PackageVariant] = {
 }
 
 
+#: Desktop-shell executable placed at the pack root by ``scripts/build_release.ps1``.
+#: It ships inside ``updater/app-files.json`` and is intentionally *delta
+#: updatable*: each release replaces it with the freshly built binary.
+DESKTOP_EXECUTABLE_NAME = "VSummary.exe"
+
+#: Files/prefixes the delta pipeline must never ship (mirror of the
+#: ``Test-DeltaProtectedPath`` function in ``scripts/build_release.ps1``).
+#: Matching is case-insensitive because the PowerShell original uses ``-in`` /
+#: ``StartsWith``, which ignore case by default.
+_DELTA_PROTECTED_FILES = frozenset(
+    {
+        ".env",
+        "config/settings.toml",
+        "updater/config.json",
+        "updater/installed.json",
+    }
+)
+_DELTA_PROTECTED_PREFIXES = (
+    "workspace/",
+    "videos/",
+    "data/",
+    ".vsummary/",
+)
+
+
+def is_delta_protected_path(path: str) -> bool:
+    """是否属于增量更新绝不覆盖/删除的用户数据路径。
+
+    规则与 ``scripts/build_release.ps1`` 的 ``Test-DeltaProtectedPath`` 逐项
+    对齐：保护 ``.env``、``config/settings.toml``、``updater/config.json``、
+    ``updater/installed.json`` 以及 ``workspace/``、``videos/``、``data/``、
+    ``.vsummary/`` 目录树；``VSummary.exe``、``start.bat``、``src/`` 等程序
+    本体则**不保护**，允许 delta 更新替换新版本。
+    """
+    if not isinstance(path, str):
+        return False
+    normalized = path.replace("\\", "/")
+    folded = normalized.lower()
+    if folded in _DELTA_PROTECTED_FILES:
+        return True
+    return folded.startswith(_DELTA_PROTECTED_PREFIXES)
+
+
 def build_release_manifest(*, version: str, assets: list[ReleaseArtifact]) -> dict[str, object]:
     manifest: dict[str, object] = {
         "schema_version": 1,

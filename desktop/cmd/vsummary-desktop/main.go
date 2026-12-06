@@ -226,6 +226,12 @@ func run() error {
 		NewSupervisor:      newSupervisor,
 	})
 	desktopBridge.Retry = app.RetryStartup
+	// The updater asks the shell to stop the backend and exit so the new
+	// VSummary.exe can replace the running image.
+	desktopBridge.RequestUpdateExitFn = func(delay time.Duration) error {
+		app.QuitForUpdate(delay)
+		return nil
+	}
 	// The bridge type mirrors shell.FileDropPayload; convert at the seam so
 	// bridge does not depend on shell.
 	desktopBridge.ConsumePendingDrop = func() *bridge.PendingFileDrop {

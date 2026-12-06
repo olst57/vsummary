@@ -15,8 +15,23 @@ export const SUPPORTED_MEDIA_EXTENSIONS = [
 const FILE_DROP_EVENT = "vsummary:file-drop";
 const DOWNLOAD_SAVED_EVENT = "vsummary:download-saved";
 
+/** Upper bound the shell enforces for a deferred update exit, in seconds. */
+export const MAX_UPDATE_EXIT_DELAY_SECONDS = 30;
+
 function trimmedString(value) {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * Normalise a requested update-exit delay: finite numbers are truncated and
+ * clamped to `[0, MAX_UPDATE_EXIT_DELAY_SECONDS]`, anything else means "now".
+ */
+function clampUpdateExitDelay(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return 0;
+  }
+  const truncated = Math.trunc(value);
+  return Math.min(MAX_UPDATE_EXIT_DELAY_SECONDS, Math.max(0, truncated));
 }
 
 function uniqueStrings(values) {
@@ -207,6 +222,24 @@ export function createDesktopBridge(win = typeof window !== "undefined" ? window
     },
     onDownloadSaved(listener) {
       return subscribe(DOWNLOAD_SAVED_EVENT, listener, normalizeDownloadSavedPayload);
+    },
+    /**
+     * Ask the shell to shut down gracefully so a scheduled pack update can
+     * replace `VSummary.exe`. The shell stops the Python backend and the
+     * managed MySQL instance in order, then relaunches; the updater takes over
+     * from there. Returns `false` outside the desktop shell or when the shell
+     * refuses/throws, so an update failure never breaks the page.
+     */
+    async requestUpdateExit(delaySeconds = 0) {
+      if (!isDesktop()) {
+        return false;
+      }
+      try {
+        await call("DesktopBridge.RequestUpdateExit", clampUpdateExitDelay(delaySeconds));
+        return true;
+      } catch {
+        return false;
+      }
     },
     isWindowInactive() {
       if (win?.document?.hidden === true) {

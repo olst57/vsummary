@@ -23,13 +23,16 @@ import (
 const Brand = "vsummary"
 
 // AppName is the mygo application name; it also names the WebView2 folder.
-const AppName = Brand + "-POC"
+// Release builds override it with -ldflags -X.
+var AppName = Brand + "-POC"
 
 // AppTitle is the main window title.
-const AppTitle = Brand + " Desktop POC"
+// Release builds override it with -ldflags -X.
+var AppTitle = Brand + " Desktop POC"
 
 // AppVersion is the POC version string.
-const AppVersion = "0.1.0-poc"
+// Release builds override it with -ldflags -X.
+var AppVersion = "0.1.0-poc"
 
 // Mode is how the shell obtains its origin.
 type Mode string
@@ -111,9 +114,13 @@ func ParseArgs(args []string, exePath string) (*Options, error) {
 		launchPaths = append(launchPaths, arg)
 	}
 	pythonExplicit := false
+	modeExplicit := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "python" {
+		switch f.Name {
+		case "python":
 			pythonExplicit = true
+		case "mock", "attach-url", "launch-backend":
+			modeExplicit = true
 		}
 	})
 
@@ -127,13 +134,6 @@ func ParseArgs(args []string, exePath string) (*Options, error) {
 		return nil, errors.New("choose exactly one of --mock, --attach-url or --launch-backend")
 	}
 
-	selected := ModeMock
-	switch {
-	case *attachURL != "":
-		selected = ModeAttach
-	case *launchBackend:
-		selected = ModeLaunchBackend
-	}
 	if *port < 0 || *port > 65535 {
 		return nil, fmt.Errorf("invalid --port %d", *port)
 	}
@@ -161,6 +161,17 @@ func ParseArgs(args []string, exePath string) (*Options, error) {
 		backend = filepath.Join(mustGetwd(), backend)
 	}
 	backend = filepath.Clean(backend)
+
+	selected := ModeMock
+	switch {
+	case *attachURL != "":
+		selected = ModeAttach
+	case *launchBackend:
+		selected = ModeLaunchBackend
+	case !modeExplicit:
+		selected = DetectDefaultMode(exePath, backend)
+	}
+
 	mysql := *mysqlHome
 	if mysql != "" && !filepath.IsAbs(mysql) {
 		mysql = filepath.Join(mustGetwd(), mysql)
@@ -196,12 +207,59 @@ func mustGetwd() string {
 	return wd
 }
 
+// DetectDefaultMode returns the mode for an argument-less launch. An
+// integrated pack ships runtime\python.exe and src\backend next to the exe,
+// so double-clicking VSummary.exe starts the managed backend instead of the
+// development mock. Anything else keeps the POC default.
+func DetectDefaultMode(exePath, backendRoot string) Mode {
+	if exePath != "" && hasPackRuntime(filepath.Dir(exePath)) {
+		return ModeLaunchBackend
+	}
+	if backendRoot != "" && hasPackRuntime(backendRoot) {
+		return ModeLaunchBackend
+	}
+	return ModeMock
+}
+
+func hasPackRuntime(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	python := filepath.Join(dir, "runtime", "python.exe")
+	if st, err := os.Stat(python); err != nil || st.IsDir() {
+		return false
+	}
+	backend := filepath.Join(dir, "src", "backend")
+	if st, err := os.Stat(backend); err != nil || !st.IsDir() {
+		return false
+	}
+	return true
+}
+
+// isIntegratedPackRoot reports whether dir is the root of an extracted
+// release (runtime + backend) rather than a source checkout.
+func isIntegratedPackRoot(dir string) bool {
+	if !hasPackRuntime(dir) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, "desktop", "go.mod")); err == nil {
+		return false
+	}
+	return true
+}
+
 // RepoRoot finds the repository root. A dist/<exe> layout means the parent
 // of dist only when it is this repository; otherwise walk up looking for
 // desktop/go.mod with module vsummary/desktop, then the cwd.
 func RepoRoot(exePath string) string {
 	if exePath != "" {
 		dir := filepath.Dir(exePath)
+		// A release exe sits directly in the integrated pack root. Its cwd
+		// can be System32 or the desktop, so it must never fall through to
+		// the cwd branch.
+		if isIntegratedPackRoot(dir) {
+			return dir
+		}
 		if strings.EqualFold(filepath.Base(dir), "dist") {
 			parent := filepath.Dir(dir)
 			if st, err := os.Stat(parent); err == nil && st.IsDir() {

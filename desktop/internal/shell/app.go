@@ -78,6 +78,19 @@ type App struct {
 	quitOnce  sync.Once
 	quitCh    chan struct{}
 
+	// updateQuitOnce serializes QuitForUpdate requests so repeated clicks
+	// cannot start more than one graceful exit sequence.
+	updateQuitOnce sync.Once
+	// quitApp is a test seam; nil means mygo.App.Quit.
+	quitApp func()
+	// shutdown is a test seam for QuitForUpdate; nil means App.Shutdown.
+	shutdown func(time.Duration)
+
+	// WebView2 guard seams: nil means the production implementation.
+	webViewAvailable  func() bool
+	showWebViewDialog func(WebViewGuide) WebViewAction
+	openURL           func(string) error
+
 	retryCh chan struct{}
 
 	// splashStageSeq is the generation of the newest splash stage request. A
@@ -142,6 +155,9 @@ func (a *App) Register() {
 }
 
 func (a *App) onReady() {
+	if !a.ensureWebViewAvailable() {
+		return
+	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:           config.AppTitle,
 		Width:           1280,
@@ -688,6 +704,74 @@ func (a *App) QuitFromTray() {
 		a.Shutdown(10 * time.Second)
 		mygo.App.Quit()
 	}()
+}
+
+// clampUpdateDelay keeps an updater-requested delay inside [0, 30s].
+func clampUpdateDelay(delay time.Duration) time.Duration {
+	if delay < 0 {
+		return 0
+	}
+	if delay > 30*time.Second {
+		return 30 * time.Second
+	}
+	return delay
+}
+
+// QuitForUpdate gracefully stops the backend and exits the shell so the
+// updater can replace VSummary.exe. It is idempotent: only the first request
+// starts the exit sequence.
+func (a *App) QuitForUpdate(delay time.Duration) {
+	delay = clampUpdateDelay(delay)
+	a.opts.Log.Printf("update: graceful exit requested (delay=%s)", delay)
+
+	a.updateQuitOnce.Do(func() {
+		go func() {
+			if a.quitting.Load() {
+				// Another quit path is already stopping the app.
+				return
+			}
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				defer timer.Stop()
+				select {
+				case <-a.quitCh:
+					// Another quit path already started; do not wait out the
+					// rest of this delay or run a second shutdown.
+					return
+				case <-timer.C:
+				}
+			}
+
+			a.quitting.Store(true)
+			owned := false
+			a.quitOnce.Do(func() {
+				close(a.quitCh)
+				owned = true
+			})
+			if !owned {
+				// A concurrent quit path owns the shutdown sequence.
+				return
+			}
+			a.shutdownBackend(10 * time.Second)
+			a.quitApplication()
+		}()
+	})
+}
+
+func (a *App) shutdownBackend(grace time.Duration) {
+	if a.shutdown != nil {
+		a.shutdown(grace)
+		return
+	}
+	a.Shutdown(grace)
+}
+
+func (a *App) quitApplication() {
+	if a.quitApp != nil {
+		a.quitApp()
+		return
+	}
+	mygo.App.Quit()
 }
 
 // setTray publishes the current tray icon.

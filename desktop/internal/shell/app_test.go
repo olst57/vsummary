@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"vsummary/desktop/internal/config"
 )
 
 func TestRetryStartupIsNonBlocking(t *testing.T) {
@@ -725,4 +727,147 @@ func TestFileDropPayloadJSONNames(t *testing.T) {
 	if _, ok := decoded["source"]; !ok {
 		t.Errorf("payload %s has no source field", data)
 	}
+}
+
+func TestClampUpdateDelay(t *testing.T) {
+	tests := []struct {
+		in   time.Duration
+		want time.Duration
+	}{
+		{in: -time.Second, want: 0},
+		{in: 0, want: 0},
+		{in: time.Second, want: time.Second},
+		{in: 30 * time.Second, want: 30 * time.Second},
+		{in: 31 * time.Second, want: 30 * time.Second},
+		{in: time.Hour, want: 30 * time.Second},
+	}
+	for _, tc := range tests {
+		if got := clampUpdateDelay(tc.in); got != tc.want {
+			t.Errorf("clampUpdateDelay(%s) = %s, want %s", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestQuitForUpdateShutsDownThenQuits(t *testing.T) {
+	app := New(Options{})
+	var (
+		mu            sync.Mutex
+		order         []string
+		shutdownCalls int
+		graceSeen     time.Duration
+	)
+	quitDone := make(chan struct{})
+	app.shutdown = func(grace time.Duration) {
+		mu.Lock()
+		order = append(order, "shutdown")
+		shutdownCalls++
+		graceSeen = grace
+		mu.Unlock()
+	}
+	app.quitApp = func() {
+		mu.Lock()
+		order = append(order, "quit")
+		mu.Unlock()
+		close(quitDone)
+	}
+
+	app.QuitForUpdate(0)
+	select {
+	case <-quitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("QuitForUpdate did not quit")
+	}
+
+	if !app.quitting.Load() {
+		t.Error("quitting = false, want true")
+	}
+	select {
+	case <-app.quitCh:
+	default:
+		t.Error("quit channel is still open")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(order, ","); got != "shutdown,quit" {
+		t.Fatalf("order = %q, want shutdown then quit", got)
+	}
+	if shutdownCalls != 1 {
+		t.Errorf("shutdown calls = %d, want 1", shutdownCalls)
+	}
+	if graceSeen != 10*time.Second {
+		t.Errorf("shutdown grace = %s, want 10s", graceSeen)
+	}
+}
+
+func TestQuitForUpdateIsIdempotent(t *testing.T) {
+	app := New(Options{})
+	app.shutdown = func(time.Duration) {}
+	quitCalls := make(chan struct{}, 8)
+	app.quitApp = func() { quitCalls <- struct{}{} }
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			app.QuitForUpdate(0)
+		}()
+	}
+	wg.Wait()
+
+	select {
+	case <-quitCalls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("QuitForUpdate never quit")
+	}
+	select {
+	case <-quitCalls:
+		t.Fatal("a second fix-up quit ran; QuitForUpdate must be idempotent")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestQuitForUpdateDoesNotWaitAfterEarlierQuit(t *testing.T) {
+	app := New(Options{})
+	app.shutdown = func(time.Duration) {}
+	quitCalled := make(chan struct{}, 1)
+	app.quitApp = func() { quitCalled <- struct{}{} }
+
+	app.QuitForUpdate(30 * time.Second)
+	app.quitOnce.Do(func() { close(app.quitCh) })
+
+	select {
+	case <-quitCalled:
+		t.Fatal("QuitForUpdate quit again after another quit path already ran")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestQuitForUpdateLogsRequest(t *testing.T) {
+	ring := config.NewRing(10)
+	logger, err := config.NewLogger(filepath.Join(t.TempDir(), "desktop.log"), ring)
+	if err != nil {
+		t.Fatalf("NewLogger: %v", err)
+	}
+	defer logger.Close()
+
+	app := New(Options{Log: logger})
+	app.shutdown = func(time.Duration) {}
+	quitDone := make(chan struct{})
+	app.quitApp = func() { close(quitDone) }
+
+	app.QuitForUpdate(-time.Second)
+	select {
+	case <-quitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("QuitForUpdate did not quit")
+	}
+
+	want := "update: graceful exit requested (delay=0s)"
+	for _, line := range ring.Last(20) {
+		if strings.Contains(line, want) {
+			return
+		}
+	}
+	t.Fatalf("desktop log has no %q line: %v", want, ring.Last(20))
 }

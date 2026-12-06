@@ -20,9 +20,39 @@ async function loadApplicationUpdateStatus() {
   };
 }
 
+/**
+ * Desktop-only follow-up for a scheduled update.
+ *
+ * In the desktop shell the Python backend deliberately does not kill itself:
+ * the shell process owns the `VSummary.exe` file lock and the ordered
+ * `managed_mysql.stop()` shutdown, so it must exit gracefully. Asking the
+ * bridge right after the POST is what drives `App.QuitForUpdate`; the updater
+ * then waits for the shell PID and relaunches it.
+ *
+ * The `typeof` guard is a hard requirement: a browser bridge (or an older
+ * shell) has no `requestUpdateExit` at all, and browser mode must stay
+ * byte-for-byte unchanged.
+ */
+function requestDesktopUpdateExit(restartAfterSeconds) {
+  if (!isDesktopShell() || typeof bridge?.requestUpdateExit !== "function") {
+    return;
+  }
+  try {
+    const pending = bridge.requestUpdateExit(restartAfterSeconds);
+    if (pending && typeof pending.catch === "function") {
+      pending.catch(() => {});
+    }
+  } catch {
+    // The update is already scheduled server-side; a failed exit handshake is
+    // logged by the shell and must never surface as a UI error here.
+  }
+}
+
 async function scheduleApplicationUpdate() {
   const payload = await fetchJson("/api/application-update/apply", { method: "POST" });
-  return { targetVersion: payload.target_version, restartAfterSeconds: payload.restart_after_seconds };
+  const result = { targetVersion: payload.target_version, restartAfterSeconds: payload.restart_after_seconds };
+  requestDesktopUpdateExit(result.restartAfterSeconds);
+  return result;
 }
 
 async function selectLegacyMigrationSource() {

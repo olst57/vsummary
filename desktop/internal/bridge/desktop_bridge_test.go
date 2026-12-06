@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -340,6 +341,43 @@ func TestConsumePendingFileDrop(t *testing.T) {
 	got, err = b.ConsumePendingFileDrop()
 	if err != nil || got != nil {
 		t.Fatalf("no source = (%+v, %v), want (nil, nil)", got, err)
+	}
+}
+
+func TestRequestUpdateExitClampsAndBridges(t *testing.T) {
+	var got []time.Duration
+	b := &DesktopBridge{
+		RequestUpdateExitFn: func(delay time.Duration) error {
+			got = append(got, delay)
+			return nil
+		},
+	}
+
+	for _, seconds := range []int{-5, 0, 7, 30, 31, 300} {
+		if err := b.RequestUpdateExit(seconds); err != nil {
+			t.Fatalf("RequestUpdateExit(%d): %v", seconds, err)
+		}
+	}
+	want := []time.Duration{0, 0, 7 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("delays = %v, want %v", got, want)
+	}
+}
+
+func TestRequestUpdateExitWithoutCallback(t *testing.T) {
+	b := &DesktopBridge{}
+	if err := b.RequestUpdateExit(0); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("RequestUpdateExit error = %v, want a clear not-configured error", err)
+	}
+}
+
+func TestRequestUpdateExitPropagatesCallbackError(t *testing.T) {
+	boom := errors.New("quit seam failed")
+	b := &DesktopBridge{
+		RequestUpdateExitFn: func(time.Duration) error { return boom },
+	}
+	if err := b.RequestUpdateExit(3); !errors.Is(err, boom) {
+		t.Fatalf("RequestUpdateExit error = %v, want %v", err, boom)
 	}
 }
 

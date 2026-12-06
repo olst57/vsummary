@@ -17,6 +17,7 @@ param(
     [switch]$KeepFrontendDist,
     [switch]$CleanNodeModules,
     [switch]$CleanBuildArtifacts,
+    [switch]$SkipDesktopShell,
     [string]$MySqlRuntimeSource = ""
 )
 
@@ -314,7 +315,24 @@ function Get-RuntimeRequirements {
 function Get-FileSha256 {
     param([string]$Path)
 
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Get-FileHash is part of Microsoft.PowerShell.Utility, which some
+    # constrained hosts do not expose; certutil is always present on Windows.
+    try {
+        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    }
+    catch {
+    }
+    $lines = & certutil -hashfile $Path SHA256 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw "certutil -hashfile failed for '$Path' with exit code $LASTEXITCODE"
+    }
+    foreach ($line in $lines) {
+        $candidate = ($line -replace '\s', '')
+        if ($candidate -match '^[0-9a-fA-F]{64}$') {
+            return $candidate.ToLowerInvariant()
+        }
+    }
+    throw "certutil produced no SHA256 line for '$Path'"
 }
 
 function Get-AssetUrl {
@@ -775,6 +793,24 @@ print(f"{kind} dependency contract ok")
     }
 }
 
+function Build-DesktopShell {
+    param([string]$DestinationPath)
+
+    $buildScript = Join-Path $RepoRoot "desktop\scripts\build-release.ps1"
+    if (-not (Test-Path -LiteralPath $buildScript -PathType Leaf)) {
+        throw "Desktop shell build script not found: $buildScript"
+    }
+    Ensure-Directory -Path (Split-Path -Parent $DestinationPath)
+    Write-Host "Building desktop shell: $DestinationPath"
+    & $buildScript -Version $Script:ReleaseVersion -OutputPath $DestinationPath -SkipTests
+    if ($LASTEXITCODE -ne 0) {
+        throw "Desktop shell build failed with exit code $LASTEXITCODE"
+    }
+    if (-not (Test-Path -LiteralPath $DestinationPath -PathType Leaf)) {
+        throw "Desktop shell build did not produce: $DestinationPath"
+    }
+}
+
 function Build-AppPackage {
     $appRoot = Join-Path $BuildRootPath "app\vsummary-app"
     Remove-PathIfExists -Path $appRoot
@@ -785,6 +821,9 @@ function Build-AppPackage {
     Copy-DirectoryIfExists -Source (Join-Path $RepoRoot "extensions") -Destination (Join-Path $appRoot "extensions")
     Set-Content -LiteralPath (Join-Path $appRoot "start.bat") -Value (Render-StartScript) -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $appRoot "VERSION") -Value $Script:ReleaseVersion -Encoding ASCII
+    if (-not $SkipDesktopShell) {
+        Build-DesktopShell -DestinationPath (Join-Path $appRoot "VSummary.exe")
+    }
     Write-AppFilesManifest -AppRoot $appRoot
 
     return $appRoot
@@ -881,7 +920,8 @@ function Test-DeltaProtectedPath {
     }
     return $normalized.StartsWith("workspace/") -or
         $normalized.StartsWith("videos/") -or
-        $normalized.StartsWith("data/")
+        $normalized.StartsWith("data/") -or
+        $normalized.StartsWith(".vsummary/")
 }
 
 function Test-GeneratedRuntimePath {

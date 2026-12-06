@@ -32,6 +32,7 @@ function createBridge({
   mediaPaths = [],
   singleFile = null,
   directory = null,
+  updateExitError = null,
 } = {}) {
   const calls = [];
   const bridge = {
@@ -63,11 +64,28 @@ function createBridge({
     onDownloadSaved() {
       return () => {};
     },
+    async requestUpdateExit(delaySeconds) {
+      calls.push({ method: "requestUpdateExit", delaySeconds });
+      if (updateExitError) {
+        throw updateExitError;
+      }
+      return true;
+    },
     isWindowInactive() {
       return false;
     },
   };
   return { bridge, calls };
+}
+
+/**
+ * A pre-M3 desktop bridge: it knows about native dialogs but has no
+ * `requestUpdateExit` at all. `scheduleApplicationUpdate` must not explode.
+ */
+function createLegacyBridge() {
+  const { bridge } = createBridge();
+  delete bridge.requestUpdateExit;
+  return bridge;
 }
 
 function jsonBody(call) {
@@ -296,4 +314,77 @@ test("the API surface still exposes every pre-existing method", () => {
   ]) {
     assert.equal(typeof api[method], "function", `${method} must stay exported`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// M3-A: scheduleApplicationUpdate drives the shell's graceful exit in desktop
+// mode and stays byte-for-byte identical in browser mode.
+// ---------------------------------------------------------------------------
+
+test("desktop scheduleApplicationUpdate asks the shell to exit after the restart delay", async () => {
+  const { api: coreApi, calls } = createCoreApi((path) => {
+    if (path === "/api/application-update/apply") {
+      return { target_version: "v0.7.0", restart_after_seconds: 3 };
+    }
+    return {};
+  });
+  const { bridge, calls: bridgeCalls } = createBridge();
+  const api = createLocalWorkspaceApi(coreApi, { desktopBridge: bridge });
+
+  const result = await api.scheduleApplicationUpdate();
+
+  assert.deepEqual(result, { targetVersion: "v0.7.0", restartAfterSeconds: 3 });
+  assert.deepEqual(calls.map((call) => call.path), ["/api/application-update/apply"]);
+  assert.equal(calls[0].options.method, "POST");
+  assert.equal(calls[0].options.body, undefined, "the apply route takes no body");
+  assert.deepEqual(bridgeCalls, [{ method: "requestUpdateExit", delaySeconds: 3 }]);
+});
+
+test("desktop scheduleApplicationUpdate forwards whatever delay the backend reported", async () => {
+  const { api: coreApi } = createCoreApi(() => ({ target_version: "v9", restart_after_seconds: 0 }));
+  const { bridge, calls: bridgeCalls } = createBridge();
+  const api = createLocalWorkspaceApi(coreApi, { desktopBridge: bridge });
+
+  assert.deepEqual(await api.scheduleApplicationUpdate(), { targetVersion: "v9", restartAfterSeconds: 0 });
+  assert.deepEqual(bridgeCalls, [{ method: "requestUpdateExit", delaySeconds: 0 }]);
+});
+
+test("browser scheduleApplicationUpdate never touches the native bridge", async () => {
+  const { api: coreApi, calls } = createCoreApi(() => ({
+    target_version: "v0.7.0",
+    restart_after_seconds: 3,
+  }));
+  const { bridge, calls: bridgeCalls } = createBridge({ desktop: false });
+  const api = createLocalWorkspaceApi(coreApi, { desktopBridge: bridge });
+
+  assert.deepEqual(await api.scheduleApplicationUpdate(), {
+    targetVersion: "v0.7.0",
+    restartAfterSeconds: 3,
+  });
+  assert.deepEqual(calls.map((call) => call.path), ["/api/application-update/apply"]);
+  assert.deepEqual(bridgeCalls, [], "browser mode must keep the pre-M3 behaviour exactly");
+});
+
+test("scheduleApplicationUpdate tolerates a bridge without requestUpdateExit", async () => {
+  const { api: coreApi } = createCoreApi(() => ({ target_version: "v0.7.0", restart_after_seconds: 3 }));
+  const api = createLocalWorkspaceApi(coreApi, { desktopBridge: createLegacyBridge() });
+
+  assert.deepEqual(await api.scheduleApplicationUpdate(), {
+    targetVersion: "v0.7.0",
+    restartAfterSeconds: 3,
+  });
+});
+
+test("scheduleApplicationUpdate swallows a failing exit handshake", async () => {
+  const { api: coreApi } = createCoreApi(() => ({ target_version: "v0.7.0", restart_after_seconds: 3 }));
+  const { bridge, calls: bridgeCalls } = createBridge({
+    updateExitError: new Error("quit handler missing"),
+  });
+  const api = createLocalWorkspaceApi(coreApi, { desktopBridge: bridge });
+
+  assert.deepEqual(await api.scheduleApplicationUpdate(), {
+    targetVersion: "v0.7.0",
+    restartAfterSeconds: 3,
+  });
+  assert.deepEqual(bridgeCalls, [{ method: "requestUpdateExit", delaySeconds: 3 }]);
 });

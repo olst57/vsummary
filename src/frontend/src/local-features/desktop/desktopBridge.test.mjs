@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  MAX_UPDATE_EXIT_DELAY_SECONDS,
   SUPPORTED_MEDIA_EXTENSIONS,
   createDesktopBridge,
   desktopBridge,
@@ -314,4 +315,76 @@ test("filterSupportedMediaPaths matches the backend extension set", () => {
   assert.deepEqual(filterSupportedMediaPaths([]), []);
   assert.deepEqual(filterSupportedMediaPaths("a.mp4"), []);
   assert.deepEqual(filterSupportedMediaPaths(["x.MP3", "x.MP3"]), ["x.MP3"]);
+});
+
+// ---------------------------------------------------------------------------
+// M3-A: requestUpdateExit — graceful shell shutdown for a scheduled update.
+// ---------------------------------------------------------------------------
+
+test("requestUpdateExit is a harmless no-op outside the desktop shell", async () => {
+  assert.equal(MAX_UPDATE_EXIT_DELAY_SECONDS, 30);
+  assert.equal(await createDesktopBridge(undefined).requestUpdateExit(3), false);
+  assert.equal(await createDesktopBridge({}).requestUpdateExit(3), false);
+  assert.equal(await createDesktopBridge({ document: { hidden: false } }).requestUpdateExit(), false);
+  assert.equal(await desktopBridge.requestUpdateExit(), false);
+
+  const { win, calls } = createFakeWindow({ callImpl: () => undefined });
+  const browser = createDesktopBridge({ document: win.document });
+  assert.equal(await browser.requestUpdateExit(5), false);
+  assert.deepEqual(calls, [], "a browser must never reach the native binding");
+});
+
+test("requestUpdateExit forwards the clamped delay to the shell", async () => {
+  const { win, calls } = createFakeWindow({ callImpl: () => undefined });
+  const bridge = createDesktopBridge(win);
+
+  assert.equal(bridge.isDesktop(), true);
+  assert.equal(await bridge.requestUpdateExit(), true);
+  assert.deepEqual(calls.at(-1), { method: "DesktopBridge.RequestUpdateExit", args: [0] });
+
+  assert.equal(await bridge.requestUpdateExit(3), true);
+  assert.deepEqual(calls.at(-1), { method: "DesktopBridge.RequestUpdateExit", args: [3] });
+
+  assert.equal(await bridge.requestUpdateExit(0), true);
+  assert.deepEqual(calls.at(-1), { method: "DesktopBridge.RequestUpdateExit", args: [0] });
+});
+
+test("requestUpdateExit clamps junk delays to the shell's own range", async () => {
+  const cases = [
+    { input: -5, expected: 0 },
+    { input: -0.4, expected: 0 },
+    { input: 2.9, expected: 2 },
+    { input: 29.99, expected: 29 },
+    { input: 30, expected: 30 },
+    { input: 31, expected: 30 },
+    { input: 1e9, expected: 30 },
+    { input: Number.NaN, expected: 0 },
+    { input: Number.POSITIVE_INFINITY, expected: 0 },
+    { input: "5", expected: 0 },
+    { input: null, expected: 0 },
+    { input: undefined, expected: 0 },
+    { input: {}, expected: 0 },
+    { input: true, expected: 0 },
+  ];
+
+  for (const { input, expected } of cases) {
+    const { win, calls } = createFakeWindow({ callImpl: () => undefined });
+    assert.equal(await createDesktopBridge(win).requestUpdateExit(input), true);
+    assert.deepEqual(
+      calls,
+      [{ method: "DesktopBridge.RequestUpdateExit", args: [expected] }],
+      `requestUpdateExit(${String(input)}) must clamp to ${expected}`,
+    );
+  }
+});
+
+test("requestUpdateExit returns false when the shell refuses or throws", async () => {
+  const throwing = createFakeWindow({ callImpl: () => { throw new Error("update exit disabled"); } });
+  assert.equal(await createDesktopBridge(throwing.win).requestUpdateExit(3), false);
+
+  const rejecting = createFakeWindow({ callImpl: () => Promise.reject(new Error("no handler")) });
+  assert.equal(await createDesktopBridge(rejecting.win).requestUpdateExit(3), false);
+
+  const garbage = createFakeWindow({ callImpl: () => "unexpected" });
+  assert.equal(await createDesktopBridge(garbage.win).requestUpdateExit(3), true);
 });

@@ -247,3 +247,75 @@ func TestParseArgsRejectsFlagShapedLaunchPath(t *testing.T) {
 		t.Fatal("ParseArgs accepted a flag after a positional argument")
 	}
 }
+
+func makeIntegratedPackRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "runtime", "python.exe"), "stub")
+	if err := os.MkdirAll(filepath.Join(root, "src", "backend"), 0o755); err != nil {
+		t.Fatalf("mkdir src/backend: %v", err)
+	}
+	return root
+}
+
+func TestDetectDefaultMode(t *testing.T) {
+	pack := makeIntegratedPackRoot(t)
+	exe := filepath.Join(pack, "VSummary.exe")
+	if got := DetectDefaultMode(exe, ""); got != ModeLaunchBackend {
+		t.Errorf("DetectDefaultMode(exe) = %v, want %v", got, ModeLaunchBackend)
+	}
+	if got := DetectDefaultMode("", pack); got != ModeLaunchBackend {
+		t.Errorf("DetectDefaultMode(backendRoot) = %v, want %v", got, ModeLaunchBackend)
+	}
+
+	empty := t.TempDir()
+	if got := DetectDefaultMode(filepath.Join(empty, "VSummary.exe"), empty); got != ModeMock {
+		t.Errorf("DetectDefaultMode(empty) = %v, want %v", got, ModeMock)
+	}
+}
+
+func TestParseArgsPackDefaultsToLaunchBackend(t *testing.T) {
+	pack := makeIntegratedPackRoot(t)
+	exe := filepath.Join(pack, "VSummary.exe")
+
+	opts, err := ParseArgs(nil, exe)
+	if err != nil {
+		t.Fatalf("ParseArgs: %v", err)
+	}
+	if opts.Mode != ModeLaunchBackend {
+		t.Fatalf("Mode = %v, want %v", opts.Mode, ModeLaunchBackend)
+	}
+	if opts.RepoRoot != pack {
+		t.Errorf("RepoRoot = %q, want the pack root %q", opts.RepoRoot, pack)
+	}
+	if opts.BackendRoot != pack {
+		t.Errorf("BackendRoot = %q, want the pack root %q", opts.BackendRoot, pack)
+	}
+	if want := filepath.Join(pack, ".vsummary"); opts.DataRoot != want {
+		t.Errorf("DataRoot = %q, want %q", opts.DataRoot, want)
+	}
+}
+
+func TestParseArgsExplicitMockWinsInPack(t *testing.T) {
+	pack := makeIntegratedPackRoot(t)
+	opts, err := ParseArgs([]string{"--mock"}, filepath.Join(pack, "VSummary.exe"))
+	if err != nil {
+		t.Fatalf("ParseArgs --mock: %v", err)
+	}
+	if opts.Mode != ModeMock {
+		t.Fatalf("Mode = %v, want the explicit %v", opts.Mode, ModeMock)
+	}
+}
+
+func TestRepoRootInPackDoesNotDependOnCwd(t *testing.T) {
+	pack := makeIntegratedPackRoot(t)
+	exe := filepath.Join(pack, "VSummary.exe")
+
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if got := RepoRoot(exe); got != pack {
+		t.Fatalf("RepoRoot(%q) = %q with cwd %q, want %q", exe, got, wd, pack)
+	}
+}
