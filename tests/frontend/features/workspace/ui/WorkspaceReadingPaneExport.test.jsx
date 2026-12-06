@@ -64,15 +64,15 @@ describe("WorkspaceReadingPane markdown exports", () => {
     renderPane();
 
     fireEvent.click(await screen.findByRole("button", { name: "导出" }));
-    expect(screen.getByRole("link", { name: "概括导出" })).toHaveAttribute(
+    expect(screen.getByRole("menuitem", { name: "概括导出" })).toHaveAttribute(
       "href",
       "/api/videos/series-1/video-1/exports/summary.md",
     );
-    expect(screen.getByRole("link", { name: "转写导出" })).toHaveAttribute(
+    expect(screen.getByRole("menuitem", { name: "转写导出" })).toHaveAttribute(
       "href",
       "/api/videos/series-1/video-1/exports/transcript.md",
     );
-    expect(screen.getByRole("link", { name: "混合导出" })).toHaveAttribute(
+    expect(screen.getByRole("menuitem", { name: "混合导出" })).toHaveAttribute(
       "href",
       "/api/videos/series-1/video-1/exports/mixed.md",
     );
@@ -82,7 +82,7 @@ describe("WorkspaceReadingPane markdown exports", () => {
     renderPane({ toolId: "preview" });
 
     fireEvent.click(await screen.findByRole("button", { name: "导出" }));
-    expect(screen.getByRole("link", { name: "视频导出" })).toHaveAttribute(
+    expect(screen.getByRole("menuitem", { name: "视频导出" })).toHaveAttribute(
       "href",
       "/api/videos/series-1/video-1/exports/video",
     );

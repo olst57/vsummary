@@ -17,7 +17,7 @@ export function WorkspaceToolHeader({ meta, onBack, backLabel = "全部工具", 
           {/* Generated content is labelled as such (AI 生成合成内容标识办法). */}
           {aiGenerated ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-semibold text-accent">
-              <Sparkles size={12} /> AI 生成
+              <Sparkles size={12} aria-hidden="true" /> AI 生成
             </span>
           ) : null}
           {badge ? (
@@ -47,17 +47,28 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
 
   useOutsidePointerUp(open, [menuRef], () => setOpen(false));
 
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [open]);
+
   if (disabled) {
     return (
       <button
         type="button"
         disabled
         title={disabledReason}
+        aria-haspopup="menu"
+        aria-expanded={false}
         className={`${className} cursor-not-allowed text-faint opacity-50`}
       >
-        <Download size={14} />
+        <Download size={14} aria-hidden="true" />
         {buttonLabel}
-        <ChevronDown size={13} />
+        <ChevronDown size={13} aria-hidden="true" />
       </button>
     );
   }
@@ -67,23 +78,26 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        aria-haspopup="menu"
         className={`${className} text-subtle hover:bg-soft hover:text-strong`}
       >
-        <Download size={14} />
+        <Download size={14} aria-hidden="true" />
         {buttonLabel}
-        <ChevronDown size={13} className={`transition-transform ${open ? "rotate-180" : ""}`} />
+        <ChevronDown size={13} aria-hidden="true" className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open ? (
-        <div className="workspace-elevated-panel absolute right-0 z-30 mt-2 w-44 overflow-hidden rounded-2xl border p-1 shadow-xl">
+        <div role="menu" className="workspace-elevated-panel absolute right-0 z-30 mt-2 w-44 overflow-hidden rounded-2xl border p-1 shadow-xl">
           {exportActions.map((action) => action.enabled ? (
             <a
               key={action.href}
               href={action.href}
               download
+              role="menuitem"
               onClick={() => setOpen(false)}
               className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-body transition hover:bg-soft hover:text-strong"
             >
-              <Download size={15} />
+              <Download size={15} aria-hidden="true" />
               {action.label ?? "导出 MD"}
             </a>
           ) : (
@@ -91,10 +105,11 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
               key={action.href}
               type="button"
               disabled
+              role="menuitem"
               title={action.disabledReason ?? "当前内容不可导出"}
               className="flex w-full cursor-not-allowed items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-faint opacity-60"
             >
-              <Download size={15} />
+              <Download size={15} aria-hidden="true" />
               {action.label ?? "导出 MD"}
             </button>
           ))}

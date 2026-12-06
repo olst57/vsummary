@@ -204,6 +204,29 @@ export function WorkspaceSettingsPanel({
     return () => window.clearTimeout(timer);
   }, [restartCountdown]);
 
+  // Escape closes the control center — except while "恢复默认设置" / "确认更新"
+  // are asking for an explicit choice, and except while the inline per-model
+  // download confirmation is open (Escape dismisses that layer first).
+  useEffect(() => {
+    if (showResetConfirm || showUpdateConfirm) {
+      return undefined;
+    }
+    const handleKeyDown = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      if (confirmDownloadModelId) {
+        setConfirmDownloadModelId(null);
+        return;
+      }
+      if (typeof onClose === "function") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [showResetConfirm, showUpdateConfirm, confirmDownloadModelId, onClose]);
+
   const confirmApplicationUpdate = async () => {
     if (typeof onScheduleApplicationUpdate !== "function") {
       return;
@@ -249,7 +272,7 @@ export function WorkspaceSettingsPanel({
     { id: "ai", label: "AI 总结能力", icon: Cpu },
     { id: "rag", label: "对话管理", icon: FileText },
     { id: "keys", label: "模型供应商", icon: Key },
-    { id: "network", label: "下载管理 ", icon: Download },
+    { id: "network", label: "下载管理", icon: Download },
     { id: "update", label: "应用更新", icon: RefreshCw },
   ];
   return (
@@ -258,32 +281,37 @@ export function WorkspaceSettingsPanel({
       initial="initial"
       animate="animate"
       exit="exit"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="workspace-settings-panel-title"
       className="bg-surface rounded-[2rem] shadow-2xl border border-line w-full max-w-5xl h-[80vh] flex overflow-hidden pointer-events-auto"
-      aria-label="界面设置"
     >
       {/* Sidebar */}
       <div className="w-[250px] shrink-0 bg-muted/50 border-r border-line/80 p-6 flex flex-col relative z-20">
         <div className="mb-8 mt-2 px-2">
           <p className="text-[10px] font-bold text-accent tracking-widest uppercase mb-1">Preferences</p>
-          <h2 className="text-2xl font-bold text-strong tracking-tight">控制中心</h2>
+          <h2 id="workspace-settings-panel-title" className="text-2xl font-bold text-strong tracking-tight">控制中心</h2>
         </div>
-        <div className="flex flex-col gap-1.5 flex-1">
+        <div role="tablist" aria-label="控制中心分区" aria-orientation="vertical" className="flex flex-col gap-1.5 flex-1">
           {tabs.map(tab => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${isActive
+                className={`flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${isActive
                   ? "bg-surface text-accent shadow-sm border border-line/60"
                   : "text-subtle hover:bg-soft hover:text-strong border border-transparent"
                   }`}
               >
-                <Icon size={16} strokeWidth={isActive ? 2.5 : 2} />
+                <Icon size={16} strokeWidth={isActive ? 2.5 : 2} aria-hidden="true" />
                 <span className="flex-1 text-left">{tab.label}</span>
                 {tab.badgeCount > 0 ? (
-                  <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-warning px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                  <span className="inline-flex min-w-5 items-center justify-center rounded-full border border-warning-border/70 bg-warning-subtle px-1.5 py-0.5 text-[10px] font-bold leading-none text-warning">
                     {tab.badgeCount}
                   </span>
                 ) : tab.warningDot ? (
@@ -313,11 +341,12 @@ export function WorkspaceSettingsPanel({
         <div className="sticky top-0 bg-surface/80 backdrop-blur-md z-30 p-6 flex justify-end">
           <button
             type="button"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-soft text-subtle hover:bg-softer transition-colors shadow-sm"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-soft text-subtle hover:bg-softer transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             onClick={onClose}
             aria-label="关闭面板"
+            title="关闭（Esc）"
           >
-            <X size={18} />
+            <X size={18} aria-hidden="true" />
           </button>
         </div>
 
@@ -353,11 +382,11 @@ export function WorkspaceSettingsPanel({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       {setupHealth.missingRequiredCount > 0 ? (
-                        <AlertTriangle size={20} className="shrink-0 text-warning" />
+                        <AlertTriangle size={20} className="shrink-0 text-warning" aria-hidden="true" />
                       ) : setupHealth.downloadingCount > 0 ? (
-                        <LoaderCircle size={20} className="shrink-0 animate-spin text-accent" />
+                        <LoaderCircle size={20} className="shrink-0 animate-spin motion-reduce:animate-none text-accent" aria-hidden="true" />
                       ) : (
-                        <CheckCircle2 size={20} className="shrink-0 text-success" />
+                        <CheckCircle2 size={20} className="shrink-0 text-success" aria-hidden="true" />
                       )}
                       <div>
                         <p className="text-sm font-bold text-strong">
@@ -423,11 +452,11 @@ export function WorkspaceSettingsPanel({
                           <div className="flex min-w-0 flex-1 items-start gap-3">
                             <div className="mt-0.5 shrink-0">
                               {isReady ? (
-                                <CheckCircle2 size={18} className="text-success" />
+                                <CheckCircle2 size={18} className="text-success" aria-hidden="true" />
                               ) : isDownloading || isChecking ? (
-                                <LoaderCircle size={18} className="animate-spin text-accent" />
+                                <LoaderCircle size={18} className="animate-spin motion-reduce:animate-none text-accent" aria-hidden="true" />
                               ) : (
-                                <AlertTriangle size={18} className="text-warning" />
+                                <AlertTriangle size={18} className="text-warning" aria-hidden="true" />
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
@@ -456,7 +485,7 @@ export function WorkspaceSettingsPanel({
                             className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-muted/60 px-3 py-1.5 text-xs font-semibold text-body transition-colors hover:border-accent/50 hover:text-accent"
                           >
                             <span>详细设置</span>
-                            <ArrowRight size={13} />
+                            <ArrowRight size={13} aria-hidden="true" />
                           </button>
                         </div>
 
@@ -526,7 +555,7 @@ export function WorkspaceSettingsPanel({
                                 className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 {providerTest.status === "testing" ? (
-                                  <LoaderCircle size={13} className="animate-spin" />
+                                  <LoaderCircle size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                                 ) : null}
                                 <span>{providerTest.status === "testing" ? "测试中..." : "测试模型连接"}</span>
                               </button>
@@ -557,7 +586,7 @@ export function WorkspaceSettingsPanel({
                                   className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90"
                                 >
                                   <span>前往填写阿里云百炼 API Key</span>
-                                  <ArrowRight size={13} />
+                                  <ArrowRight size={13} aria-hidden="true" />
                                 </button>
                                 {fasterWhisperAvailable ? (
                                   <button
@@ -611,7 +640,7 @@ export function WorkspaceSettingsPanel({
                                   onClick={() => onDownloadFasterWhisperModel?.(item.recommendedModelId)}
                                   className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90"
                                 >
-                                  <Download size={13} />
+                                  <Download size={13} aria-hidden="true" />
                                   <span>一键下载 Faster-Whisper（{item.recommendedModelLabel}）</span>
                                 </button>
                                 <button
@@ -654,7 +683,7 @@ export function WorkspaceSettingsPanel({
                                   disabled={typeof onDownloadRagModel !== "function"}
                                   className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
                                 >
-                                  <Download size={13} />
+                                  <Download size={13} aria-hidden="true" />
                                   <span>一键下载向量模型（bge-small-zh-v1.5）</span>
                                 </button>
                                 <button
@@ -688,9 +717,9 @@ export function WorkspaceSettingsPanel({
                         <div className="flex flex-wrap items-center justify-between gap-3">
                           <div className="flex items-start gap-3">
                             {isWarning ? (
-                              <AlertTriangle size={17} className="mt-0.5 shrink-0 text-warning" />
+                              <AlertTriangle size={17} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
                             ) : (
-                              <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-success" />
+                              <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
                             )}
                             <div>
                               <p className="text-sm font-bold text-strong">{advisory.title}</p>
@@ -848,7 +877,7 @@ export function WorkspaceSettingsPanel({
                       <div className="w-full flex flex-col gap-3">
                         {fasterWhisperModelsLoading && !fasterWhisperModels.length ? (
                           <div className="flex items-center gap-2 text-sm text-subtle">
-                            <LoaderCircle size={16} className="animate-spin" />
+                            <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                             正在读取模型状态...
                           </div>
                         ) : (
@@ -971,7 +1000,7 @@ export function WorkspaceSettingsPanel({
                                         : "bg-inverse text-on-inverse hover:bg-inverse/90"
                                         }`}
                                     >
-                                      <Download size={14} />
+                                      <Download size={14} aria-hidden="true" />
                                       {downloadFailed ? "重试下载" : needsConfirm ? "确认下载?" : (isCurrent ? "下载并使用" : "下载")}
                                     </button>
                                   )}
@@ -1100,7 +1129,7 @@ export function WorkspaceSettingsPanel({
                                 title="关闭测试结果"
                                 aria-label="关闭测试结果"
                               >
-                                <X size={12} />
+                                <X size={12} aria-hidden="true" />
                               </button>
                             </div>
                           ) : null}
@@ -1288,7 +1317,7 @@ export function WorkspaceSettingsPanel({
                       />
                       {rerankerNeedsDownload ? (
                         <button type="button" onClick={() => onDownloadRagModel("reranker")} disabled={isRerankerDownloading} className="inline-flex items-center gap-2 rounded-xl bg-inverse px-3 py-2 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50">
-                          <Download size={14} /> 下载重排序模型
+                          <Download size={14} aria-hidden="true" /> 下载重排序模型
                         </button>
                       ) : null}
                     </div>
@@ -1377,7 +1406,7 @@ export function WorkspaceSettingsPanel({
                       className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-line px-3 text-xs font-bold text-body transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {providerModelDiscovery === "loading" ? (
-                        <LoaderCircle size={15} className="animate-spin" />
+                        <LoaderCircle size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                       ) : isProviderModelSelectActive ? (
                         <Check size={16} aria-hidden="true" />
                       ) : (
@@ -1518,7 +1547,7 @@ export function WorkspaceSettingsPanel({
                           title="关闭测试结果"
                           aria-label="关闭测试结果"
                         >
-                          <X size={12} />
+                          <X size={12} aria-hidden="true" />
                         </button>
                       </div>
                     ) : null}
@@ -1580,7 +1609,7 @@ export function WorkspaceSettingsPanel({
                   <div className="w-full flex flex-col gap-3">
                     {ragModelsLoading && !ragModels.length ? (
                       <div className="flex items-center gap-2 text-sm text-subtle">
-                        <LoaderCircle size={16} className="animate-spin" />
+                        <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                         正在读取 RAG 模型状态...
                       </div>
                     ) : (
@@ -1658,7 +1687,7 @@ export function WorkspaceSettingsPanel({
                                   disabled={isDownloading}
                                   className="inline-flex items-center gap-2 rounded-xl bg-inverse px-3 py-2 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
-                                  <Download size={14} />
+                                  <Download size={14} aria-hidden="true" />
                                   {downloadFailed ? "重试下载" : "下载"}
                                 </button>
                               )}
@@ -1693,7 +1722,7 @@ export function WorkspaceSettingsPanel({
                       disabled={applicationUpdate.status === "checking" || applicationUpdate.status === "applying" || applicationUpdate.status === "completed"}
                       className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-surface px-4 py-2.5 text-sm font-bold text-body transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {applicationUpdate.status === "checking" ? <LoaderCircle size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+                      {applicationUpdate.status === "checking" ? <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw size={16} aria-hidden="true" />}
                       检查更新
                     </button>
                   </WorkspaceSettingRow>
@@ -1702,7 +1731,7 @@ export function WorkspaceSettingsPanel({
                 {applicationUpdate.status === "available" && applicationUpdate.data?.canApply ? (
                   <WorkspaceSettingRow title={`发现 ${applicationUpdate.data.latestVersion}`} description="可通过增量更新。">
                     <button type="button" onClick={() => setShowUpdateConfirm(true)} className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-bold text-on-accent transition-colors hover:bg-accent/90">
-                      <Download size={16} /> 更新
+                      <Download size={16} aria-hidden="true" /> 更新
                     </button>
                   </WorkspaceSettingRow>
                 ) : null}
@@ -1710,7 +1739,7 @@ export function WorkspaceSettingsPanel({
                 {applicationUpdate.status === "available" && applicationUpdate.data?.requiresFullPackage ? (
                   <WorkspaceSettingRow title="需要完整安装包" description={applicationUpdate.detail}>
                     {applicationUpdate.data.fullPackageUrl ? (
-                      <a href={applicationUpdate.data.fullPackageUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-bold text-on-accent transition-colors hover:bg-accent/90"><Download size={16} /> 下载完整包</a>
+                      <a href={applicationUpdate.data.fullPackageUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-bold text-on-accent transition-colors hover:bg-accent/90"><Download size={16} aria-hidden="true" /> 下载完整包</a>
                     ) : null}
                   </WorkspaceSettingRow>
                 ) : null}
@@ -1718,14 +1747,14 @@ export function WorkspaceSettingsPanel({
                 {applicationUpdate.status === "applying" ? (
                   <WorkspaceSettingRow title="正在准备更新" description="正在下载并校验更新文件，完成后会自动开始重启倒计时。">
                     <span className="inline-flex items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-4 py-2.5 text-sm font-bold text-accent dark:border-accent/40 dark:bg-accent/15">
-                      <LoaderCircle size={16} className="animate-spin" /> 正在准备
+                      <LoaderCircle size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> 正在准备
                     </span>
                   </WorkspaceSettingRow>
                 ) : null}
 
                 {applicationUpdate.status === "completed" ? (
                   <WorkspaceSettingRow title="更新准备完成" description={restartCountdown != null && restartCountdown > 0 ? `${restartCountdown}s 后自动重启应用。` : "正在重启应用..."}>
-                    <span className="inline-flex items-center gap-2 rounded-lg border border-success/30 bg-success/10 px-4 py-2.5 text-sm font-bold text-success"><Check size={16} /> 已安排重启</span>
+                    <span className="inline-flex items-center gap-2 rounded-lg border border-success/30 bg-success/10 px-4 py-2.5 text-sm font-bold text-success"><Check size={16} aria-hidden="true" /> 已安排重启</span>
                   </WorkspaceSettingRow>
                 ) : null}
                 <WorkspaceLegacyMigrationPanel

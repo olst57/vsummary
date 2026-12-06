@@ -2,29 +2,159 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>vsummary</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VSummary</title>
 <style>
-  html, body { height: 100%; margin: 0; background: #0f172a; color: #e2e8f0; }
+  :root {
+    color-scheme: light;
+    --canvas: 241 245 249;
+    --surface: 255 255 255;
+    --soft: 245 245 244;
+    --strong: 28 25 23;
+    --body: 68 64 60;
+    --subtle: 87 83 78;
+    --faint: 113 106 101;
+    --line: 231 229 228;
+    --accent: 79 70 229;
+    --on-accent: 255 255 255;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --canvas: 25 29 28;
+      --surface: 32 37 35;
+      --soft: 43 50 47;
+      --strong: 232 230 222;
+      --body: 222 220 211;
+      --subtle: 183 185 177;
+      --faint: 149 154 146;
+      --line: 51 58 55;
+      --accent: 226 196 111;
+      --on-accent: 30 28 20;
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; margin: 0; }
+
   body {
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-    -webkit-user-select: none; user-select: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgb(var(--canvas));
+    color: rgb(var(--body));
+    font-family: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-user-select: none;
+    user-select: none;
   }
-  .ring {
-    width: 44px; height: 44px; border-radius: 50%;
-    border: 3px solid rgba(148, 163, 184, .25);
-    border-top-color: #38bdf8; animation: spin 900ms linear infinite;
+
+  .splash-card {
+    width: min(420px, 100%);
+    padding: 40px 32px 32px;
+    border: 1px solid rgb(var(--line));
+    border-radius: 24px;
+    background: rgb(var(--surface));
+    box-shadow:
+      0 1px 2px rgba(15, 23, 42, 0.06),
+      0 18px 48px rgba(15, 23, 42, 0.10);
+    text-align: center;
   }
-  h1 { font-size: 18px; font-weight: 600; margin: 22px 0 6px; letter-spacing: .02em; }
-  p { font-size: 13px; color: #94a3b8; margin: 0; }
-  #stage { font-size: 13px; color: #cbd5e1; margin: 10px 0 0; min-height: 18px; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .mark {
+    display: flex;
+    width: 56px;
+    height: 56px;
+    margin: 0 auto 20px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 18px;
+    background: rgb(var(--accent) / 0.12);
+    color: rgb(var(--accent));
+  }
+
+  .mark svg { display: block; }
+
+  h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: rgb(var(--strong));
+  }
+
+  .tagline {
+    margin: 8px 0 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: rgb(var(--faint));
+  }
+
+  .loader {
+    width: 36px;
+    height: 36px;
+    margin: 28px auto 0;
+    border: 3px solid rgb(var(--accent) / 0.18);
+    border-top-color: rgb(var(--accent));
+    border-radius: 50%;
+    animation: spinner 900ms linear infinite;
+  }
+
+  .stage-label {
+    margin: 20px 0 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: rgb(var(--faint));
+  }
+
+  #stage {
+    min-height: 20px;
+    margin: 6px 0 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: rgb(var(--body));
+  }
+
+  @keyframes spinner {
+    to { transform: rotate(360deg); }
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .splash-card {
+      box-shadow:
+        0 1px 0 rgba(255, 255, 255, 0.03) inset,
+        0 18px 48px rgba(8, 10, 9, 0.35);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .loader {
+      animation: none;
+      border-color: rgb(var(--accent) / 0.45);
+      border-top-color: rgb(var(--accent));
+    }
+  }
 </style>
 </head>
 <body>
-  <div class="ring"></div>
-  <h1>vsummary Desktop POC</h1>
-  <p>正在准备运行环境与本地服务…</p>
-  <p id="stage">正在启动本地服务…</p>
+  <main class="splash-card">
+    <div class="mark" aria-hidden="true">
+      <svg width="30" height="30" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2.5" y="2.5" width="23" height="23" rx="7"></rect>
+        <path d="M11 9.2v9.6l7.4-4.8z" fill="currentColor" stroke="none"></path>
+        <path d="M9 23.2h10"></path>
+      </svg>
+    </div>
+    <h1>VSummary</h1>
+    <p class="tagline">把视频变成能检索、能提问的笔记</p>
+    <div class="loader" aria-hidden="true"></div>
+    <p class="stage-label">启动状态</p>
+    <p id="stage" role="status" aria-live="polite">正在启动本地服务…</p>
+  </main>
 </body>
 </html>

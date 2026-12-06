@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"vsummary/desktop/assets"
 	"vsummary/desktop/internal/config"
 )
 
@@ -146,5 +147,41 @@ func TestErrorPageHTMLToleratesMissingValues(t *testing.T) {
 	}
 	if !strings.Contains(out, config.AppVersion) {
 		t.Error("empty version should fall back to config.AppVersion")
+	}
+}
+
+func TestErrorPageHTMLThemeFocusAndStatusSemantics(t *testing.T) {
+	out := renderErrorPage(t, 4173, 51234, "端口被占用", "http://127.0.0.1:51234", `D:\repo\.vsummary`, "9.9.9-test", errors.New("健康检查超时"), []string{"log line"})
+
+	for _, want := range []string{
+		"prefers-color-scheme",
+		"prefers-reduced-motion",
+		":focus-visible",
+		`id="status"`,
+		`role="status"`,
+		`aria-live="polite"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("error page missing %q", want)
+		}
+	}
+}
+
+func TestSplashHTMLIsProductBranded(t *testing.T) {
+	for _, want := range []string{
+		"VSummary",
+		`id="stage"`,
+		`role="status"`,
+		`aria-live="polite"`,
+		`aria-hidden="true"`,
+		"prefers-color-scheme",
+		"prefers-reduced-motion",
+	} {
+		if !strings.Contains(assets.SplashHTML, want) {
+			t.Errorf("splash HTML missing %q", want)
+		}
+	}
+	if strings.Contains(assets.SplashHTML, "Desktop POC") {
+		t.Error("splash HTML must not contain the old POC title")
 	}
 }

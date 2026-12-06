@@ -30,7 +30,7 @@
     --strong: 28 25 23;           /* titles, primary text */
     --body: 68 64 60;             /* reading text */
     --subtle: 87 83 78;           /* secondary text */
-    --faint: 120 113 108;         /* meta, captions */
+    --faint: 113 106 101;         /* meta, captions */
     --ghost: 168 162 158;         /* placeholders, disabled */
     --on-inverse: 255 255 255;
     --on-accent: 255 255 255;
@@ -40,7 +40,7 @@
     --line: 231 229 228;
     --line-strong: 214 211 209;
 
-    --workspace-accent-color: 99 102 241;  /* indigo-500 */
+    --workspace-accent-color: 79 70 229;   /* indigo-600 */
 
     --workspace-shell-bg: rgb(var(--canvas));
     --workspace-panel-bg: rgb(var(--surface));
@@ -510,10 +510,24 @@
   .workspace-panel,
   .workspace-muted-panel,
   .workspace-toolbar-surface,
+  .workspace-hero-surface,
+  .workspace-accent-panel,
   .workspace-elevated-panel,
   .workspace-input-surface,
   button,
   video {
+    transition-duration: 0.01ms !important;
+  }
+
+  html,
+  body,
+  #root,
+  .theme-transitioning,
+  .workspace-hero-surface,
+  .workspace-accent-panel,
+  .btn-primary:active,
+  .btn-danger:active {
+    transform: none !important;
     transition-duration: 0.01ms !important;
   }
 }
@@ -579,6 +593,7 @@
 
 .markdown-body pre {
   overflow-x: auto;
+  border: 1px solid rgb(var(--line));
   border-radius: 1rem;
   background: rgb(var(--soft));
   padding: 0.9rem 1rem;
@@ -614,6 +629,7 @@
 .markdown-body table {
   width: 100%;
   border-collapse: collapse;
+  border: 1px solid rgb(var(--line));
   overflow: hidden;
   border-radius: 0.9rem;
 }
@@ -627,6 +643,22 @@
 
 .markdown-body th {
   background: rgb(var(--muted));
+}
+
+.markdown-body tbody tr {
+  transition: background-color 120ms ease;
+}
+
+.markdown-body tbody tr:hover {
+  background: rgb(var(--soft) / 0.6);
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body blockquote {
+  scroll-margin-top: 1.5rem;
 }
 
 .mindmap-selected > circle {

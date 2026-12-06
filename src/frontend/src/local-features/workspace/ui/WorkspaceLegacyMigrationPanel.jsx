@@ -114,40 +114,159 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
   const blockedByHardlinks = preview?.warnings?.some((warning) => warning.includes("跨卷"));
   const showHardlinkConversion = blockedByHardlinks || preview?.series?.some((series) => series.mode === "hardlink" && series.effective_mode !== "hardlink");
   const copyable = preview?.data?.filter((item) => item.category === "copyable") ?? [];
+  const isRunning = run?.status === "running";
 
   return (
     <section data-testid="legacy-migration-panel" className="space-y-4 pt-6">
       <div className="mb-2">
         <h4 className="text-2xl font-bold text-strong">旧版数据迁移</h4>
-        <p className="mt-2 text-[13px] text-subtle">选择旧版 VSummary 目录，检查 data、workspace 和 videos 后再开始迁移。</p>
+        <p className="mt-2 text-[13px] text-subtle">
+          选择旧版 VSummary 目录，检查 data、workspace 和 videos 后再开始迁移。
+        </p>
       </div>
+
       <WorkspaceSettingRow title="旧版目录" description={path ? `来源：${path}` : ""}>
-        <button type="button" onClick={() => void selectSource()} disabled={busy || run?.status === "running"} className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-surface px-4 py-2.5 text-sm font-bold text-body transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50">
-          <FolderOpen size={16} /> 选择旧版目录
+        <button
+          type="button"
+          onClick={() => void selectSource()}
+          disabled={busy || isRunning}
+          className="inline-flex items-center gap-2 rounded-lg border border-line-strong bg-surface px-4 py-2.5 text-sm font-bold text-body transition-colors hover:border-accent/50 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <FolderOpen size={16} aria-hidden="true" />
+          选择旧版目录
         </button>
       </WorkspaceSettingRow>
+
       {preview?.candidates?.length > 0 && (
         <WorkspaceSettingRow title="找到多个旧版目录，请选择：" description="">
-          <div className="w-full space-y-2">{preview.candidates.map((candidate) => <button key={candidate} type="button" onClick={() => void inspect(candidate)} className="block w-full break-all rounded-xl border border-line bg-surface px-3.5 py-2.5 text-left text-sm text-body transition-colors hover:border-accent/50">{candidate}</button>)}</div>
+          <div className="w-full space-y-2">
+            {preview.candidates.map((candidate) => (
+              <button
+                key={candidate}
+                type="button"
+                onClick={() => void inspect(candidate)}
+                className="block w-full break-all rounded-xl border border-line bg-surface px-3.5 py-2.5 text-left text-sm text-body transition-colors hover:border-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                {candidate}
+              </button>
+            ))}
+          </div>
         </WorkspaceSettingRow>
       )}
+
       {preview?.series && (
         <>
-          <WorkspaceSettingRow title={`系列 ${preview.series.length}`} description={`视频/引用 ${preview.total_videos} · 预计复制 ${formatBytes(preview.copy_bytes)}`} contentClassName="2xl:max-w-[390px]">
+          <WorkspaceSettingRow
+            title={`系列 ${preview.series.length}`}
+            description={`视频/引用 ${preview.total_videos} · 预计复制 ${formatBytes(preview.copy_bytes)}`}
+            contentClassName="2xl:max-w-[390px]"
+          >
             <div className="w-full divide-y divide-line/80 rounded-xl border border-line bg-surface px-3.5">
-              {preview.series.map((series) => <div key={series.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5 text-sm"><span className="font-medium text-body">{series.name}</span><span className="text-xs text-faint">{MODE_LABELS[series.mode]} · {series.media.length + series.external.length} 个视频{series.effective_mode !== series.mode ? " · 将转换为复制" : ""}</span></div>)}
+              {preview.series.map((series) => (
+                <div key={series.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2.5 text-sm">
+                  <span className="font-medium text-body">{series.name}</span>
+                  <span className="text-xs text-faint">
+                    {`${MODE_LABELS[series.mode]} · ${series.media.length + series.external.length} 个视频${series.effective_mode !== series.mode ? " · 将转换为复制" : ""}`}
+                  </span>
+                </div>
+              ))}
             </div>
           </WorkspaceSettingRow>
-          {copyable.length > 0 && <WorkspaceSettingRow title="同时迁入 data 中的文件" description={preview.data?.some((item) => item.category !== "copyable") ? "Agent 会话和用量记录导入 SQL；临时缓存及未识别目录会列在迁移报告中，不会直接复制。" : ""} contentClassName="2xl:max-w-[390px]"><WorkspaceMultiSelect values={includeData} options={copyable.map((item) => ({ id: item.name, label: `${DATA_LABELS[item.name] ?? item.name} · ${formatBytes(item.bytes)}` }))} onChange={setIncludeData} /></WorkspaceSettingRow>}
-          {preview.warnings?.length > 0 && <WorkspaceSettingRow title="迁移提醒" description=""><div className="w-full rounded-xl border border-warning-border bg-warning-subtle px-3.5 py-2.5 text-sm text-warning">{preview.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div></WorkspaceSettingRow>}
-          {showHardlinkConversion && <WorkspaceSettingRow title="明确将跨卷硬链接转换为复制" description=""><WorkspaceToggleSwitch checked={convertHardlinks} onChange={(value) => { setConvertHardlinks(value); void inspect(path, value); }} ariaLabel="明确将跨卷硬链接转换为复制" /></WorkspaceSettingRow>}
-          <WorkspaceSettingRow title="迁移清理" description="我了解：已核验的旧 videos 文件会逐个直接删除，不经过回收站；旧版目录之后不能直接完整回退。外部路径引用的原文件不会删除。"><WorkspaceToggleSwitch checked={confirmedCleanup} onChange={setConfirmedCleanup} ariaLabel="我了解：逐视频清理旧 videos 文件" /></WorkspaceSettingRow>
-          <WorkspaceSettingRow title="开始迁移" description={`目标盘剩余：${formatBytes(preview.target_free_bytes)}。复制模式需容纳目标 Blob；迁移会在每个视频核验后清理对应的旧 videos 文件。`}>
-            <button type="button" onClick={() => void start()} disabled={!confirmedCleanup || busy || blockedByHardlinks || run?.status === "running" || run?.status === "completed"} className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-bold text-on-accent transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"><HardDriveDownload size={16} />{run?.status === "running" ? "正在迁移" : run?.status === "completed" ? "迁移完成" : run && TERMINAL_STATUSES.has(run.status) ? "继续迁移" : "开始迁移"}</button>
+
+          {copyable.length > 0 && (
+            <WorkspaceSettingRow
+              title="同时迁入 data 中的文件"
+              description={preview.data?.some((item) => item.category !== "copyable") ? "Agent 会话和用量记录导入 SQL；临时缓存及未识别目录会列在迁移报告中，不会直接复制。" : ""}
+              contentClassName="2xl:max-w-[390px]"
+            >
+              <WorkspaceMultiSelect
+                values={includeData}
+                options={copyable.map((item) => ({ id: item.name, label: `${DATA_LABELS[item.name] ?? item.name} · ${formatBytes(item.bytes)}` }))}
+                onChange={setIncludeData}
+              />
+            </WorkspaceSettingRow>
+          )}
+
+          {preview.warnings?.length > 0 && (
+            <WorkspaceSettingRow title="迁移提醒" description="">
+              <div className="w-full rounded-xl border border-warning-border bg-warning-subtle px-3.5 py-2.5 text-sm text-warning">
+                {preview.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+              </div>
+            </WorkspaceSettingRow>
+          )}
+
+          {showHardlinkConversion && (
+            <WorkspaceSettingRow title="明确将跨卷硬链接转换为复制" description="">
+              <WorkspaceToggleSwitch
+                checked={convertHardlinks}
+                onChange={(value) => { setConvertHardlinks(value); void inspect(path, value); }}
+                ariaLabel="明确将跨卷硬链接转换为复制"
+              />
+            </WorkspaceSettingRow>
+          )}
+
+          <WorkspaceSettingRow
+            title="迁移清理"
+            description="我了解：已核验的旧 videos 文件会逐个直接删除，不经过回收站；旧版目录之后不能直接完整回退。外部路径引用的原文件不会删除。"
+          >
+            <WorkspaceToggleSwitch checked={confirmedCleanup} onChange={setConfirmedCleanup} ariaLabel="我了解：逐视频清理旧 videos 文件" />
+          </WorkspaceSettingRow>
+
+          <WorkspaceSettingRow
+            title="开始迁移"
+            description={`目标盘剩余：${formatBytes(preview.target_free_bytes)}。复制模式需容纳目标 Blob；迁移会在每个视频核验后清理对应的旧 videos 文件。`}
+          >
+            <button
+              type="button"
+              onClick={() => void start()}
+              disabled={!confirmedCleanup || busy || blockedByHardlinks || isRunning || run?.status === "completed"}
+              className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-bold text-on-accent transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <HardDriveDownload size={16} aria-hidden="true" />
+              {isRunning ? "正在迁移" : run?.status === "completed" ? "迁移完成" : run && TERMINAL_STATUSES.has(run.status) ? "继续迁移" : "开始迁移"}
+            </button>
           </WorkspaceSettingRow>
         </>
       )}
-      {run && <div data-testid="legacy-migration-status"><WorkspaceSettingRow title={`迁移状态：${STATUS_LABELS[run.status] ?? run.status}`} description={`已核验 ${run.verified_videos}/${run.total_videos}，已清理旧视频 ${run.removed_videos}`}><div className="flex flex-wrap items-center justify-end gap-3 text-sm font-semibold text-body">{run.status === "running" ? <LoaderCircle size={16} className="animate-spin text-accent" /> : run.status === "completed" ? <Check size={16} className="text-success" /> : <RefreshCw size={16} />}{run.error && <span className="text-danger">{run.error}</span>}{run.status === "running" && <button type="button" onClick={() => void cancel()} className="text-subtle underline">在当前视频完成后暂停</button>}{run.status === "completed" && <button type="button" onClick={() => window.location.reload()} className="text-accent underline">刷新视频库</button>}</div></WorkspaceSettingRow></div>}
+
+      {run && (
+        <div data-testid="legacy-migration-status">
+          <WorkspaceSettingRow
+            title={`迁移状态：${STATUS_LABELS[run.status] ?? run.status}`}
+            description={`已核验 ${run.verified_videos}/${run.total_videos}，已清理旧视频 ${run.removed_videos}`}
+          >
+            <div className="flex flex-wrap items-center justify-end gap-3 text-sm font-semibold text-body">
+              {isRunning ? (
+                <LoaderCircle size={16} className="animate-spin text-accent motion-reduce:animate-none" aria-hidden="true" />
+              ) : run.status === "completed" ? (
+                <Check size={16} className="text-success" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={16} aria-hidden="true" />
+              )}
+              {run.error && <span className="text-danger">{run.error}</span>}
+              {isRunning && (
+                <button
+                  type="button"
+                  onClick={() => void cancel()}
+                  className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-subtle transition-colors hover:border-accent/40 hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  在当前视频完成后暂停
+                </button>
+              )}
+              {run.status === "completed" && (
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-on-accent transition-opacity hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  刷新视频库
+                </button>
+              )}
+            </div>
+          </WorkspaceSettingRow>
+        </div>
+      )}
+
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     </section>
   );

@@ -41,6 +41,7 @@ export function WorkspaceFinishedToast({ series, currentVideoId, onOpenVideo }) 
       {first ? (
         <motion.div
           role="status"
+          aria-live="polite"
           initial={{ opacity: 0, y: -12 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -12 }}
@@ -56,12 +57,12 @@ export function WorkspaceFinishedToast({ series, currentVideoId, onOpenVideo }) 
           <button
             type="button"
             onClick={() => { onOpenVideo(series.id, first.id); dismiss(); }}
-            className="shrink-0 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent/90"
+            className="shrink-0 rounded-xl bg-accent px-3.5 py-1.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-raised"
           >
             查看
           </button>
-          <button type="button" onClick={dismiss} aria-label="关闭提示" className="-mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-soft hover:text-strong">
-            <X size={15} />
+          <button type="button" onClick={dismiss} aria-label="关闭提示" className="-mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-faint transition-colors hover:bg-soft hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-raised">
+            <X size={15} aria-hidden="true" />
           </button>
         </motion.div>
       ) : null}

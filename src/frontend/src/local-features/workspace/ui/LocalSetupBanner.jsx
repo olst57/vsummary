@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, LoaderCircle, Sparkles } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, LoaderCircle, Sparkles } from "lucide-react";
 import { evaluateLocalSetupHealth } from "../model/localSetupHealth";
 
 /**
@@ -17,6 +17,9 @@ export function LocalSetupBanner({ state, onOpenSetup }) {
   if (health.overallStatus === "checking" || (health.missingRequiredCount === 0 && health.downloadingCount === 0)) {
     return null;
   }
+
+  const readyCount = health.readyRequiredCount;
+  const totalCount = health.totalRequiredCount;
 
   return (
     <section
@@ -39,25 +42,34 @@ export function LocalSetupBanner({ state, onOpenSetup }) {
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onOpenSetup("setup")}
-          className="shrink-0 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-on-accent transition-opacity hover:opacity-90"
-        >
-          前往快速配置
-        </button>
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <span
+            aria-label={`必配项进度：已完成 ${readyCount} / ${totalCount}`}
+            className="inline-flex h-7 items-center gap-1 rounded-full border border-line/70 bg-surface/90 px-3 text-[11px] font-bold tabular-nums text-strong"
+          >
+            已完成 {readyCount} / {totalCount}
+          </span>
+          <button
+            type="button"
+            onClick={() => onOpenSetup("setup")}
+            className="shrink-0 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold text-on-accent transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            前往快速配置
+          </button>
+        </div>
       </div>
 
       <div className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
         {health.requiredItems.map((item) => {
           const isReady = item.status === "ready";
           const isDownloading = item.status === "downloading";
+          const statusLabel = isReady ? "已就绪" : isDownloading ? "下载中" : "待完成";
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onOpenSetup("setup")}
-              className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
+              className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
                 isReady
                   ? "border-line/70 bg-surface/80 text-subtle"
                   : isDownloading
@@ -68,7 +80,11 @@ export function LocalSetupBanner({ state, onOpenSetup }) {
               {isReady ? (
                 <CheckCircle2 size={15} className="shrink-0 text-success" aria-hidden="true" />
               ) : isDownloading ? (
-                <LoaderCircle size={15} className="shrink-0 animate-spin text-accent" aria-hidden="true" />
+                <LoaderCircle
+                  size={15}
+                  className="shrink-0 animate-spin text-accent motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
               ) : (
                 <AlertTriangle size={15} className="shrink-0 text-warning" aria-hidden="true" />
               )}
@@ -76,6 +92,16 @@ export function LocalSetupBanner({ state, onOpenSetup }) {
                 <p className="truncate text-xs font-semibold text-strong">{item.title}</p>
                 <p className="truncate text-[11px] text-subtle">{item.summary}</p>
               </div>
+              <span
+                className={`shrink-0 text-[10px] font-bold ${
+                  isReady ? "text-success" : isDownloading ? "text-accent" : "text-warning"
+                }`}
+              >
+                {statusLabel}
+              </span>
+              {!isReady && !isDownloading ? (
+                <ArrowRight size={13} className="shrink-0 text-faint" aria-hidden="true" />
+              ) : null}
             </button>
           );
         })}

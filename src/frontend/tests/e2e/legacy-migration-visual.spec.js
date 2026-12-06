@@ -53,7 +53,7 @@ test("migration update panel preview, progress, and completion", async ({ page }
 
   await page.goto("/");
   await page.getByRole("button", { name: "打开界面设置" }).click();
-  await page.getByRole("button", { name: "应用更新" }).click();
+  await page.getByRole("tab", { name: "应用更新" }).click();
   const panel = page.getByTestId("legacy-migration-panel");
   await expect(panel).toBeVisible();
   await panel.getByRole("button", { name: "选择旧版目录" }).click();

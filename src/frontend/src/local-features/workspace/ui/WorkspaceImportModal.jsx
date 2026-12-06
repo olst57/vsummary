@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { X, Loader2, CheckCircle2, AlertCircle, FolderUp, Film, Search } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { WorkspaceExpandableSelect,WorkspaceImportSelection,useWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
+import { desktopBridge } from "../../desktop/desktopBridge";
 
 export function WorkspaceImportModal({
   mode = "series",
@@ -63,6 +64,10 @@ export function WorkspaceImportModal({
   const initInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const backdropPointerDownRef = useRef(false);
+  const closeHandlerRef = useRef(null);
+
+  /** Desktop shell only: the native drop grid is live, so hint at the shortcut. */
+  const isDesktopShell = typeof desktopBridge?.isDesktop === "function" && desktopBridge.isDesktop();
 
   const isSeriesCreation = mode === "series";
   const isSeriesVideo = mode === "series-video";
@@ -137,6 +142,29 @@ export function WorkspaceImportModal({
       requestChaoxingImportCancel();
     };
   }, []);
+
+  // Keep the latest close handler without re-subscribing the key listener.
+  useEffect(() => {
+    closeHandlerRef.current = handleClose;
+  });
+
+  // Escape closes the dialog, except while an import is in flight (closing then
+  // would orphan the poll) or while the video-selection sub-dialog is open (it
+  // owns Escape itself). Listener is mounted with the dialog and removed on unmount.
+  const escapeBlocked = status === "loading" || Boolean(selection);
+  useEffect(() => {
+    if (escapeBlocked) {
+      return undefined;
+    }
+    const handleKeyDown = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      closeHandlerRef.current?.();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [escapeBlocked]);
 
   useEffect(() => {
     if (sourceType !== "external" || externalProvider !== "chaoxing") {
@@ -404,24 +432,29 @@ export function WorkspaceImportModal({
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 16 }}
           transition={{ type: "spring", stiffness: 380, damping: 28 }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="workspace-import-modal-title"
           className="workspace-panel w-full max-w-xl overflow-hidden rounded-[2rem] border shadow-2xl"
         >
           <div className="flex items-center justify-between border-b border-line/80 p-6">
             <div className="flex items-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-accent/20 bg-accent/10 text-accent">
-                <FolderUp size={18} />
+                <FolderUp size={18} aria-hidden="true" />
               </div>
               <div>
                 <p className="mb-0.5 text-[10px] font-bold uppercase tracking-widest text-subtle">{subtitle}</p>
-                <h2 className="text-base font-bold leading-tight text-strong">{title}</h2>
+                <h2 id="workspace-import-modal-title" className="text-base font-bold leading-tight text-strong">{title}</h2>
               </div>
             </div>
             <button
               type="button"
               onClick={handleClose}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-subtle"
+              aria-label="关闭导入弹窗"
+              title="关闭"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
-              <X size={18} />
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
 
@@ -534,12 +567,12 @@ export function WorkspaceImportModal({
                         disabled={externalCookieLoading || status === "loading"}
                         className="inline-flex cursor-pointer items-center gap-2 rounded-2xl border border-accent/30 bg-accent/10 px-4 py-2 text-xs font-bold text-accent transition-colors hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        {externalCookieLoading ? <Loader2 size={14} className="animate-spin" /> : null}
+                        {externalCookieLoading ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
                         {externalCookieLoading ? "等待登录..." : "获取 Cookie"}
                       </button>
                       {externalCookieConfigured ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-success">
-                          <CheckCircle2 size={14} />
+                          <CheckCircle2 size={14} aria-hidden="true" />
                           Cookie 已写入
                         </span>
                       ) : null}
@@ -553,12 +586,12 @@ export function WorkspaceImportModal({
                       </p>
                     ) : status === "error" && errorMsg ? (
                       <div className="flex items-center gap-2 text-sm font-semibold text-danger">
-                        <AlertCircle size={16} />
+                        <AlertCircle size={16} aria-hidden="true" />
                         {errorMsg}
                       </div>
                     ) : chaoxingLoading ? (
                       <div className="flex items-center gap-2 text-sm font-semibold text-subtle">
-                        <Loader2 size={16} className="animate-spin" />
+                        <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                         等待登录...
                       </div>
                     ) : !chaoxingStatus?.initialized ? (
@@ -575,7 +608,7 @@ export function WorkspaceImportModal({
                           disabled={status === "loading"}
                           className="inline-flex w-fit cursor-pointer items-center gap-2 rounded-2xl bg-accent px-4 py-2 text-xs font-bold text-on-accent hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          {status === "loading" ? <Loader2 size={14} className="animate-spin" /> : null}
+                          {status === "loading" ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
                           开始登陆
                         </button>
                       </div>
@@ -589,12 +622,12 @@ export function WorkspaceImportModal({
                             disabled={status === "loading"}
                             className="inline-flex w-fit cursor-pointer items-center gap-2 rounded-2xl bg-danger-muted px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-danger-muted/90 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {status === "loading" ? <Loader2 size={14} className="animate-spin" /> : null}
+                            {status === "loading" ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
                             重新登录初始化
                           </button>
                         </div>
                         <div className="relative mb-3">
-                          <Search size={14} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-faint" />
+                          <Search size={14} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-faint" aria-hidden="true" />
                           <input
                             type="text"
                             value={chaoxingCourseSearch}
@@ -610,7 +643,7 @@ export function WorkspaceImportModal({
                               aria-label="清空课程搜索"
                               title="清空课程搜索"
                             >
-                              <X size={14} />
+                              <X size={14} aria-hidden="true" />
                             </button>
                           ) : null}
                         </div>
@@ -684,13 +717,18 @@ export function WorkspaceImportModal({
                   className="flex w-full flex-col gap-2 rounded-2xl border border-dashed border-line-strong bg-muted px-4 py-4 text-left transition hover:border-accent hover:bg-accent/5 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <div className="flex items-center gap-2 text-sm font-semibold text-body">
-                    <Film size={16} />
+                    <Film size={16} aria-hidden="true" />
                     {selectedFileSummary}
                   </div>
                   <p className="text-xs text-subtle">
                     {isSeriesCreation ? selectedStorageDescription : "点击后可选择多个媒体文件。"}
                   </p>
                 </button>
+                {isDesktopShell ? (
+                  <p className="mt-2 text-[11px] font-medium text-faint">
+                    也可直接将本地音视频拖入窗口
+                  </p>
+                ) : null}
               </div>
             ) : null}
 
@@ -700,7 +738,7 @@ export function WorkspaceImportModal({
                 animate={{ opacity: 1, y: 0 }}
                 className="flex items-center gap-4 rounded-2xl border border-success-border bg-success-subtle p-4"
               >
-                <CheckCircle2 size={20} className="shrink-0 text-success" />
+                <CheckCircle2 size={20} className="shrink-0 text-success" aria-hidden="true" />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-strong">{preview.title}</p>
                   <p className="mt-0.5 text-xs text-success">
@@ -741,7 +779,7 @@ export function WorkspaceImportModal({
                 animate={{ opacity: 1, y: 0 }}
                 className="flex items-start gap-3 rounded-2xl border border-danger-border bg-danger-subtle p-4"
               >
-                <AlertCircle size={18} className="mt-0.5 shrink-0 text-danger-muted" />
+                <AlertCircle size={18} className="mt-0.5 shrink-0 text-danger-muted" aria-hidden="true" />
                 <p className="min-w-0 flex-1 text-sm font-medium text-danger">{errorMsg}</p>
                 <button
                   type="button"
@@ -753,7 +791,7 @@ export function WorkspaceImportModal({
                   title="关闭错误提示"
                   aria-label="关闭错误提示"
                 >
-                  <X size={15} />
+                  <X size={15} aria-hidden="true" />
                 </button>
               </motion.div>
             ) : null}
@@ -775,7 +813,7 @@ export function WorkspaceImportModal({
               disabled={submitDisabled}
               className="inline-flex items-center gap-2 rounded-2xl bg-accent px-5 py-2.5 text-sm font-bold text-on-accent shadow-sm transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {status === "loading" ? <Loader2 size={16} className="animate-spin" /> : null}
+              {status === "loading" ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
               {sourceType === "external" ? (externalProvider === "chaoxing" ? "导入课程" : "解析") : actionLabel}
             </button>
           </div>

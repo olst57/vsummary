@@ -88,8 +88,8 @@ const LINK_PLACEHOLDER = "粘贴 B站、YouTube 或抖音链接，视频或合�
 /** The link input with the upload button inside it, shared by the start screen and the library. */
 function LinkField({ url, onChange, onUpload, large = false }) {
   return (
-    <div className="relative min-w-0 flex-1">
-      <Link2 size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-faint" />
+    <div className="relative min-w-0 flex-1 rounded-2xl focus-within:ring-2 focus-within:ring-accent/20">
+      <Link2 size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-faint" aria-hidden="true" />
       <input
         // Share sheets paste "【标题】 https://…", which type="url" rejects before submit; the
         // server extracts the link from the text. inputMode keeps the URL keyboard on phones.
@@ -100,7 +100,7 @@ function LinkField({ url, onChange, onUpload, large = false }) {
         onChange={(event) => onChange(event.target.value)}
         placeholder={LINK_PLACEHOLDER}
         aria-label="视频链接"
-        className={`w-full rounded-2xl border border-line bg-surface pl-11 text-strong shadow-sm outline-none transition-colors placeholder:text-ghost focus:border-accent ${onUpload ? "pr-14" : "pr-4"} ${large ? "h-[52px] text-base" : "h-12 text-[15px]"}`}
+        className={`w-full rounded-2xl border border-line bg-surface pl-11 text-strong shadow-sm outline-none transition-colors placeholder:text-ghost focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 ${onUpload ? "pr-14" : "pr-4"} ${large ? "h-[52px] text-base" : "h-12 text-[15px]"}`}
       />
       {onUpload ? (
         <button
@@ -109,7 +109,7 @@ function LinkField({ url, onChange, onUpload, large = false }) {
           aria-label="上传本地视频或音频"
           className="group/upload absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-xl text-faint transition-colors hover:bg-soft hover:text-strong"
         >
-          <Upload size={18} />
+          <Upload size={18} aria-hidden="true" />
           <span role="tooltip" className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 whitespace-nowrap rounded-lg bg-inverse px-2.5 py-1 text-xs font-medium text-on-inverse opacity-0 transition-opacity group-hover/upload:opacity-100 group-focus-visible/upload:opacity-100">
             上传本地视频或音频
           </span>
@@ -133,7 +133,7 @@ function LinkBar({ onStart, onUpload }) {
     <form onSubmit={submit} className="flex w-full gap-2">
       <LinkField url={url} onChange={setUrl} onUpload={onUpload} />
       <button type="submit" disabled={!url.trim()} className="inline-flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-2xl bg-accent px-5 text-sm font-semibold text-on-accent shadow-sm transition-colors hover:bg-accent/90 disabled:bg-softer disabled:text-ghost disabled:shadow-none">
-        添加 <ArrowRight size={15} />
+        添加 <ArrowRight size={15} aria-hidden="true" />
       </button>
     </form>
   );
@@ -145,9 +145,9 @@ function AddBar({ onAdd }) {
     <button
       type="button"
       onClick={onAdd}
-      className="group flex h-12 w-full items-center gap-3 rounded-2xl border border-line bg-surface pl-4 pr-1.5 text-left shadow-sm transition-colors hover:border-accent/50"
+      className="group flex h-12 w-full items-center gap-3 rounded-2xl border border-line bg-surface pl-4 pr-1.5 text-left shadow-sm transition-colors hover:border-accent/50 focus-within:ring-2 focus-within:ring-accent/20 focus-visible:ring-2 focus-visible:ring-accent/30"
     >
-      <Plus size={17} className="shrink-0 text-faint transition-colors group-hover:text-accent" />
+      <Plus size={17} className="shrink-0 text-faint transition-colors group-hover:text-accent" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate text-[15px] text-faint">添加系列：贴链接、选本地文件或导入课程</span>
       <span className="inline-flex h-9 shrink-0 items-center rounded-xl bg-accent px-4 text-sm font-semibold text-on-accent">添加</span>
     </button>
@@ -170,7 +170,7 @@ function StartFromLink({ onStart, onUpload, hint, extra }) {
       <form onSubmit={submit} className="mt-8 flex w-full flex-col gap-2 sm:flex-row">
         <LinkField url={url} onChange={setUrl} onUpload={onUpload} large />
         <button type="submit" disabled={!url.trim()} className="inline-flex h-[52px] items-center justify-center gap-1.5 rounded-2xl bg-accent px-6 text-sm font-semibold text-on-accent shadow-sm transition-colors hover:bg-accent/90 disabled:bg-softer disabled:text-ghost disabled:shadow-none">
-          开始 <ArrowRight size={15} />
+          开始 <ArrowRight size={15} aria-hidden="true" />
         </button>
       </form>
       {hint ? <p className="mt-3 text-sm text-faint">{hint}</p> : null}
@@ -241,7 +241,7 @@ function ProgressLine({ processed, total }) {
 function SelectMark({ selected }) {
   return (
     <span className={`absolute right-2.5 top-2.5 z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 shadow-sm transition-colors ${selected ? "border-accent bg-accent text-on-accent" : "border-white bg-black/20 text-transparent backdrop-blur"}`}>
-      <Check size={14} strokeWidth={3} />
+      <Check size={14} strokeWidth={3} aria-hidden="true" />
     </span>
   );
 }
@@ -289,7 +289,7 @@ function SeriesCard({ series, jobStates, selecting, selected, onOpen, onToggle }
       {single && (stage === "linked" || stage === "missing") ? <span className="absolute inset-0 bg-white/35 dark:bg-black/35" /> : null}
       {stage ? <StageBadge stage={stage} /> : null}
       {single ? (formatDuration(single.durationSeconds) ? <CornerTag>{formatDuration(single.durationSeconds)}</CornerTag> : null)
-        : <CornerTag><Layers size={12} /> {counts.total} 个视频</CornerTag>}
+        : <CornerTag><Layers size={12} aria-hidden="true" /> {counts.total} 个视频</CornerTag>}
     </>
   );
   let meta;
@@ -396,7 +396,7 @@ function SelectionBar({ selectedCount, totalCount, onSelectAll, onClear, onDelet
             onClear={onClear}
             extra={
               <button type="button" onClick={onDelete} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-danger-subtle px-3 py-1.5 text-xs font-semibold text-danger transition-colors hover:bg-danger/15">
-                <Trash2 size={14} /> 删除
+                <Trash2 size={14} aria-hidden="true" /> 删除
               </button>
             }
           />
@@ -522,7 +522,7 @@ export function WorkspaceLibraryHomePane({
               </div>
               <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
                 <div className="relative min-w-0 basis-full sm:w-56 sm:basis-auto sm:flex-none">
-                  <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+                  <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" aria-hidden="true" />
                   <input
                     type="search"
                     value={query}
@@ -543,7 +543,7 @@ export function WorkspaceLibraryHomePane({
                 {onRequestBulkDelete && regularSeries.length ? (
                   <button type="button" onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
                     className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors ${selecting ? "border-accent/40 bg-accent/10 text-accent" : "border-line bg-surface text-subtle hover:border-line-strong"}`}>
-                    {selecting ? <><X size={13} /> 完成</> : "批量管理"}
+                    {selecting ? <><X size={13} aria-hidden="true" /> 完成</> : "批量管理"}
                   </button>
                 ) : null}
               </div>
@@ -595,7 +595,7 @@ export function WorkspaceLibraryHomePane({
           className="pointer-events-none absolute inset-0 z-30 flex p-3"
         >
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 rounded-3xl border-2 border-dashed border-accent/60 bg-surface/85 text-center backdrop-blur-sm">
-            <Upload size={26} className="text-accent" />
+            <Upload size={26} className="text-accent" aria-hidden="true" />
             <p className="text-base font-semibold text-accent">松手开始上传</p>
             <p className="text-sm text-accent/80">视频或音频文件，可以一次放多个</p>
           </div>

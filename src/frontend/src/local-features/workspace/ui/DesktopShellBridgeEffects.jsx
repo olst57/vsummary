@@ -1,74 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckCircle2, FolderOpen, FolderUp, X } from "lucide-react";
 import { desktopBridge as defaultDesktopBridge, filterSupportedMediaPaths } from "../../desktop/desktopBridge";
+import { createDragOverlayTracker } from "../../desktop/dragOverlayState";
 import { WorkspaceImportModal } from "./WorkspaceImportModal";
 
 const DOWNLOAD_TOAST_TIMEOUT_MS = 8000;
 const ACTIONS_NOT_READY_MESSAGE = "导入操作尚未就绪";
 const UNSUPPORTED_DROP_MESSAGE = "拖入的文件不包含支持的音视频格式";
 
-const toastStyle = {
-  position: "fixed",
-  right: "1.5rem",
-  bottom: "1.5rem",
-  zIndex: 2147483000,
-  width: "20rem",
-  maxWidth: "calc(100vw - 3rem)",
-  display: "flex",
-  flexDirection: "column",
-  gap: "0.6rem",
-  padding: "0.9rem 1rem",
-  borderRadius: "1rem",
-  border: "1px solid rgba(148, 163, 184, 0.4)",
-  background: "rgba(15, 23, 42, 0.96)",
-  color: "#f8fafc",
-  boxShadow: "0 18px 40px rgba(15, 23, 42, 0.35)",
-  fontSize: "0.8125rem",
-  lineHeight: 1.45,
-  textAlign: "left",
-};
-
-const toastTitleStyle = {
-  margin: 0,
-  fontWeight: 700,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-
-const toastSubtitleStyle = {
-  margin: "0.15rem 0 0",
-  fontSize: "0.75rem",
-  opacity: 0.75,
-  wordBreak: "break-all",
-};
-
-const toastDismissStyle = {
-  flexShrink: 0,
-  width: "1.5rem",
-  height: "1.5rem",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  borderRadius: "999px",
-  border: "none",
-  background: "transparent",
-  color: "rgba(248, 250, 252, 0.7)",
-  fontSize: "1rem",
-  lineHeight: 1,
-  cursor: "pointer",
-};
-
-const toastActionStyle = {
-  alignSelf: "flex-start",
-  padding: "0.4rem 0.75rem",
-  borderRadius: "0.75rem",
-  border: "1px solid rgba(148, 163, 184, 0.45)",
-  background: "rgba(148, 163, 184, 0.16)",
-  color: "#f8fafc",
-  fontSize: "0.75rem",
-  fontWeight: 700,
-  cursor: "pointer",
-};
+/**
+ * Stacking order for the two surfaces this module owns: the drag hint
+ * (`z-[2147482000]`) sits *below* the export toast (`z-[2147483000]`) so a
+ * finished export is never hidden by a hint. Both stay at the very top of the
+ * page stack, above every workspace panel.
+ */
 
 function splitPathSegments(path) {
   return typeof path === "string" ? path.split(/[\\/]+/).filter(Boolean) : [];
@@ -146,6 +91,7 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
     const downloadTimerRef = useRef(null);
     const [importRequest, setImportRequest] = useState(null);
     const [downloadToast, setDownloadToast] = useState(null);
+    const [dropOverlayActive, setDropOverlayActive] = useState(false);
 
     useEffect(() => {
       stateRef.current = state;
@@ -170,6 +116,82 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
       onImportSeriesVideos: callAction("onImportSeriesVideos"),
       onImportLocalPlaygroundVideos: callAction("onImportLocalPlaygroundVideos"),
     }), [actionsRef]);
+
+    /**
+     * Drop hint only: observe the drag session, never consume it.
+     *
+     * These listeners only read state — they never cancel or stop a drag, so
+     * WebView2 keeps handing the real drop to the shell, which is what raises
+     * `vsummary:file-drop` (live) and buffers `ConsumePendingFileDrop` (cold
+     * start). The overlay itself is `pointer-events-none`, so it can never
+     * become a drop target.
+     */
+    useEffect(() => {
+      if (typeof desktopBridge?.isDesktop !== "function" || !desktopBridge.isDesktop()) {
+        return undefined;
+      }
+      if (typeof window === "undefined") {
+        return undefined;
+      }
+      const tracker = createDragOverlayTracker();
+      const sync = () => setDropOverlayActive(tracker.isActive());
+      // WebView2/Chromium are inconsistent about `relatedTarget` on dragleave;
+      // a pointer outside the viewport is a reliable second signal.
+      const pointerLeftViewport = (event) => {
+        if (typeof event?.clientX !== "number" || typeof event?.clientY !== "number") {
+          return false;
+        }
+        return event.clientX <= 0
+          || event.clientY <= 0
+          || event.clientX >= window.innerWidth
+          || event.clientY >= window.innerHeight;
+      };
+
+      const handleDragEnter = (event) => {
+        tracker.enter(event?.dataTransfer);
+        sync();
+      };
+      const handleDragLeave = (event) => {
+        // A leave with no `relatedTarget` (or with the pointer past the window
+        // edge) means nothing is hovering any more: zero the count instead of
+        // trusting one decrement.
+        if (!event?.relatedTarget || pointerLeftViewport(event)) {
+          tracker.reset();
+          sync();
+          return;
+        }
+        tracker.leave();
+        sync();
+      };
+      const handleDrop = () => {
+        tracker.drop();
+        sync();
+      };
+      const handleDragEnd = () => {
+        tracker.drop();
+        sync();
+      };
+      const handleWindowBlur = () => {
+        tracker.blur();
+        sync();
+      };
+
+      window.addEventListener("dragenter", handleDragEnter, false);
+      window.addEventListener("dragleave", handleDragLeave, false);
+      window.addEventListener("drop", handleDrop, false);
+      window.addEventListener("dragend", handleDragEnd, false);
+      window.addEventListener("blur", handleWindowBlur, false);
+
+      return () => {
+        window.removeEventListener("dragenter", handleDragEnter, false);
+        window.removeEventListener("dragleave", handleDragLeave, false);
+        window.removeEventListener("drop", handleDrop, false);
+        window.removeEventListener("dragend", handleDragEnd, false);
+        window.removeEventListener("blur", handleWindowBlur, false);
+        tracker.reset();
+        setDropOverlayActive(false);
+      };
+    }, [desktopBridge]);
 
     useEffect(() => {
       if (typeof desktopBridge?.isDesktop !== "function" || !desktopBridge.isDesktop()) {
@@ -283,6 +305,23 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
 
     return (
       <>
+        {dropOverlayActive ? (
+          <div
+            aria-hidden="true"
+            data-testid="desktop-drop-overlay"
+            className="desktop-drop-overlay pointer-events-none fixed inset-0 z-[2147482000] flex items-center justify-center p-6"
+          >
+            <div className="pointer-events-none flex max-w-md flex-col items-center gap-2.5 rounded-[1.25rem] border-2 border-dashed border-accent/60 bg-raised/95 px-10 py-8 text-center shadow-2xl">
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-accent/25 bg-accent/10 text-accent">
+                <FolderUp size={22} aria-hidden="true" />
+              </span>
+              <p className="text-sm font-bold text-strong">松开即可导入本地音视频</p>
+              <p className="text-xs font-medium text-subtle">
+                支持 MP4 / MKV / MOV / WebM / MP3 等常见格式，导入后可选择存储方式。
+              </p>
+            </div>
+          </div>
+        ) : null}
         {importRequest ? (
           <WorkspaceImportModal
             key={importRequest.requestId}
@@ -297,23 +336,36 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
           />
         ) : null}
         {downloadToast ? (
-          <div role="status" style={toastStyle}>
-            <div style={{ display: "flex", alignItems: "flex-start", gap: "0.5rem" }}>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <p style={toastTitleStyle}>{`已导出 ${downloadToast.name || "文件"}`}</p>
-                <p style={toastSubtitleStyle}>{downloadToast.dir || downloadToast.path || ""}</p>
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="desktop-download-toast"
+            className="desktop-toast-card workspace-elevated-panel fixed right-6 bottom-6 z-[2147483000] flex w-80 max-w-[calc(100vw-3rem)] flex-col gap-2.5 rounded-2xl border border-line bg-raised p-4 text-left text-[13px] leading-relaxed text-strong shadow-2xl"
+          >
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-bold text-strong">{`已导出 ${downloadToast.name || "文件"}`}</p>
+                <p className="mt-0.5 break-all text-xs text-subtle">
+                  {downloadToast.dir || downloadToast.path || ""}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={dismissDownloadToast}
                 aria-label="关闭导出提示"
                 title="关闭"
-                style={toastDismissStyle}
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-subtle transition-colors hover:bg-soft hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
               >
-                ×
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
-            <button type="button" onClick={revealDownloadedFile} style={toastActionStyle}>
+            <button
+              type="button"
+              onClick={revealDownloadedFile}
+              className="inline-flex w-fit items-center gap-1.5 rounded-xl border border-line bg-soft px-3 py-1.5 text-xs font-bold text-body transition-colors hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              <FolderOpen size={14} aria-hidden="true" />
               打开所在文件夹
             </button>
           </div>

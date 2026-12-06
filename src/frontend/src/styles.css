@@ -1,3 +1,85 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* ---------------------------------------------------------------------------
+   Local host chrome for the desktop shell (and the plain local web build).
+   Tailwind v3.4 directives only: no v4 theme blocks, no package-level imports.
+   Every color below reads the workspace-ui `:root` / `.dark` RGB variables, so
+   this file inherits the semantic light/dark palette instead of hard-coding a
+   POC blue, and the reduced-motion fallback keeps the chrome calm when the OS
+   asks for it.
+--------------------------------------------------------------------------- */
+
+@layer base {
+  ::selection {
+    background-color: rgb(var(--workspace-accent-color) / 0.22);
+    color: rgb(var(--strong));
+  }
+}
+
+@layer components {
+  /* Export-finished card, raised above the workspace panels (bottom-right). */
+  .desktop-toast-card {
+    background-color: rgb(var(--raised));
+    border-color: rgb(var(--line));
+    color: rgb(var(--strong));
+    box-shadow: 0 18px 40px rgb(var(--line-strong) / 0.32);
+    animation: desktop-toast-in 180ms ease-out both;
+  }
+
+  /* Whole-viewport drop hint. It is never a drop target: every node inside it
+     is pointer-transparent so WebView2 keeps delivering the native drop. */
+  .desktop-drop-overlay {
+    pointer-events: none;
+    background-color: rgb(var(--canvas) / 0.7);
+    backdrop-filter: blur(2px);
+    animation: desktop-drop-in 140ms ease-out both;
+  }
+
+  .desktop-drop-overlay * {
+    pointer-events: none;
+  }
+}
+
+@keyframes desktop-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes desktop-drop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-toast-card,
+  .desktop-drop-overlay {
+    animation: none;
+    transition: none;
+  }
+
+  html:focus-within {
+    scroll-behavior: auto;
+  }
+
+  /* Baseline fallback for every other surface (workspace-ui ships its own). */
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
