@@ -1,0 +1,475 @@
+package shell
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestRetryStartupIsNonBlocking(t *testing.T) {
+	// No window, no logger, no supervisor: RetryStartup only posts a signal.
+	app := New(Options{})
+
+	done := make(chan error, 1)
+	go func() {
+		if err := app.RetryStartup(); err != nil {
+			done <- err
+			return
+		}
+		// The retry channel has room for one signal: the second call must
+		// fall through instead of blocking on a full channel.
+		done <- app.RetryStartup()
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RetryStartup returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RetryStartup blocked; it must post the signal without waiting")
+	}
+
+	// A third call after the queue is full is still non-blocking.
+	select {
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := app.RetryStartup(); err != nil {
+		t.Fatalf("RetryStartup returned %v", err)
+	}
+}
+
+func TestRetrySignalWakesTheStartupLoop(t *testing.T) {
+	app := New(Options{})
+	if err := app.RetryStartup(); err != nil {
+		t.Fatalf("RetryStartup: %v", err)
+	}
+	select {
+	case <-app.retryCh:
+	case <-time.After(time.Second):
+		t.Fatal("no retry signal was queued")
+	}
+}
+
+func TestQuitClosesQuitChannelOnce(t *testing.T) {
+	app := New(Options{})
+	app.quitOnce.Do(func() { close(app.quitCh) })
+	// A second closer must not panic: quitOnce guards every path.
+	app.quitOnce.Do(func() { close(app.quitCh) })
+	select {
+	case <-app.quitCh:
+	default:
+		t.Fatal("quit channel was not closed")
+	}
+}
+
+func logLine(stamp time.Time, text string) string {
+	return stamp.Format("2006-01-02 15:04:05.000") + " " + text
+}
+
+const refusalText = `mygo: the notification area did not take the tray icon "vsummary Desktop POC"`
+
+func TestNewLogLines(t *testing.T) {
+	if got := newLogLines(nil, []string{"a", "b"}); len(got) != 2 {
+		t.Errorf("empty before: got %v", got)
+	}
+	if got := newLogLines([]string{"a", "b"}, []string{"a", "b"}); len(got) != 0 {
+		t.Errorf("identical windows: got %v", got)
+	}
+	if got := newLogLines([]string{"a", "b"}, []string{"a", "b", "c"}); len(got) != 1 || got[0] != "c" {
+		t.Errorf("appended line: got %v", got)
+	}
+	// The ring drops its oldest line: only the appended line is new.
+	if got := newLogLines([]string{"a", "b"}, []string{"b", "c"}); len(got) != 1 || got[0] != "c" {
+		t.Errorf("wrapped window: got %v", got)
+	}
+	if got := newLogLines([]string{"a"}, nil); got != nil {
+		t.Errorf("empty after: got %v", got)
+	}
+}
+
+func TestTrayRefusedInDetectsThisRound(t *testing.T) {
+	started := time.Now()
+	before := []string{logLine(started.Add(-time.Minute), "desktop: ready")}
+	after := append(append([]string{}, before...), logLine(started.Add(100*time.Millisecond), refusalText))
+
+	if !trayRefusedIn(before, after, started) {
+		t.Fatal("refusal from this round was not detected")
+	}
+}
+
+func TestTrayRefusedInIgnoresPreviousRound(t *testing.T) {
+	started := time.Now()
+	old := logLine(started.Add(-time.Minute), refusalText)
+	before := []string{old}
+	after := append(append([]string{}, before...), logLine(started.Add(100*time.Millisecond), "tray: created"))
+
+	if trayRefusedIn(before, after, started) {
+		t.Fatal("an old refusal must not fail a healthy re-registration")
+	}
+}
+
+func TestTrayRefusedInIgnoresStaleTimestamp(t *testing.T) {
+	started := time.Now()
+	// Not in the before window (the ring wrapped) but clearly older.
+	after := []string{logLine(started.Add(-30*time.Second), refusalText)}
+
+	if trayRefusedIn(nil, after, started) {
+		t.Fatal("a refusal older than this round must be ignored")
+	}
+}
+
+func TestTrayRefusedInHandlesStdlibTimestamps(t *testing.T) {
+	started := time.Now()
+	// mygo logs through the stdlib logger, whose prefix uses slashes.
+	line := started.Format("2006/01/02 15:04:05") + " " + refusalText
+	if !trayRefusedIn(nil, []string{line}, started) {
+		t.Fatal("stdlib-formatted refusal was not detected")
+	}
+}
+
+func TestTrayRefusedInIgnoresOtherLines(t *testing.T) {
+	started := time.Now()
+	after := []string{
+		logLine(started.Add(time.Millisecond), "tray: created"),
+		"backend: started pid=1",
+	}
+	if trayRefusedIn(nil, after, started) {
+		t.Fatal("unrelated lines must not count as a refusal")
+	}
+}
+
+func TestLogLineTime(t *testing.T) {
+	now := time.Now()
+	for _, layout := range trayTimestamps {
+		prefix := now.Format(layout)
+		stamp, ok := logLineTime(prefix + " hello")
+		if !ok {
+			t.Fatalf("layout %q did not parse", layout)
+		}
+		// The layouts differ in precision, so compare the rendered prefix.
+		if got := stamp.Format(layout); got != prefix {
+			t.Errorf("layout %q parsed %q, want %q", layout, got, prefix)
+		}
+	}
+	if _, ok := logLineTime("backend: started pid=1"); ok {
+		t.Error("a line without a timestamp must not parse")
+	}
+	if _, ok := logLineTime(""); ok {
+		t.Error("an empty line must not parse")
+	}
+}
+
+func TestSplashStageConstantsAreSet(t *testing.T) {
+	for _, stage := range []string{splashStageStarting, splashStageWaitingHealth} {
+		if strings.TrimSpace(stage) == "" {
+			t.Error("splash stage text must not be empty")
+		}
+	}
+	if splashStageStarting == splashStageWaitingHealth {
+		t.Error("the two stages must differ")
+	}
+}
+
+// stageScriptText is the JSON-quoted form of text as it lands in the stage
+// script, so the assertions below match the writer exactly.
+func stageScriptText(t *testing.T, text string) string {
+	t.Helper()
+	quoted, err := json.Marshal(text)
+	if err != nil {
+		t.Fatalf("json.Marshal(%q): %v", text, err)
+	}
+	return string(quoted)
+}
+
+// stageRecorder counts the writes a stage update reached the page with.
+type stageRecorder struct {
+	mu    sync.Mutex
+	calls int
+	last  string
+}
+
+func (r *stageRecorder) eval(_ context.Context, script string) (bool, error) {
+	r.mu.Lock()
+	r.calls++
+	r.last = script
+	r.mu.Unlock()
+	return true, nil
+}
+
+func (r *stageRecorder) snapshot() (int, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls, r.last
+}
+
+func TestSetSplashStageReturnsImmediately(t *testing.T) {
+	// No window: page() is nil, so there is nothing to evaluate. The call must
+	// publish the update and return instead of polling for a splash page.
+	app := New(Options{})
+
+	done := make(chan struct{})
+	go func() {
+		app.setSplashStage(splashStageStarting)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("setSplashStage blocked; it must only publish the update")
+	}
+	if got := app.splashStageSeq.Load(); got == 0 {
+		t.Error("setSplashStage must take a new sequence number")
+	}
+}
+
+func TestSetSplashStageConcurrentCallsReturnImmediately(t *testing.T) {
+	app := New(Options{})
+	const calls = 64
+
+	done := make(chan struct{})
+	go func() {
+		var wg sync.WaitGroup
+		for i := 0; i < calls; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				app.setSplashStage(splashStageStarting)
+			}()
+		}
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent setSplashStage calls blocked")
+	}
+	// One number per request keeps the sequence a monotonic count of the
+	// stages published, so the newest call always owns the highest number.
+	if got := app.splashStageSeq.Load(); got != calls {
+		t.Fatalf("sequence after %d calls = %d, want %d", calls, got, calls)
+	}
+}
+
+func TestApplySplashStageDropsSupersededSequence(t *testing.T) {
+	tests := []struct {
+		name    string
+		current uint64
+		seq     uint64
+		want    bool
+	}{
+		{name: "newest sequence applies", current: 2, seq: 2, want: true},
+		{name: "older sequence is dropped", current: 2, seq: 1, want: false},
+		{name: "invalidated sequence is dropped", current: 3, seq: 2, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app := New(Options{})
+			rec := &stageRecorder{}
+			app.splashStageEval = rec.eval
+			app.splashStageSeq.Store(tc.current)
+
+			app.applySplashStage(tc.seq, splashStageStarting)
+
+			calls, _ := rec.snapshot()
+			if applied := calls > 0; applied != tc.want {
+				t.Fatalf("sequence %d with newest %d: applied=%v, want %v", tc.seq, tc.current, applied, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplySplashStageAppliesNewestSequence(t *testing.T) {
+	app := New(Options{})
+	rec := &stageRecorder{}
+	app.splashStageEval = rec.eval
+
+	seq := app.splashStageSeq.Add(1)
+	app.applySplashStage(seq, splashStageWaitingHealth)
+
+	calls, last := rec.snapshot()
+	if calls != 1 {
+		t.Fatalf("stage writes = %d, want 1", calls)
+	}
+	if want := stageScriptText(t, splashStageWaitingHealth); !strings.Contains(last, want) {
+		t.Fatalf("stage script %q does not carry %s", last, want)
+	}
+}
+
+func TestLateSplashStageGoroutineDoesNotOverwriteNewerStage(t *testing.T) {
+	// starting -> waitingHealth. The "starting" goroutine is only scheduled
+	// after the newer stage already landed: the old text must never repaint
+	// the page.
+	app := New(Options{})
+	var (
+		mu      sync.Mutex
+		scripts []string
+	)
+	app.splashStageEval = func(_ context.Context, script string) (bool, error) {
+		mu.Lock()
+		scripts = append(scripts, script)
+		mu.Unlock()
+		return true, nil
+	}
+
+	oldSeq := app.splashStageSeq.Add(1) // starting takes its number
+	newSeq := app.splashStageSeq.Add(1) // waitingHealth takes a newer one
+	app.applySplashStage(newSeq, splashStageWaitingHealth)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.applySplashStage(oldSeq, splashStageStarting)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stale stage writer did not return")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(scripts) != 1 {
+		t.Fatalf("stage writes = %d (%v), want only the newest stage", len(scripts), scripts)
+	}
+	if want := stageScriptText(t, splashStageWaitingHealth); !strings.Contains(scripts[0], want) {
+		t.Fatalf("last stage write %q is not the newest stage", scripts[0])
+	}
+}
+
+func TestApplySplashStageIsBoundedWhenStageElementIsMissing(t *testing.T) {
+	// #stage absent means the window already left the splash page: retry a
+	// few frames, then stop instead of polling forever.
+	app := New(Options{})
+	var calls atomic.Int64
+	app.splashStageEval = func(context.Context, string) (bool, error) {
+		calls.Add(1)
+		return false, nil
+	}
+
+	start := time.Now()
+	app.applySplashStage(app.splashStageSeq.Add(1), splashStageStarting)
+	elapsed := time.Since(start)
+
+	if got := calls.Load(); got != splashStageAttempts {
+		t.Fatalf("write attempts = %d, want the bounded %d", got, splashStageAttempts)
+	}
+	if limit := time.Duration(splashStageAttempts) * splashStageRetryDelay; elapsed > limit+time.Second {
+		t.Fatalf("retry took %s; the budget must stay bounded (%s)", elapsed, limit)
+	}
+}
+
+func TestApplySplashStageStopsWithoutWindow(t *testing.T) {
+	app := New(Options{})
+
+	start := time.Now()
+	app.applySplashStage(app.splashStageSeq.Add(1), splashStageStarting)
+
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("no-window stage write took %s; it must stop before retrying", elapsed)
+	}
+}
+
+func TestApplySplashStageStopsOnQuit(t *testing.T) {
+	// The writer is waiting between retries when the app quits: it must stop
+	// at once instead of sleeping through the rest of the retry budget.
+	app := New(Options{})
+	var calls atomic.Int64
+	firstAttempt := make(chan struct{}, 1)
+	app.splashStageEval = func(context.Context, string) (bool, error) {
+		if calls.Add(1) == 1 {
+			firstAttempt <- struct{}{}
+		}
+		return false, nil // #stage missing: the retry loop is waiting
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.applySplashStage(app.splashStageSeq.Add(1), splashStageStarting)
+	}()
+	select {
+	case <-firstAttempt:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stage writer never reached the page")
+	}
+
+	start := time.Now()
+	app.quitOnce.Do(func() { close(app.quitCh) })
+
+	select {
+	case <-done:
+		if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+			t.Fatalf("stage writer needed %s after quit; it must stop immediately", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the stage writer did not stop after quit")
+	}
+
+	settled := calls.Load()
+	if settled >= splashStageAttempts {
+		t.Fatalf("write attempts = %d after quit; the retry loop kept going", settled)
+	}
+	// Nothing may resume once the quit channel is closed.
+	time.Sleep(2 * splashStageRetryDelay)
+	if got := calls.Load(); got != settled {
+		t.Fatalf("stage writer resumed after quit (%d -> %d attempts)", settled, got)
+	}
+}
+
+func TestInvalidateSplashStageRetiresPendingUpdate(t *testing.T) {
+	app := New(Options{})
+	rec := &stageRecorder{}
+	app.splashStageEval = rec.eval
+
+	seq := app.splashStageSeq.Add(1)
+	app.invalidateSplashStage()
+	if got := app.splashStageSeq.Load(); got <= seq {
+		t.Fatalf("invalidate left the sequence at %d, want a newer one than %d", got, seq)
+	}
+	app.applySplashStage(seq, splashStageStarting)
+
+	if calls, _ := rec.snapshot(); calls != 0 {
+		t.Fatalf("stage writes = %d after invalidate, want 0", calls)
+	}
+}
+
+func TestShowErrorRetiresPendingStageUpdate(t *testing.T) {
+	// showError replaces the splash page; a stage writer still in flight must
+	// not repaint it. The window is absent here, so only the sequence moves.
+	app := New(Options{})
+	seq := app.splashStageSeq.Add(1)
+
+	app.showError(errors.New("boom"))
+
+	if got := app.splashStageSeq.Load(); got <= seq {
+		t.Fatalf("showError left the sequence at %d, want a newer one than %d", got, seq)
+	}
+}
+
+func TestShowSplashRetiresPreviousRoundStageUpdate(t *testing.T) {
+	// Reloading the splash resets #stage; a writer from the previous round
+	// must not repaint its own stage line over the fresh page.
+	app := New(Options{})
+	rec := &stageRecorder{}
+	app.splashStageEval = rec.eval
+	seq := app.splashStageSeq.Add(1)
+
+	app.showSplash()
+	app.applySplashStage(seq, splashStageWaitingHealth)
+
+	if got := app.splashStageSeq.Load(); got <= seq {
+		t.Fatalf("showSplash left the sequence at %d, want a newer one than %d", got, seq)
+	}
+	if calls, _ := rec.snapshot(); calls != 0 {
+		t.Fatalf("stage writes = %d after showSplash, want 0", calls)
+	}
+}

@@ -48,6 +48,11 @@ def main() -> None:
             host=args.host,
             port=args.port,
         ) as server:
+            # Desktop shell only: stdin EOF / "shutdown" ends the server so the
+            # managed MySQL stops cleanly. No-op unless the shell set the flag.
+            from backend.local.http.stdin_shutdown import install_stdin_shutdown_watcher
+
+            install_stdin_shutdown_watcher(server)
             server.run()
     except ManagedLocalMySqlPathError as error:
         _exit_for_mysql_path_error(error)

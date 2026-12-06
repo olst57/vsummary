@@ -1,0 +1,558 @@
+// Package shell owns the mygo window, tray and startup sequence.
+package shell
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"vsummary/desktop/assets"
+	"vsummary/desktop/internal/config"
+	"vsummary/desktop/internal/download"
+	"vsummary/desktop/internal/runtime"
+)
+
+// Options configures the shell.
+type Options struct {
+	Origin        string
+	StartupURL    string
+	Mode          config.Mode
+	Port          int
+	DataRoot      string
+	DownloadsDir  string
+	NoTray        bool
+	LaunchBackend bool
+	ExitAfter     time.Duration
+	Log           *config.Logger
+
+	// PreferredPort is the port asked for on the command line while Port is
+	// the one actually used; PortFallbackReason explains why they differ.
+	// Both are display-only for the error page, so their zero values are safe.
+	PreferredPort      int
+	PortFallbackReason string
+
+	// NewSupervisor builds a fresh backend supervisor on each start/retry.
+	// The port and origin must stay the same: TrustedOrigins is fixed when
+	// the first window is created.
+	NewSupervisor func() *runtime.Supervisor
+}
+
+// App is the desktop shell.
+type App struct {
+	opts Options
+
+	winMu sync.Mutex
+	win   *mygo.Window
+
+	// trayMu guards tray: the tray registration goroutine, the window's
+	// close handler and the quit path all touch it from different goroutines.
+	trayMu sync.Mutex
+	tray   *mygo.Tray
+
+	trayReady atomic.Bool
+	quitting  atomic.Bool
+	quitOnce  sync.Once
+	quitCh    chan struct{}
+
+	retryCh chan struct{}
+
+	// splashStageSeq is the generation of the newest splash stage request. A
+	// stage goroutine only writes while its own generation is still the
+	// newest, so a late one can neither overwrite a newer stage line nor the
+	// page loaded after it.
+	splashStageSeq atomic.Uint64
+
+	// splashStageEval overrides how a stage write reaches the page. Its zero
+	// value means "evaluate in the window's WebView"; only tests set it.
+	splashStageEval splashStageEvalFunc
+
+	supMu sync.Mutex
+	sup   *runtime.Supervisor
+}
+
+// New returns a shell; call Register then mygo.App.Run.
+func New(opts Options) *App {
+	return &App{opts: opts, quitCh: make(chan struct{}), retryCh: make(chan struct{}, 1)}
+}
+
+// Register wires mygo lifecycle hooks. It must run before App.Run.
+func (a *App) Register() {
+	mygo.App.WhenReady(a.onReady)
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		a.quitting.Store(true)
+		a.quitOnce.Do(func() { close(a.quitCh) })
+		if e.SessionEnding {
+			// The OS may end the process as soon as this returns.
+			a.KillBackend()
+		}
+	})
+	mygo.App.OnQuitCanceled(func() {
+		a.quitting.Store(false)
+	})
+	if a.opts.ExitAfter > 0 {
+		delay := a.opts.ExitAfter
+		mygo.App.WhenReady(func() {
+			time.AfterFunc(delay, func() {
+				a.opts.Log.Printf("exit-after=%s elapsed; shutting down", delay)
+				a.quitting.Store(true)
+				// Same close as OnBeforeQuit / QuitFromTray: without it the
+				// startup goroutine waits on quitCh forever.
+				a.quitOnce.Do(func() { close(a.quitCh) })
+				go func() {
+					a.Shutdown(3 * time.Second)
+					mygo.App.Quit()
+				}()
+			})
+		})
+	}
+}
+
+func (a *App) onReady() {
+	win := mygo.NewWindow(mygo.WindowOptions{
+		Title:           config.AppTitle,
+		Width:           1280,
+		Height:          800,
+		Hidden:          true,
+		BackgroundColor: "#0f172a",
+		StateKey:        "main",
+		Page: mygo.PageOptions{
+			TrustedOrigins:       []string{a.opts.Origin},
+			BackgroundThrottling: mygo.ThrottlingOff,
+			Autoplay:             mygo.AutoplayAllow,
+		},
+	})
+	if win == nil {
+		a.opts.Log.Printf("window creation failed")
+		return
+	}
+	a.winMu.Lock()
+	a.win = win
+	a.winMu.Unlock()
+
+	win.OnReadyToShow(func() { win.Show() })
+	win.OnClose(func(e *mygo.CloseEvent) {
+		if a.quitting.Load() {
+			return
+		}
+		if !a.trayReady.Load() {
+			a.opts.Log.Printf("main window close: no usable tray; exiting")
+			return
+		}
+		e.PreventDefault()
+		win.Hide()
+		a.opts.Log.Printf("main window hidden to tray")
+	})
+
+	page := win.Page()
+	download.New(a.opts.DownloadsDir, a.opts.Log).Attach(page)
+	page.LoadHTML(assets.SplashHTML, "")
+
+	if !a.opts.NoTray {
+		a.setupTray(win)
+	} else {
+		a.opts.Log.Printf("tray: disabled (--no-tray); close will exit")
+	}
+	go a.startupLoop()
+}
+
+// ShowWindow restores and focuses the main window (second instance).
+func (a *App) ShowWindow() {
+	a.winMu.Lock()
+	win := a.win
+	a.winMu.Unlock()
+	if win == nil {
+		a.opts.Log.Printf("second instance arrived before the window exists; scheduling show")
+		mygo.App.WhenReady(a.ShowWindow)
+		return
+	}
+	// Restore alone does not show a hidden window; Show alone does not
+	// clear the minimized state.
+	win.Show()
+	win.Restore()
+	win.Focus()
+}
+
+func (a *App) page() *mygo.Page {
+	a.winMu.Lock()
+	win := a.win
+	a.winMu.Unlock()
+	if win == nil || win.IsDestroyed() {
+		return nil
+	}
+	return win.Page()
+}
+
+func (a *App) startupLoop() {
+	for {
+		if a.quitting.Load() {
+			return
+		}
+		if a.opts.LaunchBackend {
+			a.setSplashStage(splashStageStarting)
+			if err := a.startBackend(); err != nil {
+				a.opts.Log.Printf("backend start failed: %v", err)
+				a.showError(err)
+				if !a.waitRetry() {
+					return
+				}
+				continue
+			}
+		}
+		a.setSplashStage(splashStageWaitingHealth)
+		if err := a.waitHealthy(45 * time.Second); err != nil {
+			a.opts.Log.Printf("startup failed: %v", err)
+			a.showError(err)
+			if !a.waitRetry() {
+				return
+			}
+			continue
+		}
+		target := a.opts.StartupURL
+		if target == "" {
+			target = a.opts.Origin
+		}
+		a.opts.Log.Printf("startup ready origin=%s url=%s", a.opts.Origin, target)
+		// The window is about to leave the splash page: retire any stage
+		// writer still retrying so it cannot write into the loaded app.
+		a.invalidateSplashStage()
+		if p := a.page(); p != nil {
+			if err := p.LoadURL(target); err != nil {
+				a.opts.Log.Printf("LoadURL(%s) failed: %v", target, err)
+			}
+		}
+		return
+	}
+}
+
+func (a *App) waitRetry() bool {
+	for {
+		select {
+		case <-a.quitCh:
+			return false
+		case <-a.retryCh:
+			a.opts.Log.Printf("RetryStartup requested")
+			// Leave the stale error page right away: the new round can take
+			// up to 45s and must not look like a frozen failure screen.
+			a.showSplash()
+			return !a.quitting.Load()
+		case <-time.After(250 * time.Millisecond):
+			if a.quitting.Load() {
+				return false
+			}
+		}
+	}
+}
+
+func (a *App) waitHealthy(timeout time.Duration) error {
+	client := &http.Client{Timeout: 3 * time.Second}
+	deadline := time.Now().Add(timeout)
+	for {
+		if a.quitting.Load() {
+			return errors.New("application is quitting")
+		}
+		if sup := a.currentSupervisor(); sup != nil && sup.Exited() {
+			return fmt.Errorf("backend exited during startup: %v", sup.ExitErr())
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("health check timed out after %s", timeout)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), min(3*time.Second, remaining))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.opts.Origin+"/api/health", nil)
+		if err != nil {
+			cancel()
+			return err
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			ok := false
+			if resp.StatusCode == http.StatusOK {
+				var body struct {
+					Status string `json:"status"`
+				}
+				if decErr := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body); decErr == nil && body.Status == "ok" {
+					ok = true
+				}
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			cancel()
+			if ok {
+				return nil
+			}
+		} else {
+			cancel()
+		}
+		select {
+		case <-a.quitCh:
+			return errors.New("application is quitting")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// Splash stage lines shown while the origin is polled.
+const (
+	splashStageStarting      = "正在启动本地服务…"
+	splashStageWaitingHealth = "正在等待健康检查…"
+)
+
+// Splash stage write policy. LoadHTML is asynchronous, so #stage may appear a
+// few frames late: the retry stays short and bounded, and every wait can be
+// cut short by a quit so shutdown never sleeps through the retry budget.
+const (
+	splashStageAttempts    = 5
+	splashStageRetryDelay  = 100 * time.Millisecond
+	splashStageEvalTimeout = time.Second
+)
+
+// errSplashStageNoPage means the window is gone: there is nothing to update,
+// so the stage writer stops instead of retrying.
+var errSplashStageNoPage = errors.New("shell: no page for the splash stage")
+
+// splashStageEvalFunc writes one stage update into the splash page and reports
+// whether #stage existed yet. Production always evaluates in the window's
+// WebView; tests substitute it to observe, stall or fail the write.
+type splashStageEvalFunc func(ctx context.Context, script string) (applied bool, err error)
+
+// showSplash loads the startup page again, leaving a stale error page.
+func (a *App) showSplash() {
+	// The reload resets #stage to its default line: retire writers from the
+	// previous round so none of them repaints the old stage over the new page.
+	a.invalidateSplashStage()
+	if p := a.page(); p != nil {
+		p.LoadHTML(assets.SplashHTML, "")
+	}
+}
+
+// setSplashStage publishes a new stage line for the splash page and returns at
+// once. The write itself runs on its own goroutine: the WebView can take
+// seconds to become ready, and startBackend/waitHealthy must never wait for it.
+func (a *App) setSplashStage(text string) {
+	// Taking the sequence number here (not in the goroutine) orders the
+	// requests: the last call always owns the highest number.
+	seq := a.splashStageSeq.Add(1)
+	go a.applySplashStage(seq, text)
+}
+
+// invalidateSplashStage retires every in-flight stage update. Anything that
+// navigates away from the splash page calls it before loading, so a stage
+// writer that is still retrying cannot overwrite the app or error page.
+func (a *App) invalidateSplashStage() {
+	a.splashStageSeq.Add(1)
+}
+
+// splashStageIsCurrent reports whether seq is still the newest stage request
+// and the app is not quitting. A stale writer stops before every attempt.
+func (a *App) splashStageIsCurrent(seq uint64) bool {
+	if a.quitting.Load() {
+		return false
+	}
+	return a.splashStageSeq.Load() == seq
+}
+
+// applySplashStage writes one stage update, retrying briefly while the
+// asynchronous LoadHTML has not created #stage yet. It gives up as soon as the
+// update is superseded, the page is gone, the app is quitting or the element
+// never appears: retries are bounded, never endless.
+func (a *App) applySplashStage(seq uint64, text string) {
+	if !a.splashStageIsCurrent(seq) {
+		return
+	}
+	quoted, err := json.Marshal(text)
+	if err != nil {
+		return
+	}
+	// Eval runs its code as the body of an async function, so it needs an
+	// explicit return to report whether the element existed yet.
+	script := fmt.Sprintf("var el = document.getElementById('stage'); if (!el) { return false; } el.textContent = %s; return true;", quoted)
+	for attempt := 0; attempt < splashStageAttempts; attempt++ {
+		if !a.splashStageIsCurrent(seq) {
+			return
+		}
+		applied, err := a.evalSplashStage(script)
+		if errors.Is(err, errSplashStageNoPage) {
+			// The window is gone (or not created yet): nothing to write, and
+			// no point burning the retry budget on it.
+			return
+		}
+		if err == nil && applied {
+			return
+		}
+		if attempt == splashStageAttempts-1 {
+			// Last attempt failed: report it once instead of waiting again.
+			break
+		}
+		if !a.waitSplashRetry(seq) {
+			return
+		}
+	}
+	a.opts.Log.Printf("splash: stage %q was not applied", text)
+}
+
+// evalSplashStage performs one write attempt on the splash page.
+func (a *App) evalSplashStage(script string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), splashStageEvalTimeout)
+	defer cancel()
+	if eval := a.splashStageEval; eval != nil {
+		return eval(ctx, script)
+	}
+	p := a.page()
+	if p == nil {
+		return false, errSplashStageNoPage
+	}
+	result, err := p.EvalContext(ctx, script)
+	if err != nil {
+		return false, err
+	}
+	applied, ok := result.(bool)
+	if !ok {
+		// Unexpected result shape: treat the write as done instead of
+		// retrying something that already reached the page.
+		return true, nil
+	}
+	return applied, nil
+}
+
+// waitSplashRetry waits one retry interval. It returns false the moment the app
+// starts quitting or a newer stage superseded this one.
+func (a *App) waitSplashRetry(seq uint64) bool {
+	timer := time.NewTimer(splashStageRetryDelay)
+	defer timer.Stop()
+	select {
+	case <-a.quitCh:
+		return false
+	case <-timer.C:
+	}
+	return a.splashStageIsCurrent(seq)
+}
+
+func (a *App) showError(cause error) {
+	// The error page replaces the splash: retire stage writers first so a
+	// delayed update cannot repaint a line over the failure page.
+	a.invalidateSplashStage()
+	p := a.page()
+	if p == nil {
+		return
+	}
+	// The ring holds desktop.log and the backend's stdout/stderr merged, so
+	// the page shows both sides of a failed start.
+	p.LoadHTML(ErrorPageHTML(
+		a.opts.Mode,
+		a.opts.PreferredPort,
+		a.opts.Port,
+		a.opts.PortFallbackReason,
+		a.opts.Origin,
+		a.opts.DataRoot,
+		config.AppVersion,
+		cause,
+		a.opts.Log.Last(100),
+	), "")
+}
+
+// RetryStartup asks the startup goroutine to run again.
+func (a *App) RetryStartup() error {
+	select {
+	case a.retryCh <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (a *App) startBackend() error {
+	if a.opts.NewSupervisor == nil {
+		return errors.New("no backend supervisor configured")
+	}
+	a.supMu.Lock()
+	old := a.sup
+	a.sup = nil
+	a.supMu.Unlock()
+	if old != nil {
+		old.Shutdown(3 * time.Second)
+	}
+	if a.quitting.Load() {
+		return errors.New("application is quitting")
+	}
+	sup := a.opts.NewSupervisor()
+	if err := sup.Start(); err != nil {
+		return err
+	}
+	a.supMu.Lock()
+	a.sup = sup
+	a.supMu.Unlock()
+	return nil
+}
+
+func (a *App) currentSupervisor() *runtime.Supervisor {
+	a.supMu.Lock()
+	defer a.supMu.Unlock()
+	return a.sup
+}
+
+// Shutdown stops the current backend without quitting the app.
+func (a *App) Shutdown(grace time.Duration) {
+	a.supMu.Lock()
+	sup := a.sup
+	a.sup = nil
+	a.supMu.Unlock()
+	if sup != nil {
+		a.opts.Log.Printf("shutting down backend (grace=%s)", grace)
+		sup.Shutdown(grace)
+	}
+}
+
+// KillBackend kills the backend tree synchronously (session ending).
+func (a *App) KillBackend() {
+	a.supMu.Lock()
+	sup := a.sup
+	a.sup = nil
+	a.supMu.Unlock()
+	if sup != nil {
+		sup.Kill()
+	}
+}
+
+// QuitFromTray performs the tray's quit path.
+func (a *App) QuitFromTray() {
+	a.opts.Log.Printf("tray: quit requested")
+	a.quitting.Store(true)
+	a.quitOnce.Do(func() { close(a.quitCh) })
+	go func() {
+		// The contract's tray grace: give the backend its 10s to stop MySQL.
+		a.Shutdown(10 * time.Second)
+		mygo.App.Quit()
+	}()
+}
+
+// setTray publishes the current tray icon.
+func (a *App) setTray(tray *mygo.Tray) {
+	a.trayMu.Lock()
+	a.tray = tray
+	a.trayMu.Unlock()
+}
+
+// currentTray returns the current tray icon, if any.
+func (a *App) currentTray() *mygo.Tray {
+	a.trayMu.Lock()
+	defer a.trayMu.Unlock()
+	return a.tray
+}
+
+// destroyTray removes and forgets the current tray icon.
+func (a *App) destroyTray() {
+	a.trayMu.Lock()
+	tray := a.tray
+	a.tray = nil
+	a.trayMu.Unlock()
+	if tray != nil {
+		tray.Destroy()
+	}
+}

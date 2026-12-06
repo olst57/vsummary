@@ -38,6 +38,7 @@ tmp/
 /workspace/
 /data/
 /.vsummary/
+/.tools/
 .worktrees/
 .workbuddy/
 

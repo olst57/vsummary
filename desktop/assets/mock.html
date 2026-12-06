@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>vsummary POC · mock console</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; background: #0f172a; color: #e2e8f0;
+    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    font-size: 14px; line-height: 1.55;
+  }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: #cbd5e1; }
+  .sub { color: #94a3b8; margin: 0 0 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  section { background: #111c33; border: 1px solid #1e293b; border-radius: 10px; padding: 16px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: #94a3b8; }
+  dd { margin: 0; font-family: Consolas, "Cascadia Mono", monospace; word-break: break-all; }
+  button, a.btn {
+    display: inline-block; border: 1px solid #334155; background: #1e293b; color: #e2e8f0;
+    border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer; text-decoration: none;
+    margin: 4px 8px 4px 0;
+  }
+  button:hover, a.btn:hover { background: #27364f; }
+  video { width: 100%; border-radius: 8px; background: #000; aspect-ratio: 16 / 9; }
+  .note { color: #94a3b8; font-size: 13px; margin-top: 8px; }
+  pre { background: #0b1220; border: 1px solid #1e293b; border-radius: 8px; padding: 10px;
+        white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; margin: 10px 0 0; }
+  .field { display: grid; gap: 4px; margin-top: 10px; }
+  .field > span { color: #94a3b8; font-size: 13px; }
+  .field input, .field textarea {
+    box-sizing: border-box; width: 100%; display: block; margin: 0;
+    background: #0b1220; color: #e2e8f0; border: 1px solid #334155; border-radius: 8px;
+    padding: 8px 10px; font: inherit; resize: vertical;
+  }
+  .field input:focus, .field textarea:focus {
+    outline: 2px solid #3b82f6; outline-offset: 1px; border-color: #3b82f6;
+  }
+  .error { color: #fca5a5; }
+  .ok { color: #86efac; }
+</style>
+</head>
+<body>
+<main>
+  <h1>vsummary Desktop POC</h1>
+  <p class="sub">最小三模式壳 · mock 控制台</p>
+
+  <div class="grid">
+    <section>
+      <h2>运行环境</h2>
+      <dl>
+        <dt>origin</dt><dd id="origin">-</dd>
+        <dt>模式</dt><dd id="mode">-</dd>
+        <dt>端口</dt><dd id="port">-</dd>
+        <dt>bridge</dt><dd id="bridge-state">检测中…</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2>桥接</h2>
+      <p class="note">调用 Go 端 DesktopBridge.PickMediaFiles，返回绝对路径 JSON。</p>
+      <button id="pick">选择媒体文件</button>
+      <pre id="pick-result">（尚未调用）</pre>
+    </section>
+
+    <section>
+      <h2>视频 / Range</h2>
+      <video id="video" controls preload="metadata" src="/mock/video"></video>
+      <p class="note" id="video-note">未配置 --mock-video / --video-file 时显示此提示。</p>
+    </section>
+
+    <section>
+      <h2>SSE</h2>
+      <button id="sse-start">开始</button>
+      <button id="sse-stop">停止</button>
+      <dl>
+        <dt>事件数</dt><dd id="sse-count">0</dd>
+        <dt>最后一条</dt><dd id="sse-last">-</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2>下载接管</h2>
+      <a class="btn" href="/mock/export.md" download="poc-export.md">导出 Markdown</a>
+      <a class="btn" href="/mock/export.zip" download="poc-export.zip">导出 ZIP</a>
+      <p class="note">应先落到 &lt;data-root&gt;\downloads，再由保存框决定目标。</p>
+    </section>
+  </div>
+
+  <section style="margin-top:16px">
+    <h2>IME 输入测试</h2>
+    <p class="note">人工验收用：切换到中文输入法，确认候选窗、退格与回车行为正常。</p>
+    <label class="field" for="ime-input">
+      <span>单行输入</span>
+      <input type="text" id="ime-input" autocomplete="off" spellcheck="false"
+             placeholder="在此用中文 IME 输入（候选/退格/回车）">
+    </label>
+    <label class="field" for="ime-textarea">
+      <span>多行备注</span>
+      <textarea id="ime-textarea" rows="3"
+                placeholder="备注：多行中文输入"></textarea>
+    </label>
+  </section>
+
+  <section style="margin-top:16px">
+    <h2>错误提示</h2>
+    <div id="error" class="note">（无）</div>
+  </section>
+</main>
+
+<script>
+  const MODE = "__POC_MODE__";
+  const PORT = Number("__POC_PORT__");
+  const $ = (id) => document.getElementById(id);
+
+  $("origin").textContent = location.origin;
+  $("mode").textContent = MODE;
+  $("port").textContent = String(PORT);
+  $("bridge-state").textContent = window.mygo ? "window.mygo 可用" : "window.mygo 不可用";
+
+  function showError(msg) {
+    const el = $("error");
+    el.className = "error";
+    el.textContent = msg;
+  }
+
+  const video = $("video");
+  video.addEventListener("error", () => {
+    $("video-note").textContent = "未配置 --mock-video / --video-file（或文件不可读），/mock/video 返回 404。";
+  });
+  video.addEventListener("loadedmetadata", () => {
+    $("video-note").textContent =
+      "已加载：" + Math.round(video.duration * 10) / 10 + "s，" +
+      video.videoWidth + "x" + video.videoHeight;
+  });
+
+  let es = null, count = 0;
+  $("sse-start").onclick = () => {
+    if (es) return;
+    es = new EventSource("/mock/sse");
+    es.onmessage = (ev) => {
+      count++;
+      $("sse-count").textContent = String(count);
+      $("sse-last").textContent = ev.data;
+    };
+    es.onerror = () => {
+      if (es && es.readyState === EventSource.CLOSED) es = null;
+    };
+  };
+  $("sse-stop").onclick = () => {
+    if (es) { es.close(); es = null; }
+  };
+
+  $("pick").onclick = async () => {
+    const out = $("pick-result");
+    out.className = "";
+    if (!window.mygo) {
+      out.textContent = "window.mygo 不可用（bridge 未注入）";
+      out.className = "error";
+      return;
+    }
+    try {
+      const files = await window.mygo.call("DesktopBridge.PickMediaFiles");
+      out.textContent = files === null ? "已取消（null）" : JSON.stringify(files, null, 2);
+      out.className = files === null ? "" : "ok";
+    } catch (err) {
+      out.textContent = "调用失败: " + String(err && err.message ? err.message : err);
+      out.className = "error";
+    }
+  };
+</script>
+</body>
+</html>

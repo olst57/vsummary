@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>vsummary</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #0f172a; color: #e2e8f0; }
+  body {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none;
+  }
+  .ring {
+    width: 44px; height: 44px; border-radius: 50%;
+    border: 3px solid rgba(148, 163, 184, .25);
+    border-top-color: #38bdf8; animation: spin 900ms linear infinite;
+  }
+  h1 { font-size: 18px; font-weight: 600; margin: 22px 0 6px; letter-spacing: .02em; }
+  p { font-size: 13px; color: #94a3b8; margin: 0; }
+  #stage { font-size: 13px; color: #cbd5e1; margin: 10px 0 0; min-height: 18px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="ring"></div>
+  <h1>vsummary Desktop POC</h1>
+  <p>正在准备运行环境与本地服务…</p>
+  <p id="stage">正在启动本地服务…</p>
+</body>
+</html>
