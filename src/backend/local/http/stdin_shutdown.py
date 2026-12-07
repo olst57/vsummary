@@ -10,6 +10,7 @@ sqlalchemy or any project dependency.
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import threading
@@ -47,6 +48,34 @@ def _watch(server: Any, stream: IO[str]) -> None:
             return
 
 
+def _detach_process_stdin(fallback: IO[str]) -> IO[str]:
+    """Move the inherited stdin pipe off fd 0 so child processes inherit DEVNULL.
+
+    On Windows, Go's ``StdinPipe`` creates a synchronous pipe handle. While
+    ``_watch`` blocks in ``ReadFile`` on that handle, any child Python process
+    that inherits fd 0 stalls inside ``Py_Initialize`` -> ``NtQueryInformationFile``.
+    Duplicating fd 0 into a non-inheritable descriptor and redirecting fd 0 to
+    ``os.devnull`` keeps the shutdown channel private to the watcher thread.
+    """
+    try:
+        stdin_fd = fallback.fileno()
+        dup_fd = os.dup(stdin_fd)
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        return fallback
+    try:
+        devnull_fd = os.open(os.devnull, os.O_RDONLY)
+        try:
+            os.dup2(devnull_fd, stdin_fd)
+        finally:
+            os.close(devnull_fd)
+    except OSError:
+        os.close(dup_fd)
+        return fallback
+    encoding = getattr(fallback, "encoding", None) or "utf-8"
+    errors = getattr(fallback, "errors", None) or "replace"
+    return os.fdopen(dup_fd, "r", encoding=encoding, errors=errors)
+
+
 def install_stdin_shutdown_watcher(
     server: Any,
     *,
@@ -63,9 +92,9 @@ def install_stdin_shutdown_watcher(
     if env.get(ENV_FLAG) != "1":
         return None
     if stream is None:
-        stream = sys.stdin
-    if stream is None:  # pythonw / detached: no stdin to watch
-        return None
+        if sys.stdin is None:  # pythonw / detached: no stdin to watch
+            return None
+        stream = _detach_process_stdin(sys.stdin)
     thread = threading.Thread(
         target=_watch,
         args=(server, stream),

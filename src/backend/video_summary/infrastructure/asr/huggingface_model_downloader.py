@@ -20,9 +20,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fnmatch import fnmatch
 from hashlib import sha1
+import logging
 from pathlib import Path
 import os
 import shutil
+import time
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
@@ -33,6 +35,11 @@ from backend.video_summary.generation.ports import ProgressReporter
 OFFICIAL_ENDPOINT = "https://huggingface.co"
 MIRROR_ENDPOINT = "https://hf-mirror.com"
 _PROBE_TIMEOUT = (6, 15)
+_DOWNLOAD_SOCKET_TIMEOUT_SECONDS = 30
+_MAX_STREAM_RETRIES = 3
+_MAX_TOTAL_STREAM_RETRIES = 6
+_RETRY_BASE_DELAY_SECONDS = 1.0
+_LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
@@ -68,10 +75,30 @@ class HuggingFaceDownloadCancelled(RuntimeError):
 class ModelDownloadError(UserVisibleError):
     """所有下载源都失败；消息里写明试过的地址和各自的原因。"""
 
-    def __init__(self, failures: list[tuple[str, BaseException]]):
-        tried = "；".join(f"{urlsplit(endpoint).netloc or endpoint}：{_short_reason(error)}" for endpoint, error in failures)
-        super().__init__("model_download_failed",
-            f"模型下载失败，已尝试 {len(failures)} 个下载源（{tried}）。请检查网络连接或代理设置后重试。")
+    def __init__(
+        self,
+        failures: list[tuple[str, BaseException]],
+        *,
+        redirected_notes: list[str] | None = None,
+    ):
+        tried = "；".join(
+            f"{_format_source_label(endpoint)}：{_short_reason(error)}"
+            for endpoint, error in failures
+        )
+        redirect_suffix = ""
+        if redirected_notes:
+            redirect_suffix = f"（另有镜像重定向：{'; '.join(redirected_notes)}）"
+        super().__init__(
+            "model_download_failed",
+            f"模型下载失败，已尝试 {len(failures)} 个有效下载源（{tried}）{redirect_suffix}。请检查网络连接或代理设置后重试。",
+        )
+
+
+def _format_source_label(endpoint: str) -> str:
+    """Format an endpoint or `mirror→target` label for user-facing errors."""
+    if "→" in endpoint:
+        return endpoint
+    return urlsplit(endpoint).netloc or endpoint
 
 
 @dataclass(frozen=True)
@@ -307,7 +334,13 @@ def _tune_hub() -> None:
 
     constants.HF_HUB_DISABLE_XET = True
     constants.DOWNLOAD_CHUNK_SIZE = 1024 * 1024
+    if hasattr(constants, "HF_HUB_DOWNLOAD_TIMEOUT"):
+        constants.HF_HUB_DOWNLOAD_TIMEOUT = max(
+            int(getattr(constants, "HF_HUB_DOWNLOAD_TIMEOUT", 0) or 0),
+            _DOWNLOAD_SOCKET_TIMEOUT_SECONDS,
+        )
     os.environ["HF_HUB_DISABLE_XET"] = "1"
+    os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", str(_DOWNLOAD_SOCKET_TIMEOUT_SECONDS))
 
 
 def _with_endpoint_fallback(
@@ -323,6 +356,7 @@ def _with_endpoint_fallback(
     """
     _tune_hub()
     failures: list[tuple[str, BaseException]] = []
+    redirected_notes: list[str] = []
     attempted: set[str] = set()
     for candidate in _candidate_endpoints(configured):
         _raise_if_download_cancelled(reporter)
@@ -331,33 +365,103 @@ def _with_endpoint_fallback(
         except Exception as error:
             failures.append((candidate, error))
             continue
+        candidate_host = urlsplit(candidate).netloc or candidate
+        endpoint_host = urlsplit(endpoint).netloc or endpoint
+        if endpoint != candidate:
+            _LOGGER.info("HuggingFace 下载源 %s 重定向至 %s（repo=%s）", candidate, endpoint, repo_id)
         if endpoint in attempted:
+            if endpoint != candidate:
+                _LOGGER.info(
+                    "HuggingFace 下载源 %s 重定向至已尝试的 %s，跳过重复请求（repo=%s）",
+                    candidate,
+                    endpoint,
+                    repo_id,
+                )
+                redirected_notes.append(f"{candidate_host}→{endpoint_host}")
             continue
         attempted.add(endpoint)
+        source_label = f"{candidate_host}→{endpoint_host}" if endpoint != candidate else endpoint
         if failures or endpoint != candidate:
-            reporter.update("download", None, f"改用 {urlsplit(endpoint).netloc} 下载：{repo_id}")
+            reporter.update("download", None, f"改用 {endpoint_host} 下载：{repo_id}")
         try:
             return attempt(endpoint)
         except HuggingFaceDownloadCancelled:
             raise
         except Exception as error:
-            failures.append((endpoint, error))
-    raise ModelDownloadError(failures) from (failures[-1][1] if failures else None)
+            failures.append((source_label, error))
+    raise ModelDownloadError(failures, redirected_notes=redirected_notes) from (
+        failures[-1][1] if failures else None
+    )
 
 
 def _short_reason(error: BaseException) -> str:
     """把网络异常压成一句用户看得懂的原因；完整异常链在日志里。"""
-    status = getattr(getattr(error, "response", None), "status_code", None)
+    resume_note = getattr(error, "resume_note", "")
+    cause = getattr(error, "__cause__", None) if resume_note else None
+    target_error = cause or error
+    status = getattr(getattr(target_error, "response", None), "status_code", None)
     if status:
-        return f"HTTP {status}"
+        base = f"HTTP {status}"
+    else:
+        names = {item.__name__ for item in type(target_error).__mro__}
+        base = ""
+        for name, reason in (("ProxyError", "代理连不上"), ("SSLError", "SSL 证书校验失败"),
+                             ("ConnectTimeout", "连接超时"), ("ReadTimeout", "读取超时"), ("Timeout", "超时"),
+                             ("ChunkedEncodingError", "连接中断"), ("IncompleteRead", "连接中断"),
+                             ("ConnectionError", "连接失败")):
+            if name in names:
+                base = f"{reason}（{type(target_error).__name__}）"
+                break
+        if not base:
+            text = " ".join(str(target_error).split())
+            base = f"{type(target_error).__name__}: {text[:80]}" if text else type(target_error).__name__
+    return f"{base}，{resume_note}" if resume_note else base
+
+
+class _ResumableDownloadFailure(RuntimeError):
+    """Wraps a failed download attempt with persisted partial-byte progress."""
+
+    def __init__(self, cause: BaseException, resume_note: str) -> None:
+        super().__init__(f"{cause}（{resume_note}）")
+        self.resume_note = resume_note
+
+
+def _is_retryable_stream_error(error: BaseException) -> bool:
+    """Return True for transient stream/network drops where Range resume can recover."""
+    if isinstance(error, HuggingFaceDownloadCancelled):
+        return False
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if isinstance(status, int) and 400 <= status < 500 and status not in (408, 429):
+        return False
     names = {item.__name__ for item in type(error).__mro__}
-    for name, reason in (("ProxyError", "代理连不上"), ("SSLError", "SSL 证书校验失败"),
-                         ("ConnectTimeout", "连接超时"), ("ReadTimeout", "读取超时"), ("Timeout", "超时"),
-                         ("ConnectionError", "连接失败")):
-        if name in names:
-            return f"{reason}（{type(error).__name__}）"
-    text = " ".join(str(error).split())
-    return f"{type(error).__name__}: {text[:80]}" if text else type(error).__name__
+    retryable_names = {
+        "ChunkedEncodingError",
+        "IncompleteRead",
+        "ProtocolError",
+        "ReadTimeout",
+        "ConnectTimeout",
+        "ConnectionError",
+        "TimeoutError",
+        "SSLError",
+    }
+    return bool(names & retryable_names) or isinstance(error, OSError)
+
+
+def _sleep_with_cancel(seconds: float, reporter: ProgressReporter) -> None:
+    """Sleep in short slices so user cancellation interrupts retry backoff promptly."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        _raise_if_download_cancelled(reporter)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.1, remaining))
+
+
+def _format_resume_note(downloaded_bytes: int, expected_size: int | None) -> str:
+    if expected_size is not None and expected_size > 0:
+        return f"已下载 {downloaded_bytes}/{expected_size} 字节，可重试续传"
+    return f"已下载 {downloaded_bytes} 字节，可重试续传"
 
 
 def _download_single_file(
@@ -379,12 +483,55 @@ def _download_single_file(
         # 暂存文件比预期还大，说明上次留下的是脏数据，重下这一个文件。
         _remove_path(plan.resume_path)
 
-    _stream_to_resume_file(spec=spec, url=url, headers=headers, plan=plan, progress=progress)
+    zero_progress_failures = 0
+    total_retries = 0
+    while True:
+        _raise_if_download_cancelled(progress._reporter)
+        bytes_before = _path_size(plan.resume_path)
+        try:
+            _stream_to_resume_file(spec=spec, url=url, headers=headers, plan=plan, progress=progress)
+            break
+        except HuggingFaceDownloadCancelled:
+            raise
+        except Exception as error:
+            bytes_after = _path_size(plan.resume_path)
+            if not _is_retryable_stream_error(error):
+                if bytes_after > 0:
+                    raise _ResumableDownloadFailure(
+                        error, _format_resume_note(bytes_after, plan.expected_size)
+                    ) from error
+                raise
+            if bytes_after > bytes_before:
+                zero_progress_failures = 0
+            else:
+                zero_progress_failures += 1
+            total_retries += 1
+            if zero_progress_failures > _MAX_STREAM_RETRIES or total_retries > _MAX_TOTAL_STREAM_RETRIES:
+                if bytes_after > 0:
+                    raise _ResumableDownloadFailure(
+                        error, _format_resume_note(bytes_after, plan.expected_size)
+                    ) from error
+                raise
+            delay = _RETRY_BASE_DELAY_SECONDS * (2 ** (total_retries - 1))
+            _LOGGER.warning(
+                "HuggingFace 文件 %s 下载中断（已写入 %d 字节），%.1fs 后进行第 %d 次断点续传：%s",
+                plan.filename,
+                bytes_after,
+                delay,
+                total_retries,
+                error,
+            )
+            progress._reporter.update(
+                "download",
+                None,
+                f"下载中断，正在第 {total_retries} 次断点续传：{plan.filename}",
+            )
+            _sleep_with_cancel(delay, progress._reporter)
 
     actual_size = _path_size(plan.resume_path)
     if plan.expected_size is not None and actual_size != plan.expected_size:
         raise RuntimeError(
-            f"模型文件下载不完整：{plan.filename}，期望 {plan.expected_size} bytes，实际 {actual_size} bytes"
+            f"模型文件下载不完整：{plan.filename}，期望 {plan.expected_size} bytes，实际 {actual_size} bytes（{_format_resume_note(actual_size, plan.expected_size)}）"
         )
     _remove_path(plan.target_path)
     plan.resume_path.replace(plan.target_path)

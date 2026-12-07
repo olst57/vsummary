@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -477,6 +478,7 @@ func (a *App) startupLoop() {
 		a.setSplashStage(splashStageWaitingHealth)
 		if err := a.waitHealthy(45 * time.Second); err != nil {
 			a.opts.Log.Printf("startup failed: %v", err)
+			a.logBackendFailureTail(30)
 			a.showError(err)
 			if !a.waitRetry() {
 				return
@@ -508,6 +510,32 @@ func (a *App) startupLoop() {
 		}
 		return
 	}
+}
+
+func (a *App) logBackendFailureTail(maxLines int) {
+	if a.opts.DataRoot == "" || maxLines <= 0 {
+		return
+	}
+	backendLog := filepath.Join(config.Subdir(a.opts.DataRoot, "logs"), "backend.log")
+	data, err := os.ReadFile(backendLog)
+	if err != nil {
+		return
+	}
+	rawLines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		trimmed := strings.TrimRight(line, " \t\r")
+		if trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	a.opts.Log.Printf("startup failed: backend log tail (last %d lines):\n%s", len(lines), strings.Join(lines, "\n"))
 }
 
 func (a *App) waitRetry() bool {
@@ -833,8 +861,14 @@ func (a *App) Shutdown(grace time.Duration) {
 	a.sup = nil
 	a.supMu.Unlock()
 	if sup != nil {
+		started := time.Now()
 		a.opts.Log.Printf("shutting down backend (grace=%s)", grace)
 		sup.Shutdown(grace)
+		exitStatus := "0"
+		if err := sup.ExitErr(); err != nil {
+			exitStatus = err.Error()
+		}
+		a.opts.Log.Printf("shutdown complete: backend exit=%s grace=%s total=%s", exitStatus, grace, time.Since(started).Round(time.Millisecond))
 	}
 }
 

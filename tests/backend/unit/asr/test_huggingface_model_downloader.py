@@ -386,3 +386,112 @@ def test_unplanned_leftover_files_are_pruned_before_replace(monkeypatch, tmp_pat
     assert (target_dir / "model.bin").is_file()
     assert not (target_dir / "old-weights.bin").exists()
     assert not (target_dir / "extra").exists()
+
+
+def test_transient_incomplete_read_retries_and_resumes(monkeypatch, tmp_path: Path) -> None:
+    """流式传输中途断线（ChunkedEncodingError）应保留已写入字节并自动 Range 续传完成。"""
+    import requests
+    from backend.video_summary.infrastructure.asr import huggingface_model_downloader as mod
+
+    reporter = _Reporter()
+    contents = _contents()
+    _install_fakes(monkeypatch, siblings=_siblings(), contents=contents)
+    monkeypatch.setattr(mod, "_RETRY_BASE_DELAY_SECONDS", 0.0)
+
+    calls: list[int] = []
+
+    def flaky_http_get(
+        url: str,
+        temp_file,
+        *,
+        proxies=None,
+        resume_size: int = 0,
+        headers=None,
+        expected_size: int | None = None,
+        displayed_filename: str | None = None,
+        _nb_retries: int = 5,
+        _tqdm_bar=None,
+    ) -> None:
+        del url, proxies, headers, expected_size, _nb_retries
+        filename = displayed_filename or ""
+        if filename == "model.bin":
+            calls.append(resume_size)
+            if len(calls) == 1:
+                partial = contents[filename][resume_size : resume_size + 30]
+                if _tqdm_bar is not None:
+                    _tqdm_bar.update(len(partial))
+                temp_file.write(partial)
+                temp_file.flush()
+                raise requests.exceptions.ChunkedEncodingError("IncompleteRead(30 bytes read, 70 more expected)")
+        payload = contents[filename][resume_size:]
+        if _tqdm_bar is not None:
+            _tqdm_bar.update(len(payload))
+        temp_file.write(payload)
+        temp_file.flush()
+
+    monkeypatch.setattr("huggingface_hub.file_download.http_get", flaky_http_get)
+
+    target_dir = tmp_path / "model"
+    result = HuggingFaceModelDownloader().download(_make_spec(target_dir), reporter)
+
+    assert result == target_dir
+    assert calls == [0, 30]
+    assert (target_dir / "model.bin").read_bytes() == b"m" * 100
+    assert (target_dir / "config.json").read_bytes() == b"c" * 20
+
+
+def test_mirror_redirect_is_logged_and_reported_with_resume_progress(monkeypatch, tmp_path: Path, caplog) -> None:
+    """镜像 308 回源且重试耗尽时，日志与错误文案必须体现镜像重定向与已下载字节数。"""
+    import logging
+    import requests
+    from backend.video_summary.infrastructure.asr import huggingface_model_downloader as mod
+    from backend.video_summary.infrastructure.asr.huggingface_model_downloader import (
+        MIRROR_ENDPOINT,
+        OFFICIAL_ENDPOINT,
+        ModelDownloadError,
+    )
+
+    reporter = _Reporter()
+    contents = _contents()
+    _install_fakes(monkeypatch, siblings=_siblings(), contents=contents)
+    monkeypatch.setattr(mod, "_RETRY_BASE_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(
+        mod,
+        "_reachable_endpoint",
+        lambda endpoint, repo_id: OFFICIAL_ENDPOINT,
+    )
+
+    def always_drop(
+        url: str,
+        temp_file,
+        *,
+        proxies=None,
+        resume_size: int = 0,
+        headers=None,
+        expected_size: int | None = None,
+        displayed_filename: str | None = None,
+        _nb_retries: int = 5,
+        _tqdm_bar=None,
+    ) -> None:
+        del url, proxies, headers, expected_size, _nb_retries
+        if displayed_filename == "model.bin" and resume_size == 0:
+            chunk = contents["model.bin"][:25]
+            if _tqdm_bar is not None:
+                _tqdm_bar.update(len(chunk))
+            temp_file.write(chunk)
+            temp_file.flush()
+        raise requests.exceptions.ChunkedEncodingError("IncompleteRead(25 bytes read)")
+
+    monkeypatch.setattr("huggingface_hub.file_download.http_get", always_drop)
+
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(ModelDownloadError) as exc_info:
+            HuggingFaceModelDownloader().download(
+                _make_spec(tmp_path / "model", endpoint=MIRROR_ENDPOINT),
+                reporter,
+            )
+
+    message = str(exc_info.value)
+    assert "hf-mirror.com→huggingface.co" in message
+    assert "已下载 25/100 字节，可重试续传" in message
+    assert any("重定向至" in record.getMessage() for record in caplog.records)

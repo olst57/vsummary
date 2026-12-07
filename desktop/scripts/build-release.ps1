@@ -74,10 +74,25 @@ try {
             }
         }
 
+        if (Test-Path -LiteralPath $resolvedOutput -PathType Leaf) {
+            Remove-Item -LiteralPath $resolvedOutput -Force
+        }
+
         Write-Host "== go build =="
         & $Go build -trimpath -buildvcs=false -ldflags $ldflags -o $resolvedOutput ./cmd/vsummary-desktop
         if ($LASTEXITCODE -ne 0) {
             throw "go build failed with exit code $LASTEXITCODE"
+        }
+
+        # Workspaces used by sandboxed tooling may carry an inherited Low Mandatory Level
+        # label, which causes Windows to launch the executable at Low integrity and break
+        # tray registration (UIPI Access is denied). Reset to Medium best-effort.
+        $icaclsCmd = Get-Command icacls -ErrorAction SilentlyContinue
+        if ($null -ne $icaclsCmd) {
+            & $icaclsCmd.Source $resolvedOutput /setintegritylevel Medium *> $null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "Integrity: Medium (set via icacls)"
+            }
         }
     }
     finally {

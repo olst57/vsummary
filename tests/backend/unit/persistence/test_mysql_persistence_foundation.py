@@ -282,6 +282,28 @@ class ManagedLocalMySqlTests(unittest.TestCase):
 
             start_server.assert_not_called()
 
+    def test_instance_lock_records_and_reports_owner_pid(self) -> None:
+        import os
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            first = ManagedLocalMySql(mysql_home=root / "mysql-runtime", data_root=root / "user-data")
+            second = ManagedLocalMySql(mysql_home=root / "mysql-runtime", data_root=first.paths.root)
+            first._ensure_directories()
+            first._acquire_instance_lock()
+            pid_file = first.paths.run_dir / "vsummary-mysql.pid"
+            try:
+                self.assertTrue(pid_file.is_file())
+                self.assertEqual(pid_file.read_text(encoding="utf-8").strip(), str(os.getpid()))
+                with self.assertRaisesRegex(ManagedLocalMySqlError, rf"pid={os.getpid()}, alive=True"):
+                    second._acquire_instance_lock()
+            finally:
+                first._release_instance_lock()
+            self.assertFalse(pid_file.exists())
+            second._acquire_instance_lock()
+            second._release_instance_lock()
+            self.assertEqual((first.paths.run_dir / "vsummary-mysql.lock").read_bytes(), b"0")
+
 
 class IdentifierTests(unittest.TestCase):
     def test_ulid_is_fixed_width_and_uses_crockford_alphabet(self) -> None:

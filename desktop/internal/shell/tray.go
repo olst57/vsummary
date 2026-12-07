@@ -54,6 +54,7 @@ func (a *App) setupTray(win *mygo.Window) {
 func (a *App) registerTray(win *mygo.Window) {
 	attempts := len(trayRetryBackoffs) + 1
 	before := a.opts.Log.Last(trayLogWindow)
+	loggedDiag := false
 	for attempt := 0; attempt < attempts; attempt++ {
 		if a.quitting.Load() {
 			return
@@ -89,6 +90,15 @@ func (a *App) registerTray(win *mygo.Window) {
 		// because mygo only reports a refusal once per tray object.
 		a.destroyTray()
 		a.opts.Log.Printf("tray: notification area refused icon (attempt %d/%d)", attempt+1, attempts)
+		if !loggedDiag {
+			loggedDiag = true
+			if diag, hint := collectTrayDiagnostics(); diag != "" {
+				a.opts.Log.Printf("%s", diag)
+				if hint != "" {
+					a.opts.Log.Printf("%s", hint)
+				}
+			}
+		}
 		before = after
 		if !a.waitTrayRetry(attempt, attempts) {
 			break

@@ -20,7 +20,17 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from backend.shared.filesystem import atomic_write_text
-from backend.shared.ytdlp import parse_cookie_pairs, temporary_cookie_file, run_with_cookie_fallback, requires_cookie, request_sleep_flags, capped_format_selector
+from backend.shared.ytdlp import (
+    DEFAULT_YTDLP_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_YTDLP_STARTUP_WARNING_SECONDS,
+    capped_format_selector,
+    parse_cookie_pairs,
+    request_sleep_flags,
+    requires_cookie,
+    run_with_cookie_fallback,
+    run_ytdlp_process,
+    temporary_cookie_file,
+)
 from backend.shared.request_pacing import RequestPacer
 from backend.core.errors import UserVisibleError
 from backend.video_summary.library.linked_models import LinkedSeries, LinkedVideo
@@ -283,43 +293,16 @@ class YtDlpPlatformDownloader:
         return await asyncio.to_thread(self.download, video, dest_dir, reporter)
 
     def _run_process(self, command: list[str], reporter: ProgressReporter) -> None:
-        process = subprocess.Popen(
+        run_ytdlp_process(
             command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            progress_re=_PROGRESS_RE,
+            on_progress=lambda percent: reporter.update("download", percent, f"下载中 {percent:.1f}%"),
+            check_cancelled=lambda: _is_cancelled(reporter),
+            cancelled_exc_factory=DownloadCancelled,
+            startup_warning_seconds=DEFAULT_YTDLP_STARTUP_WARNING_SECONDS,
+            idle_timeout_seconds=DEFAULT_YTDLP_IDLE_TIMEOUT_SECONDS,
+            logger=LOGGER,
         )
-        if process.stdout is None:
-            raise RuntimeError("无法读取 yt-dlp 输出。")
-        recent_output: deque[str] = deque(maxlen=50)
-        try:
-            with watch_process_cancellation(process, lambda: _is_cancelled(reporter)) as cancelled:
-                for line in process.stdout:
-                    stripped = line.rstrip()
-                    if stripped:
-                        recent_output.append(stripped)
-                    if _is_cancelled(reporter):
-                        process.terminate()
-                        raise DownloadCancelled("下载已取消")
-                    match = _PROGRESS_RE.search(stripped)
-                    if match is not None:
-                        reporter.update("download", float(match.group(1)), f"下载中 {match.group(1)}%")
-                process.wait()
-                if cancelled.is_set():
-                    raise DownloadCancelled("下载已取消")
-            if process.returncode != 0:
-                detail = "\n".join(recent_output)
-                raise RuntimeError(f"yt-dlp 退出码 {process.returncode}" + (f"；最近输出：\n{detail}" if detail else ""))
-        except DownloadCancelled:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-            raise
 
 
 class BackgroundYtDlpDownloadStarter:

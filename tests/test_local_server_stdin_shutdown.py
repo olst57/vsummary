@@ -8,6 +8,10 @@ Python 3.14 without uvicorn, sqlalchemy or the rest of the stack.
 from __future__ import annotations
 
 import io
+import os
+from pathlib import Path
+import subprocess
+import sys
 import threading
 import unittest
 
@@ -126,6 +130,56 @@ class StdinShutdownWatcherTests(unittest.TestCase):
                 thread.join(timeout=5)
                 self.assertFalse(thread.is_alive())
                 self.assertFalse(server.should_exit)
+
+    def test_child_python_does_not_deadlock_when_parent_reads_stdin_pipe(self) -> None:
+        """Detaching fd 0 prevents Windows child Py_Initialize deadlock on StdinPipe."""
+        src_root = str(Path(__file__).resolve().parents[1] / "src")
+        helper = (
+            "import subprocess, sys, time\n"
+            "from backend.local.http.stdin_shutdown import ENV_FLAG, install_stdin_shutdown_watcher\n"
+            "class S:\n"
+            "    should_exit = False\n"
+            "s = S()\n"
+            "t = install_stdin_shutdown_watcher(s, env={ENV_FLAG: '1'})\n"
+            "assert t is not None\n"
+            "time.sleep(0.1)\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'print(\"ok\")'], "
+            "stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n"
+            "out, _ = child.communicate(timeout=4)\n"
+            "print(out.strip(), flush=True)\n"
+            "t.join(timeout=4)\n"
+            "print('exit=' + str(s.should_exit), flush=True)\n"
+        )
+        env = dict(os.environ)
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_root}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else src_root
+        proc = subprocess.Popen(
+            [sys.executable, "-c", helper],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+        try:
+            assert proc.stdout is not None
+            first_line = proc.stdout.readline().strip()
+            self.assertEqual(first_line, "ok")
+            assert proc.stdin is not None
+            proc.stdin.write("shutdown\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+            remaining, _ = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn("exit=True", remaining)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            if proc.stdin is not None:
+                proc.stdin.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
 
 
 if __name__ == "__main__":

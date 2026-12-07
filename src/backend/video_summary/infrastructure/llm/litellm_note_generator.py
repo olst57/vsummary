@@ -119,6 +119,7 @@ class LiteLLMNoteGenerator:
             "markdown 是最终 AI 概括 Markdown；visual_evidence 每项含 timestamp_seconds 和 text。"
             "仅记录确实能从随附九宫格图确认的画面事实；timestamp_seconds 必须使用给出的真实帧时间。"
             "citations 至少提供 3 条、最多 20 条，只为需要追溯的关键事实、步骤、数字、直接表述或画面描述建立，避免每一句都引用。"
+            "citations 每项必须包含整数 citation_id、source_type（\"transcript\" 或 \"visual\"）与 timestamp_seconds。"
             "在对应正文句末写 [citation_id]；citation_id 必须从 1 连续编号且只出现一次。"
             "source_type=transcript 时 timestamp_seconds 必须精确使用某行转写方括号中的 start 秒数；"
             "source_type=visual 时 timestamp_seconds 必须逐字复制 visual_evidence 中已返回的真实帧时间，"

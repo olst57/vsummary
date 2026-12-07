@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	stdlog "log"
@@ -187,6 +188,16 @@ func run() error {
 	log.Printf("isDev=%v name=%q version=%q origins=%v dataRoot=%q repoRoot=%q",
 		mygo.IsDev(), mygo.App.Name(), mygo.App.Version(), []string{origin}, opts.DataRoot, opts.RepoRoot)
 
+	if runtimeStateFile, stateErr := writeBackendRuntimeState(opts.DataRoot, opts.Mode, preferredPort, opts.Port, origin, portFallbackReason); stateErr != nil {
+		log.Printf("runtime state write failed: %v", stateErr)
+	} else if runtimeStateFile != "" {
+		defer func() {
+			if err := os.Remove(runtimeStateFile); err == nil {
+				log.Printf("runtime state cleared")
+			}
+		}()
+	}
+
 	if mock != nil {
 		go func() {
 			if err := mock.Serve(mockLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -243,7 +254,7 @@ func run() error {
 	}
 
 	app.Register()
-	defer app.Shutdown(3 * time.Second)
+	defer app.Shutdown(10 * time.Second)
 	// A file-association launch queues the file until the app page loads;
 	// EmitDroppedPaths buffers it and the page pulls it once its listeners
 	// are registered. A launch without files does nothing here.
@@ -251,4 +262,56 @@ func run() error {
 		app.EmitDroppedPaths(paths, "launch")
 	}
 	return mygo.App.Run()
+}
+
+type backendRuntimeState struct {
+	Version            int    `json:"version"`
+	PID                int    `json:"pid"`
+	Mode               string `json:"mode"`
+	PreferredPort      int    `json:"preferredPort"`
+	Port               int    `json:"port"`
+	Origin             string `json:"origin"`
+	PortFallbackReason string `json:"portFallbackReason,omitempty"`
+	UpdatedAt          string `json:"updatedAt"`
+}
+
+func writeBackendRuntimeState(
+	dataRoot string,
+	mode config.Mode,
+	preferredPort int,
+	port int,
+	origin string,
+	fallbackReason string,
+) (string, error) {
+	if dataRoot == "" {
+		return "", nil
+	}
+	dir := config.Subdir(dataRoot, "runtime")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, "backend.json")
+	payload, err := json.MarshalIndent(backendRuntimeState{
+		Version:            1,
+		PID:                os.Getpid(),
+		Mode:               string(mode),
+		PreferredPort:      preferredPort,
+		Port:               port,
+		Origin:             origin,
+		PortFallbackReason: fallbackReason,
+		UpdatedAt:          time.Now().Format(time.RFC3339),
+	}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	payload = append(payload, '\n')
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return target, nil
 }

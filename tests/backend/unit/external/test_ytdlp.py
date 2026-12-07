@@ -361,3 +361,26 @@ class _RecordingReporter:
 
     def raise_if_cancelled(self) -> None:
         pass
+
+
+def test_run_ytdlp_process_times_out_when_child_produces_no_output(caplog) -> None:
+    import logging
+    import re
+    import sys
+    from backend.shared.ytdlp import run_ytdlp_process
+
+    cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(RuntimeError, match="无任何输出"):
+            run_ytdlp_process(
+                cmd,
+                progress_re=re.compile(r"\[download\]\s+([\d.]+)%"),
+                on_progress=lambda _: None,
+                check_cancelled=lambda: False,
+                cancelled_exc_factory=RuntimeError,
+                startup_warning_seconds=0.05,
+                idle_timeout_seconds=0.25,
+                poll_interval_seconds=0.02,
+            )
+
+    assert any("仍无任何输出" in record.getMessage() for record in caplog.records)

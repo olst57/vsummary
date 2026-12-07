@@ -33,7 +33,16 @@ from backend.shared.bilibili_ytdlp import (
     resolve_yt_dlp_proxy,
 )
 from backend.shared.filesystem import atomic_write_text
-from backend.shared.ytdlp import run_with_cookie_fallback, temporary_cookie_file, is_format_unavailable, CookieRequiredError, request_sleep_flags
+from backend.shared.ytdlp import (
+    CookieRequiredError,
+    DEFAULT_YTDLP_IDLE_TIMEOUT_SECONDS,
+    DEFAULT_YTDLP_STARTUP_WARNING_SECONDS,
+    is_format_unavailable,
+    request_sleep_flags,
+    run_with_cookie_fallback,
+    run_ytdlp_process,
+    temporary_cookie_file,
+)
 from backend.shared.request_pacing import RequestPacer
 from backend.video_summary.library.linked_models import LinkedSeries, LinkedVideo
 from backend.video_summary.library.models import BilibiliUrlInfoDTO
@@ -213,10 +222,14 @@ class BilibiliDownloader:
     _PROGRESS_RE = re.compile(r"\[download\]\s+([\d.]+)%")
 
     def __init__(self, *, request_pacer: RequestPacer | None = None, cookie: str | None = None,
-        max_height: int | None = None):
+        max_height: int | None = None,
+        idle_timeout_seconds: float = DEFAULT_YTDLP_IDLE_TIMEOUT_SECONDS,
+        startup_warning_seconds: float = DEFAULT_YTDLP_STARTUP_WARNING_SECONDS):
         self._request_pacer = request_pacer
         self._cookie = cookie
         self._formats = _BILIBILI_DOWNLOAD_FORMATS if max_height is None else _capped_download_formats(max_height)
+        self._idle_timeout_seconds = idle_timeout_seconds
+        self._startup_warning_seconds = startup_warning_seconds
 
     def download(self, bvid: str, page: int, dest_dir: Path, reporter: ProgressReporter) -> Path:
         """同步下载单个 Bilibili 视频到指定目录。
@@ -297,49 +310,16 @@ class BilibiliDownloader:
         raise RuntimeError("No download formats configured.")
 
     def _run_process(self, cmd: list[str], reporter: ProgressReporter) -> None:
-        process = None
-        try:
-            process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            if process.stdout is None:
-                raise RuntimeError("无法读取 yt-dlp 输出。")
-            last_percent = -1.0
-            recent_output: deque[str] = deque(maxlen=50)
-            with watch_process_cancellation(process, lambda: _download_cancel_requested(reporter)) as cancelled:
-                for line in process.stdout:
-                    stripped_line = line.rstrip()
-                    if stripped_line:
-                        recent_output.append(stripped_line)
-                    if _download_cancel_requested(reporter):
-                        process.terminate()
-                        raise DownloadCancelled("下载已取消")
-                    match = self._PROGRESS_RE.search(stripped_line)
-                    if match is None:
-                        continue
-                    percent = float(match.group(1))
-                    if percent == last_percent:
-                        continue
-                    last_percent = percent
-                    reporter.update("download", percent, f"下载中 {percent:.1f}%")
-                process.wait()
-                if cancelled.is_set():
-                    raise DownloadCancelled("下载已取消")
-            if process.returncode != 0:
-                raise RuntimeError(_format_yt_dlp_failure(process.returncode, recent_output))
-        except DownloadCancelled:
-            if process is not None and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-            raise
+        run_ytdlp_process(
+            cmd,
+            progress_re=self._PROGRESS_RE,
+            on_progress=lambda percent: reporter.update("download", percent, f"下载中 {percent:.1f}%"),
+            check_cancelled=lambda: _download_cancel_requested(reporter),
+            cancelled_exc_factory=DownloadCancelled,
+            startup_warning_seconds=self._startup_warning_seconds,
+            idle_timeout_seconds=self._idle_timeout_seconds,
+            logger=logging.getLogger(__name__),
+        )
 
     async def download_async(self, bvid: str, page: int, dest_dir: Path, reporter: ProgressReporter) -> Path:
         """异步包装 ``download``，避免阻塞事件循环。

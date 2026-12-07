@@ -138,7 +138,10 @@ class _SilentYtDlpLogger:
         LOGGER.debug("yt-dlp: %s", message)
 
     def warning(self, message: str) -> None:
-        self.authentication_required |= requires_cookie(RuntimeError(message))
+        if requires_cookie(RuntimeError(message)):
+            self.authentication_required = True
+            LOGGER.debug("yt-dlp: %s", message)
+            return
         LOGGER.warning("yt-dlp: %s", message)
 
     def error(self, message: str) -> None:
@@ -209,9 +212,13 @@ def _load_bilibili_subtitle(
         return run_with_cookie_fallback(extract, cookie)
     except InterruptedError:
         raise
+    except CookieRequiredError:
+        _raise_if_cancelled(cancellation)
+        LOGGER.info("Bilibili 字幕需要登录（未配置有效 Cookie），继续后续回退/ASR：%s", bvid)
+        raise _BilibiliSubtitleFailed(bvid) from None
     except Exception:
         _raise_if_cancelled(cancellation)
-        LOGGER.warning("Bilibili 中文字幕读取失败：%s", bvid, exc_info=True)
+        LOGGER.warning("Bilibili 中文字幕读取失败，继续后续回退/ASR：%s", bvid, exc_info=True)
         raise _BilibiliSubtitleFailed(bvid) from None
 
 

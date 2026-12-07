@@ -267,6 +267,7 @@ class ManagedLocalMySql:
             self._process = subprocess.Popen(
                 [str(self._mysqld_path()), *arguments],
                 cwd=str(self._mysql_home),
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 text=True,
@@ -445,12 +446,12 @@ class ManagedLocalMySql:
     def _acquire_instance_lock(self) -> None:
         if self._instance_lock_handle is not None:
             return
+        # Keep the lock file on disk across exits as the OS byte-lock anchor;
+        # unlinking it on shutdown introduces an open-vs-unlink race.
         lock_path = self._paths.run_dir / "vsummary-mysql.lock"
+        owner_pid_path = self._paths.run_dir / "vsummary-mysql.pid"
         handle = lock_path.open("a+b")
         try:
-            handle.seek(0)
-            handle.write(b"0")
-            handle.flush()
             handle.seek(0)
             if sys.platform == "win32":
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
@@ -458,10 +459,36 @@ class ManagedLocalMySql:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             handle.close()
+            owner_hint = self._format_lock_owner_hint(owner_pid_path)
             raise ManagedLocalMySqlError(
-                "Another VSummary instance is already managing this local MySQL data directory."
+                f"Another VSummary instance{owner_hint} is already managing this local MySQL data directory."
             ) from error
         self._instance_lock_handle = handle
+        try:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() != 1:
+                handle.seek(0)
+                handle.truncate(0)
+                handle.write(b"0")
+                handle.flush()
+        except OSError:
+            pass
+        try:
+            atomic_write_text(owner_pid_path, f"{os.getpid()}\n")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _format_lock_owner_hint(owner_pid_path: Path) -> str:
+        try:
+            raw = owner_pid_path.read_text(encoding="utf-8").strip()
+            pid = int(raw)
+        except (OSError, ValueError):
+            return ""
+        if pid <= 0:
+            return ""
+        alive = _process_is_running(pid)
+        return f" (pid={pid}, alive={alive})"
 
     def _release_instance_lock(self) -> None:
         handle = self._instance_lock_handle
@@ -478,6 +505,10 @@ class ManagedLocalMySql:
         finally:
             handle.close()
             self._instance_lock_handle = None
+            try:
+                (self._paths.run_dir / "vsummary-mysql.pid").unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _is_initialized(self) -> bool:
         return (self._paths.data_dir / "auto.cnf").is_file()
