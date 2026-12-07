@@ -9,7 +9,13 @@ import unittest
 
 from pydantic import BaseModel, model_validator
 
-from backend.shared.llm.litellm_gateway import LiteLLMCompletionGateway, clear_structured_mode_cache
+from backend.shared.llm.litellm_gateway import (
+    LOCAL_KEYLESS_API_KEY_PLACEHOLDER,
+    LiteLLMCompletionGateway,
+    allows_empty_api_key,
+    clear_structured_mode_cache,
+    resolve_effective_api_key,
+)
 from backend.shared.llm.usage import LlmUsageCategory
 from backend.agent_graph.query.models import SeriesAnswerPayload
 from backend.video_summary.generation import SummaryPayload
@@ -590,6 +596,105 @@ class LiteLLMCompletionGatewayStructuredModeTests(unittest.TestCase):
         self.assertEqual(result.chapters[0].end_seconds, 71)
         retry_prompt = "\n".join(str(message["content"]) for message in messages[1])
         self.assertIn("end_seconds 必须严格大于 start_seconds", retry_prompt)
+
+
+class LocalKeylessProviderPolicyTests(unittest.TestCase):
+    def test_ollama_allows_an_empty_api_key(self) -> None:
+        self.assertTrue(allows_empty_api_key("ollama"))
+
+    def test_local_providers_allow_an_empty_api_key(self) -> None:
+        for provider in ("lm_studio", "hosted_vllm", "xinference", "oobabooga"):
+            with self.subTest(provider=provider):
+                self.assertTrue(allows_empty_api_key(provider))
+
+    def test_loopback_openai_compatible_urls_allow_an_empty_api_key(self) -> None:
+        for base_url in (
+            "http://127.0.0.1:1234/v1",
+            "http://localhost:8000/v1",
+            "http://[::1]:8000/v1",
+            "https://127.0.0.1/v1",
+        ):
+            with self.subTest(base_url=base_url):
+                self.assertTrue(allows_empty_api_key("openai", base_url))
+
+    def test_remote_providers_still_require_an_api_key(self) -> None:
+        for provider, base_url in (
+            ("openai", "https://api.openai.com/v1"),
+            ("deepseek", "https://api.deepseek.com/v1"),
+            ("openai", ""),
+            # A loopback-looking prefix on a public hostname is not loopback.
+            ("openai", "http://127.0.0.1.evil.example/v1"),
+            # Only http(s) schemed URLs qualify.
+            ("openai", "ftp://127.0.0.1/v1"),
+        ):
+            with self.subTest(provider=provider, base_url=base_url):
+                self.assertFalse(allows_empty_api_key(provider, base_url))
+
+    def test_resolve_effective_api_key(self) -> None:
+        self.assertEqual(resolve_effective_api_key("openai", "", "  sk-real  "), "sk-real")
+        self.assertIsNone(resolve_effective_api_key("ollama", "http://127.0.0.1:11434", ""))
+        self.assertEqual(
+            resolve_effective_api_key("lm_studio", "http://127.0.0.1:1234/v1", ""),
+            LOCAL_KEYLESS_API_KEY_PLACEHOLDER,
+        )
+        self.assertEqual(
+            resolve_effective_api_key("openai", "http://localhost:8000/v1", ""),
+            LOCAL_KEYLESS_API_KEY_PLACEHOLDER,
+        )
+        self.assertIsNone(resolve_effective_api_key("openai", "https://api.openai.com/v1", ""))
+        self.assertIsNone(resolve_effective_api_key("deepseek", "", "   "))
+
+    def test_gateway_allows_lm_studio_without_a_key_and_sends_a_placeholder(self) -> None:
+        completion = CapturingCompletion("ok")
+        gateway = LiteLLMCompletionGateway(
+            provider="lm_studio",
+            model="qwen2.5-7b",
+            base_url="http://127.0.0.1:1234/v1",
+            api_key="",
+            completion_fn=completion,
+            acompletion_fn=unused_async_completion,
+        )
+
+        gateway.complete_text([{"role": "user", "content": "ping"}])
+
+        self.assertEqual(completion.models, ["qwen2.5-7b"])
+        self.assertEqual(completion.api_keys, [LOCAL_KEYLESS_API_KEY_PLACEHOLDER])
+        self.assertEqual(completion.api_bases, ["http://127.0.0.1:1234/v1"])
+
+    def test_gateway_allows_loopback_openai_without_a_key(self) -> None:
+        completion = CapturingCompletion("ok")
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="local-model",
+            base_url="http://localhost:8000/v1",
+            api_key="   ",
+            completion_fn=completion,
+            acompletion_fn=unused_async_completion,
+        )
+
+        gateway.complete_text([{"role": "user", "content": "ping"}])
+
+        self.assertEqual(completion.api_keys, [LOCAL_KEYLESS_API_KEY_PLACEHOLDER])
+
+    def test_gateway_still_rejects_remote_providers_without_a_key(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "缺少 API Key"):
+            LiteLLMCompletionGateway(
+                provider="openai",
+                model="gpt-4o-mini",
+                base_url="https://api.openai.com/v1",
+                api_key="",
+                completion_fn=CapturingCompletion("ok"),
+                acompletion_fn=unused_async_completion,
+            )
+        with self.assertRaisesRegex(RuntimeError, "缺少 API Key"):
+            LiteLLMCompletionGateway(
+                provider="deepseek",
+                model="deepseek-chat",
+                base_url="https://api.deepseek.com/v1",
+                api_key="   ",
+                completion_fn=CapturingCompletion("ok"),
+                acompletion_fn=unused_async_completion,
+            )
 
 
 class ValueCheckedPayload(BaseModel):

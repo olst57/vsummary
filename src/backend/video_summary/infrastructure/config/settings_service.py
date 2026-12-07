@@ -16,6 +16,7 @@ from typing import Protocol
 
 import httpx
 
+from backend.shared.llm.litellm_gateway import resolve_effective_api_key
 from backend.video_summary.infrastructure.asr.faster_whisper_models import FasterWhisperModelManager
 from backend.video_summary.infrastructure.asr.whisper_cpp_models import WhisperCppModelManager
 from backend.video_summary.infrastructure.asr.aliyun_bailian_transcriber import _normalize_dashscope_base_address
@@ -763,6 +764,14 @@ class SettingsService:
             raise RuntimeError("缺少 litellm 依赖，无法探测模型。") from error
 
         api_key = self._resolve_openai_api_key(openai_api_key)
+        # Local keyless servers reject api_key=None inside the OpenAI SDK; the
+        # effective key is only used for this outbound discovery call and is
+        # never persisted or reported as configured.
+        effective_api_key = resolve_effective_api_key(
+            provider_settings.llm_provider,
+            provider_settings.openai_base_url,
+            api_key,
+        ) or ""
         models = get_valid_models(
             check_provider_endpoint=True,
             custom_llm_provider=provider_settings.llm_provider,
@@ -773,7 +782,7 @@ class SettingsService:
                     provider_settings.llm_provider,
                     provider_settings.openai_base_url,
                 ) or None,
-                api_key=api_key,
+                api_key=effective_api_key,
                 timeout=15,
             ),
         )

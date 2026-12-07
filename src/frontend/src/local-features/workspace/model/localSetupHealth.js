@@ -3,6 +3,49 @@
  * Shared across the Home onboarding banner, top toolbar health pill, and Settings "setup" tab.
  */
 
+// Local LLM servers that commonly accept requests without an API key. Keep in
+// sync with backend.shared.llm.litellm_gateway.LOCAL_KEYLESS_LLM_PROVIDERS.
+const LOCAL_KEYLESS_LLM_PROVIDERS = new Set([
+  "ollama",
+  "lm_studio",
+  "hosted_vllm",
+  "xinference",
+  "oobabooga",
+]);
+const LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1"]);
+
+function isLoopbackBaseUrl(baseUrl) {
+  const value = String(baseUrl ?? "").trim();
+  if (!value) {
+    return false;
+  }
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return false;
+  }
+  // WHATWG URL keeps the brackets on IPv6 hostnames ("[::1]").
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return LOOPBACK_HOSTNAMES.has(hostname);
+}
+
+/**
+ * Returns whether an LLM provider can be used without an API key. Mirrors the
+ * backend policy exactly: named local runtimes, or an http(s) loopback base
+ * URL. Remote cloud providers always require a key.
+ */
+export function allowsEmptyLlmApiKey(provider, baseUrl) {
+  const normalizedProvider = String(provider ?? "").trim().toLowerCase();
+  if (LOCAL_KEYLESS_LLM_PROVIDERS.has(normalizedProvider)) {
+    return true;
+  }
+  return isLoopbackBaseUrl(baseUrl);
+}
+
 export function evaluateLocalSetupHealth({
   ui = {},
   fasterWhisperModels = [],
@@ -12,6 +55,8 @@ export function evaluateLocalSetupHealth({
   ragModelsLoading = false,
 } = {}) {
   const isOllama = ui.llmProvider === "ollama";
+  const keyOptional = allowsEmptyLlmApiKey(ui.llmProvider, ui.openaiBaseUrl);
+  const isLocalKeylessProvider = !isOllama && keyOptional;
   // Only a persisted key counts as configured. An unsaved draft in
   // `ui.openaiApiKey` must not flip the setup card to "ready": that unmounts
   // the very input the user is typing in (and disables "保存接口与 Key").
@@ -20,8 +65,9 @@ export function evaluateLocalSetupHealth({
   const hasLlmBaseUrl = Boolean(ui.openaiBaseUrl?.trim());
 
   const llmMissingParts = [];
-  if (!isOllama && !hasLlmKey) llmMissingParts.push("API Key");
+  if (!keyOptional && !hasLlmKey) llmMissingParts.push("API Key");
   if (isOllama && !hasLlmBaseUrl) llmMissingParts.push("Ollama 地址");
+  if (isLocalKeylessProvider && !hasLlmBaseUrl) llmMissingParts.push("接口地址");
   if (!hasLlmModel) llmMissingParts.push("模型名称");
 
   const llmReady = llmMissingParts.length === 0;
@@ -36,7 +82,9 @@ export function evaluateLocalSetupHealth({
       : `缺少：${llmMissingParts.join("、")}`,
     description: isOllama
       ? "用于生成 AI 概括、思维导图、知识卡片与问答（本地 Ollama 无需 API Key）。"
-      : "填写 OpenAI 兼容接口地址、模型名称与 API Key 后即可生成 AI 总结与问答。",
+      : keyOptional
+        ? "用于生成 AI 概括、思维导图、知识卡片与问答（本地服务通常无需 API Key，填写接口地址与模型名称即可）。"
+        : "填写 OpenAI 兼容接口地址、模型名称与 API Key 后即可生成 AI 总结与问答。",
     missingParts: llmMissingParts,
   };
 

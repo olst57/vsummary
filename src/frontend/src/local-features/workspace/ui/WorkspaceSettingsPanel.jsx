@@ -14,7 +14,7 @@ import {
   useFocusTrap,
 } from "@alpha03123/vsummary-workspace-ui";
 import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "../model/modelDownloadMessages";
-import { evaluateLocalSetupHealth } from "../model/localSetupHealth";
+import { evaluateLocalSetupHealth, allowsEmptyLlmApiKey } from "../model/localSetupHealth";
 import { WorkspaceLegacyMigrationPanel } from "./WorkspaceLegacyMigrationPanel";
 
 const OUTPUT_LANGUAGE_OPTIONS = [
@@ -98,6 +98,13 @@ export function WorkspaceSettingsPanel({
   useFocusTrap(resetConfirmRef, showResetConfirm, { focusFirstField: false });
   useFocusTrap(updateConfirmRef, showUpdateConfirm, { focusFirstField: false });
   const isOllamaProvider = ui.llmProvider === "ollama";
+  // Local runtimes and loopback OpenAI-compatible endpoints accept requests
+  // without a key. Keep the field available for authenticated local proxies,
+  // but do not block saving a complete local configuration without one.
+  const keyOptional = allowsEmptyLlmApiKey(ui.llmProvider, ui.openaiBaseUrl);
+  const canQuickSaveProvider = keyOptional
+    ? Boolean(ui.openaiApiKey.trim() || ui.openaiModel.trim() || ui.openaiBaseUrl.trim())
+    : Boolean(ui.openaiApiKey.trim() || ui.openaiModel.trim());
   const hasApiKey = ui.hasOpenaiApiKey;
   const draftApiKey = ui.openaiApiKey.trim();
   const apiKeyDisplayValue = draftApiKey
@@ -646,7 +653,13 @@ export function WorkspaceSettingsPanel({
                                       type="password"
                                       value={ui.openaiApiKey}
                                       onChange={(nextValue) => onChangeSetting("openaiApiKey", nextValue)}
-                                      placeholder={hasApiKey ? "已保存 Key，输入新 Key 可覆盖" : "输入 API Key (sk-...)"}
+                                      placeholder={
+                                        hasApiKey
+                                          ? "已保存 Key，输入新 Key 可覆盖"
+                                          : keyOptional
+                                            ? "可选（本地服务通常无需 API Key）"
+                                            : "输入 API Key (sk-...)"
+                                      }
                                       className="w-full min-w-0 flex-1"
                                     />
                                     <button
@@ -664,7 +677,7 @@ export function WorkspaceSettingsPanel({
                                           await onSaveProviderSettings();
                                         }
                                       }}
-                                      disabled={!ui.openaiApiKey.trim() && !ui.openaiModel.trim()}
+                                      disabled={!canQuickSaveProvider}
                                       className="shrink-0 rounded-xl bg-inverse px-4 py-2 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50"
                                     >
                                       保存接口与 Key
@@ -1579,14 +1592,18 @@ export function WorkspaceSettingsPanel({
                 {!isOllamaProvider ? (
                   <WorkspaceSettingRow
                     title="API Key"
-                    description="访问大语言模型服务所需的授权 API 密钥。"
+                    description={
+                      keyOptional
+                        ? "本地/兼容服务通常无需 API Key；若你的本地代理要求鉴权仍可填写。"
+                        : "访问大语言模型服务所需的授权 API 密钥。"
+                    }
                     contentClassName="2xl:w-full 2xl:flex-1 2xl:shrink"
                   >
                     <div className="w-full min-w-0 max-w-full rounded-2xl border border-line bg-surface px-4 py-3">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                           <p className={`text-sm font-semibold ${hasApiKey ? "text-success" : "text-subtle"}`}>
-                            {hasApiKey ? "已配置" : "未配置"}
+                            {hasApiKey ? "已配置" : keyOptional ? "可选" : "未配置"}
                           </p>
                           {apiKeyStatus ? (
                             <p className="mt-1 max-w-full break-all text-xs text-subtle [overflow-wrap:anywhere]">
@@ -1621,7 +1638,13 @@ export function WorkspaceSettingsPanel({
                         <textarea
                           value={ui.openaiApiKey}
                           onChange={(event) => onChangeSetting("openaiApiKey", event.target.value)}
-                          placeholder={hasApiKey ? "输入新 Key 以覆盖现有配置" : "sk-..."}
+                          placeholder={
+                            hasApiKey
+                              ? "输入新 Key 以覆盖现有配置"
+                              : keyOptional
+                                ? "可选（本地服务通常无需 API Key）"
+                                : "sk-..."
+                          }
                           rows={3}
                           className="mt-3 block w-full min-w-0 max-w-full resize-none overflow-y-auto break-all rounded-xl border border-line bg-surface px-4 py-2.5 font-mono text-sm leading-6 text-strong outline-none [overflow-wrap:anywhere] focus:border-accent"
                         />
@@ -1630,7 +1653,13 @@ export function WorkspaceSettingsPanel({
                           type="password"
                           value={ui.openaiApiKey}
                           onChange={(nextValue) => onChangeSetting("openaiApiKey", nextValue)}
-                          placeholder={hasApiKey ? "输入新 Key 以覆盖现有配置" : "sk-..."}
+                          placeholder={
+                            hasApiKey
+                              ? "输入新 Key 以覆盖现有配置"
+                              : keyOptional
+                                ? "可选（本地服务通常无需 API Key）"
+                                : "sk-..."
+                          }
                           className="mt-3 w-full min-w-0 dark:bg-sunken"
                         />
                       )}

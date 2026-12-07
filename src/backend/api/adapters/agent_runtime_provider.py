@@ -24,10 +24,17 @@ from backend.core.errors import UserVisibleError
 from backend.video_summary.infrastructure.rag.rag_models import RagModelManager, rag_index_embedding_required_message
 from backend.video_summary.infrastructure.config.settings import load_env_settings, load_settings, normalize_openai_base_url
 from backend.shared.llm.usage import LlmUsageRecorder
+from backend.shared.llm.litellm_gateway import allows_empty_api_key
 from backend.video_summary.library.ports import VideoLibraryReader
 from backend.video_summary.tool_executor import RegistryAgentToolExecutor
 from backend.video_summary.tools.notes import execute_open_notes
 from backend.video_summary.tools.video import execute_video_seek
+
+
+def _ensure_agent_api_key(provider: str, api_key: str, base_url: str) -> None:
+    """Reject a remote provider without a key while allowing local runtimes."""
+    if not api_key.strip() and not allows_empty_api_key(provider, base_url):
+        raise RuntimeError("缺少 API Key，无法调用 Agent 模型。")
 
 
 class LazyAgentRuntimeProvider:
@@ -66,8 +73,8 @@ class LazyAgentRuntimeProvider:
             if self._cached_agent_graph_service is None or signature != self._preference_signature:
                 self._preference_signature = signature
                 env_settings = load_env_settings(self._root_dir)
-                if env_settings.provider != "ollama" and not env_settings.api_key.strip():
-                    raise RuntimeError("缺少 API Key，无法调用 Agent 模型。")
+                agent_base_url = normalize_openai_base_url(env_settings.base_url)
+                _ensure_agent_api_key(env_settings.provider, env_settings.api_key, agent_base_url)
                 app_settings = load_effective_settings(self._root_dir / "config" / "settings.toml", self._root_dir)
                 env_settings = replace(env_settings, model=app_settings.openai.model)
                 self._cached_context_budget_service = AgentContextBudgetService(
@@ -82,7 +89,7 @@ class LazyAgentRuntimeProvider:
                 planner_gateway = LiteLLMChatGateway(
                     provider=env_settings.provider,
                     model=env_settings.model,
-                    base_url=normalize_openai_base_url(env_settings.base_url),
+                    base_url=agent_base_url,
                     api_key=env_settings.api_key,
                     reasoning_effort=app_settings.agent_context.reasoning_effort,
                     usage_recorder=self._usage_recorder,

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { evaluateLocalSetupHealth } from "../../src/frontend/src/local-features/workspace/model/localSetupHealth";
+import {
+  allowsEmptyLlmApiKey,
+  evaluateLocalSetupHealth,
+} from "../../src/frontend/src/local-features/workspace/model/localSetupHealth";
 
 describe("evaluateLocalSetupHealth", () => {
   it("reports all three required items missing on a fresh installation", () => {
@@ -131,5 +134,139 @@ describe("evaluateLocalSetupHealth", () => {
     const asr = health.requiredItems.find((item) => item.id === "asr");
     expect(asr.status).toBe("missing");
     expect(health.missingRequiredCount).toBe(1);
+  });
+});
+
+describe("allowsEmptyLlmApiKey", () => {
+  it("accepts named local providers without a key", () => {
+    for (const provider of ["ollama", "lm_studio", "hosted_vllm", "xinference", "oobabooga"]) {
+      expect(allowsEmptyLlmApiKey(provider, "")).toBe(true);
+    }
+  });
+
+  it("accepts loopback http(s) endpoints regardless of provider", () => {
+    for (const baseUrl of [
+      "http://127.0.0.1:1234/v1",
+      "http://localhost:8000/v1",
+      "http://[::1]:8000/v1",
+      "https://127.0.0.1/v1",
+    ]) {
+      expect(allowsEmptyLlmApiKey("openai", baseUrl)).toBe(true);
+    }
+  });
+
+  it("rejects remote providers and lookalike hosts", () => {
+    for (const [provider, baseUrl] of [
+      ["openai", "https://api.openai.com/v1"],
+      ["deepseek", "https://api.deepseek.com/v1"],
+      ["openai", ""],
+      ["openai", "http://127.0.0.1.evil.example/v1"],
+      ["openai", "ftp://127.0.0.1/v1"],
+    ]) {
+      expect(allowsEmptyLlmApiKey(provider, baseUrl)).toBe(false);
+    }
+  });
+});
+
+describe("evaluateLocalSetupHealth for keyless local providers", () => {
+  const readyModels = {
+    fasterWhisperModels: [{ id: "small", label: "Small", downloaded: true }],
+    ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: true }],
+  };
+
+  it("marks lm_studio ready without a key when address and model are set", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "lm_studio",
+        openaiBaseUrl: "http://127.0.0.1:1234/v1",
+        openaiModel: "qwen2.5-7b",
+        hasOpenaiApiKey: false,
+        asrProvider: "faster_whisper",
+        asrModelQuality: "small",
+        reasoningEffort: "none",
+      },
+      ...readyModels,
+    });
+
+    const llm = health.requiredItems.find((item) => item.id === "llm");
+    expect(llm.status).toBe("ready");
+    expect(llm.missingParts).toEqual([]);
+    expect(llm.description).toContain("无需 API Key");
+    expect(health.allRequiredReady).toBe(true);
+  });
+
+  it("marks a loopback openai endpoint ready without a persisted key", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiBaseUrl: "http://127.0.0.1:3425/v1",
+        openaiModel: "local-model",
+        hasOpenaiApiKey: false,
+        openaiApiKeyMasked: "",
+        asrProvider: "faster_whisper",
+        asrModelQuality: "small",
+        reasoningEffort: "none",
+      },
+      ...readyModels,
+    });
+
+    expect(health.requiredItems.find((item) => item.id === "llm").status).toBe("ready");
+    expect(health.allRequiredReady).toBe(true);
+  });
+
+  it("still requires an API key for a remote openai endpoint", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiBaseUrl: "https://api.openai.com/v1",
+        openaiModel: "gpt-4o-mini",
+        hasOpenaiApiKey: false,
+        asrProvider: "faster_whisper",
+        asrModelQuality: "small",
+        reasoningEffort: "none",
+      },
+      ...readyModels,
+    });
+
+    const llm = health.requiredItems.find((item) => item.id === "llm");
+    expect(llm.status).toBe("missing");
+    expect(llm.missingParts).toContain("API Key");
+  });
+
+  it("requires an interface address for local keyless providers", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "hosted_vllm",
+        openaiBaseUrl: "",
+        openaiModel: "qwen2.5-7b",
+        hasOpenaiApiKey: false,
+        asrProvider: "faster_whisper",
+        asrModelQuality: "small",
+        reasoningEffort: "none",
+      },
+      ...readyModels,
+    });
+
+    const llm = health.requiredItems.find((item) => item.id === "llm");
+    expect(llm.status).toBe("missing");
+    expect(llm.missingParts).toContain("接口地址");
+    expect(llm.missingParts).not.toContain("API Key");
+  });
+
+  it("still requires the Ollama address for Ollama", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "ollama",
+        openaiBaseUrl: "",
+        openaiModel: "qwen2.5:7b",
+        hasOpenaiApiKey: false,
+        asrProvider: "faster_whisper",
+        asrModelQuality: "small",
+        reasoningEffort: "none",
+      },
+      ...readyModels,
+    });
+
+    expect(health.requiredItems.find((item) => item.id === "llm").missingParts).toContain("Ollama 地址");
   });
 });
