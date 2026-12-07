@@ -620,6 +620,7 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
 
     def test_list_provider_models_explains_invalid_openai_api_key(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
             (root_dir / "config").mkdir(parents=True, exist_ok=True)
             config_path = root_dir / "config" / "settings.toml"
             config_path.write_text(_sample_settings_toml(), encoding="utf-8")
