@@ -14,6 +14,7 @@ from unittest.mock import patch
 from tests import _path_setup  # noqa: F401
 
 from backend.video_summary.infrastructure.config.settings_service import SettingsService, SettingsValidationError
+from backend.shared.llm.litellm_gateway import LOCAL_KEYLESS_API_KEY_PLACEHOLDER
 from backend.video_summary.infrastructure.config.settings import (
     EnvSettings,
     apply_runtime_env_overrides,
@@ -557,6 +558,65 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
         self.assertEqual(models, ["gpt-5.4", "gpt-5.4-mini"])
         self.assertIn("OPENAI_API_KEY=saved-key", rendered_env)
         self.assertEqual(get_valid_models.call_args.kwargs["litellm_params"].api_base, "https://api.example.com")
+
+    def test_list_provider_models_uses_local_placeholder_for_keyless_local_providers(self) -> None:
+        for provider, base_url in (
+            ("lm_studio", "http://127.0.0.1:1234/v1"),
+            ("openai", "http://localhost:8000/v1"),
+        ):
+            with self.subTest(provider=provider, base_url=base_url), tempfile.TemporaryDirectory() as temp_dir:
+                root_dir = Path(temp_dir)
+                (root_dir / "config").mkdir(parents=True, exist_ok=True)
+                config_path = root_dir / "config" / "settings.toml"
+                config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+                service = SettingsService(
+                    config_path=config_path,
+                    root_dir=root_dir,
+                    faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                )
+
+                with patch("litellm.get_valid_models", return_value=["local-model"]) as get_valid_models:
+                    models = service.list_provider_models(
+                        llm_provider=provider,
+                        openai_base_url=base_url,
+                        openai_api_key="",
+                    )
+
+                params = get_valid_models.call_args.kwargs["litellm_params"]
+                api_key = getattr(params, "api_key", None)
+                if api_key is None and isinstance(params, dict):
+                    api_key = params.get("api_key")
+                self.assertEqual(models, ["local-model"])
+                self.assertEqual(api_key, LOCAL_KEYLESS_API_KEY_PLACEHOLDER)
+                # The placeholder is an outbound convenience only: nothing is
+                # persisted to .env.
+                self.assertFalse((root_dir / ".env").exists())
+
+    def test_list_provider_models_keeps_the_key_empty_for_ollama(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+
+            with patch("litellm.get_valid_models", return_value=["qwen2.5:7b"]) as get_valid_models:
+                models = service.list_provider_models(
+                    llm_provider="ollama",
+                    openai_base_url="http://127.0.0.1:11434",
+                    openai_api_key="",
+                )
+
+            self.assertEqual(models, ["qwen2.5:7b"])
+            params = get_valid_models.call_args.kwargs["litellm_params"]
+            api_key = getattr(params, "api_key", None)
+            if api_key is None and isinstance(params, dict):
+                api_key = params.get("api_key")
+            self.assertEqual(api_key, "")
 
     def test_list_provider_models_explains_invalid_openai_api_key(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

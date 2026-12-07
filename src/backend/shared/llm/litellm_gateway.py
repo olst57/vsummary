@@ -22,6 +22,7 @@ import json
 from time import perf_counter
 from threading import Lock
 from typing import Any, TypeVar
+from urllib.parse import urlparse
 
 from backend.core.concurrency import limited_completion, limited_async_completion
 from backend.core.ids import new_ulid
@@ -129,14 +130,14 @@ class LiteLLMCompletionGateway:
         self._provider = provider.strip().lower()
         if not self._provider:
             raise RuntimeError("缺少模型类型，无法调用模型。")
+        self._base_url = resolve_provider_api_base_url(self._provider, base_url)
         normalized_api_key = api_key.strip()
-        if not normalized_api_key and not _allows_empty_api_key(self._provider):
+        if not normalized_api_key and not allows_empty_api_key(self._provider, self._base_url):
             raise RuntimeError("缺少 API Key，无法调用模型。")
         self._model = model.strip()
         if not self._model:
             raise RuntimeError("缺少模型名称，无法调用模型。")
-        self._base_url = resolve_provider_api_base_url(self._provider, base_url)
-        self._api_key = normalized_api_key or None
+        self._api_key = resolve_effective_api_key(self._provider, self._base_url, api_key)
         self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         self._structured_mode_cache_key = _build_structured_mode_cache_key(
             provider=self._provider,
@@ -777,8 +778,63 @@ def _load_litellm_acompletion() -> AsyncCompletionFn:
     return acompletion
 
 
+# Local LLM servers that commonly accept requests without an API key. The
+# placeholder key below is only sent to the local endpoint: it is never written
+# to .env and never reported as a configured key.
+LOCAL_KEYLESS_LLM_PROVIDERS = frozenset(
+    {"ollama", "lm_studio", "hosted_vllm", "xinference", "oobabooga"}
+)
+LOCAL_KEYLESS_API_KEY_PLACEHOLDER = "local-no-key"
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_loopback_base_url(base_url: str) -> bool:
+    """Return whether base_url is an http(s) URL on a loopback host."""
+    value = (base_url or "").strip()
+    if not value:
+        return False
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    hostname = (parsed.hostname or "").strip().lower()
+    return hostname in _LOOPBACK_HOSTS
+
+
+def allows_empty_api_key(provider: str, base_url: str = "") -> bool:
+    """Return whether a provider may be called without an API key.
+
+    Only local runtimes and loopback OpenAI-compatible endpoints qualify.
+    Remote cloud providers always need a non-empty key.
+    """
+    if provider.strip().lower() in LOCAL_KEYLESS_LLM_PROVIDERS:
+        return True
+    return _is_loopback_base_url(base_url)
+
+
+def resolve_effective_api_key(provider: str, base_url: str, api_key: str) -> str | None:
+    """Resolve the key actually sent with outbound LiteLLM requests.
+
+    A configured key always wins. Ollama keeps ``None`` (its adapter does not
+    need one). Other keyless local/loopback providers get a non-empty
+    placeholder because the OpenAI SDK rejects ``api_key=None``. The caller
+    must never persist this placeholder or report it as a configured key.
+    """
+    normalized = (api_key or "").strip()
+    if normalized:
+        return normalized
+    if provider.strip().lower() == "ollama":
+        return None
+    if allows_empty_api_key(provider, base_url):
+        return LOCAL_KEYLESS_API_KEY_PLACEHOLDER
+    return None
+
+
 def _allows_empty_api_key(provider: str) -> bool:
-    return provider.strip().lower() == "ollama"
+    # Kept for callers that only know the provider name.
+    return allows_empty_api_key(provider)
 
 
 def _dump_messages(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
