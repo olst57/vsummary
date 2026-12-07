@@ -175,13 +175,16 @@ func TestLogLineTime(t *testing.T) {
 }
 
 func TestSplashStageConstantsAreSet(t *testing.T) {
-	for _, stage := range []string{splashStageStarting, splashStageWaitingHealth} {
+	stages := []string{splashStageStarting, splashStageWaitingHealth, splashStageVerifying}
+	seen := make(map[string]bool, len(stages))
+	for _, stage := range stages {
 		if strings.TrimSpace(stage) == "" {
 			t.Error("splash stage text must not be empty")
 		}
-	}
-	if splashStageStarting == splashStageWaitingHealth {
-		t.Error("the two stages must differ")
+		if seen[stage] {
+			t.Errorf("duplicate splash stage text %q", stage)
+		}
+		seen[stage] = true
 	}
 }
 

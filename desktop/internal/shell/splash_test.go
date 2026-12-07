@@ -171,9 +171,15 @@ func TestSplashHTMLIsProductBranded(t *testing.T) {
 	for _, want := range []string{
 		"VSummary",
 		`id="stage"`,
+		`id="elapsed"`,
+		`id="wait-hint"`,
 		`role="status"`,
+		`role="timer"`,
 		`aria-live="polite"`,
 		`aria-hidden="true"`,
+		"已等待 0 秒",
+		"setInterval",
+		"pagehide",
 		"prefers-color-scheme",
 		"prefers-reduced-motion",
 	} {
@@ -181,7 +187,9 @@ func TestSplashHTMLIsProductBranded(t *testing.T) {
 			t.Errorf("splash HTML missing %q", want)
 		}
 	}
-	if strings.Contains(assets.SplashHTML, "Desktop POC") {
-		t.Error("splash HTML must not contain the old POC title")
+	for _, banned := range []string{"Desktop POC", "fonts.googleapis.com", "http://", "https://"} {
+		if strings.Contains(assets.SplashHTML, banned) {
+			t.Errorf("splash HTML must not contain %q", banned)
+		}
 	}
 }

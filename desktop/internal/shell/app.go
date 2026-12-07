@@ -493,6 +493,7 @@ func (a *App) startupLoop() {
 		// mounts the frontend when src/frontend/dist/index.html is present.
 		// Probe the target so a missing build shows the diagnostics page
 		// instead of a raw JSON 404.
+		a.setSplashStage(splashStageVerifying)
 		if !a.verifyStartupTarget(target) {
 			if !a.waitRetry() {
 				return
@@ -652,6 +653,7 @@ func (a *App) checkStartupTarget(target string) error {
 const (
 	splashStageStarting      = "正在启动本地服务…"
 	splashStageWaitingHealth = "正在等待健康检查…"
+	splashStageVerifying     = "正在确认启动页面…"
 )
 
 // Splash stage write policy. LoadHTML is asynchronous, so #stage may appear a

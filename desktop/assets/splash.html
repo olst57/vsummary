@@ -120,6 +120,28 @@
     color: rgb(var(--body));
   }
 
+  #elapsed {
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    color: rgb(var(--faint));
+  }
+
+  #wait-hint {
+    min-height: 18px;
+    margin: 6px 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: rgb(var(--subtle));
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+
+  #wait-hint.visible {
+    opacity: 1;
+  }
+
   @keyframes spinner {
     to { transform: rotate(360deg); }
   }
@@ -155,6 +177,43 @@
     <div class="loader" aria-hidden="true"></div>
     <p class="stage-label">启动状态</p>
     <p id="stage" role="status" aria-live="polite">正在启动本地服务…</p>
+    <p id="elapsed" role="timer" aria-hidden="true">已等待 0 秒</p>
+    <p id="wait-hint" aria-hidden="true"></p>
   </main>
+  <script>
+    (function () {
+      var elapsedEl = document.getElementById('elapsed');
+      var hintEl = document.getElementById('wait-hint');
+      var startedAt = Date.now();
+      var timerId = null;
+
+      function render() {
+        var seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        if (elapsedEl) {
+          elapsedEl.textContent = '已等待 ' + seconds + ' 秒';
+        }
+        if (hintEl) {
+          if (seconds >= 30) {
+            hintEl.textContent = '等待时间较长，可查看 .vsummary/logs 日志';
+            hintEl.classList.add('visible');
+          } else if (seconds >= 10) {
+            hintEl.textContent = '首次启动或系统繁忙时可能需要更久';
+            hintEl.classList.add('visible');
+          }
+        }
+      }
+
+      function stopTimer() {
+        if (timerId !== null) {
+          clearInterval(timerId);
+          timerId = null;
+        }
+      }
+
+      render();
+      timerId = setInterval(render, 1000);
+      window.addEventListener('pagehide', stopTimer, { once: true });
+    })();
+  </script>
 </body>
 </html>
