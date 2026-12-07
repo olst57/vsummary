@@ -5,7 +5,10 @@ import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "./modelDownloadMessages";
 import {normalizeUiSettings} from "./localUiNormalizer";
 
 const PROVIDER_TEXT_SETTING_KEYS = new Set(["openaiBaseUrl", "openaiModel", "hfEndpoint"]);
-const ASR_TEXT_SETTING_KEYS = new Set(["asrBaseUrl", "asrCloudModel"]);
+// `asrCloudModel` is a select: it has no blur event, so it must persist through
+// the generic save path. `asrBaseUrl` is a text field whose blur/Enter owns the
+// save, so typing there stays local until then.
+const ASR_TEXT_SETTING_KEYS = new Set(["asrBaseUrl"]);
 const DEBOUNCED_WORKSPACE_SETTING_KEYS = new Set([
   "talkCustomPrompt",
   "maxVisualInputImages",
@@ -21,6 +24,7 @@ const HUGGINGFACE_OFFICIAL_ENDPOINT = "https://huggingface.co";
 
 let pendingSettingsSaveTimer = null;
 let workspaceSettingsSaveSeq = 0;
+let providerSettingsSaveSeq = 0;
 
 function isCompletedDownloadStatus(payload) {
   return payload?.status === "completed" || payload?.downloaded === true;
@@ -133,6 +137,8 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         }
         dispatch({
           type: "workspace_settings_loaded",
+          // Workspace saves never carry either API key; keep both drafts.
+          preserveDrafts: true,
           settings: {
             ...targetUi,
             ...savedSettings,
@@ -155,9 +161,15 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
 
     try {
       if (key === "llmProvider" || key === "openaiBaseUrl" || key === "openaiModel" || key === "hfEndpoint") {
+        const saveSeq = ++providerSettingsSaveSeq;
         const savedProviderSettings = await updateProviderSettings(nextUi);
+        if (saveSeq !== providerSettingsSaveSeq) {
+          return;
+        }
         dispatch({
           type: "workspace_settings_loaded",
+          // Implicit provider saves never carry the key, so the draft survives.
+          preserveDrafts: true,
           settings: {
             ...nextUi,
             ...savedProviderSettings,
@@ -193,9 +205,15 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       return;
     }
     try {
-      const savedProviderSettings = await updateProviderSettings(nextUi);
+      const saveSeq = ++providerSettingsSaveSeq;
+      const savedProviderSettings = await updateProviderSettings(nextUi, { includeApiKey: true });
+      if (saveSeq !== providerSettingsSaveSeq) {
+        return;
+      }
       dispatch({
         type: "workspace_settings_loaded",
+        // This request persisted the OpenAI key; cross-key drafts stay intact.
+        preserveDrafts: { asrApiKey: true },
         settings: {
           ...nextUi,
           ...savedProviderSettings,
@@ -210,23 +228,43 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     }
   }
 
-  async function onSaveAsrSettings() {
+  /**
+   * Save the Aliyun ASR settings.
+   *
+   * `includeAsrApiKey` defaults to true because the API Key field's explicit
+   * Enter/保存 is the only caller a user consciously triggers. Implicit saves
+   * (the base-URL field's blur or Enter) pass `{ includeAsrApiKey: false }`:
+   * they persist the URL/model but must never write — or clear — the stored
+   * key from a half-typed draft. Implicit saves also preserve both key drafts;
+   * an explicit key save clears only the ASR draft.
+   */
+  async function onSaveAsrSettings({ includeAsrApiKey = true } = {}) {
     const nextUi = normalizeUiSettings(state.ui);
     if (nextUi.asrBaseUrl && !isSaveableOpenaiBaseUrl(nextUi.asrBaseUrl)) {
       dispatch({ type: "load_failed", message: "ASR API 地址必须包含 http:// 或 https://。" });
       return;
     }
+    const saveSeq = ++workspaceSettingsSaveSeq;
     try {
-      const savedSettings = await updateWorkspaceSettings(nextUi);
+      const savedSettings = await updateWorkspaceSettings(nextUi, { includeAsrApiKey });
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return;
+      }
       dispatch({
         type: "workspace_settings_loaded",
+        // An explicit save persisted the ASR key, so only an OpenAI draft needs
+        // protecting. An implicit save carried neither key: keep both drafts.
+        preserveDrafts: includeAsrApiKey ? { openaiApiKey: true } : true,
         settings: {
           ...nextUi,
           ...savedSettings,
-          asrApiKey: "",
+          ...(includeAsrApiKey ? { asrApiKey: "" } : {}),
         },
       });
     } catch (error) {
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return;
+      }
       dispatch({
         type: "load_failed",
         message: error instanceof Error ? error.message : "ASR 设置保存失败",
@@ -263,9 +301,16 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       return;
     }
     try {
+      const saveSeq = ++providerSettingsSaveSeq;
       const savedProviderSettings = await updateProviderSettings(nextUi);
+      if (saveSeq !== providerSettingsSaveSeq) {
+        return;
+      }
       dispatch({
         type: "workspace_settings_loaded",
+        // A blurred base-URL/model field saves provider settings without a key;
+        // keep any key the user typed (the request never carried it).
+        preserveDrafts: true,
         settings: {
           ...nextUi,
           ...savedProviderSettings,
@@ -287,9 +332,15 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     });
     dispatch({ type: "workspace_setting_edited", key: "openaiModel", value: nextUi.openaiModel });
     try {
+      const saveSeq = ++providerSettingsSaveSeq;
       const savedProviderSettings = await updateProviderSettings(nextUi);
+      if (saveSeq !== providerSettingsSaveSeq) {
+        return;
+      }
       dispatch({
         type: "workspace_settings_loaded",
+        // Model selection is an implicit save; it must not carry the key draft.
+        preserveDrafts: true,
         settings: {
           ...nextUi,
           ...savedProviderSettings,
@@ -342,15 +393,8 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   async function onTestAsrConnection() {
     const nextUi = normalizeUiSettings(state.ui);
     try {
-      const savedSettings = await updateWorkspaceSettings(nextUi);
-      const persistedUi = {
-        ...nextUi,
-        ...savedSettings,
-        asrApiKey: "",
-      };
-      dispatch({ type: "workspace_settings_loaded", settings: persistedUi });
-
-      const result = await testAsrSettings(persistedUi);
+      // Test the draft without persisting it; only the explicit 保存 action writes.
+      const result = await testAsrSettings(nextUi);
       return {
         ok: result.ok === true,
         message: typeof result.message === "string" ? result.message : "ASR 连接正常",
@@ -475,6 +519,8 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         });
         dispatch({
           type: "workspace_settings_loaded",
+          // The download-completion save does not carry either key.
+          preserveDrafts: true,
           settings: {
             ...state.ui,
             ...savedSettings,

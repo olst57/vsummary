@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { popScaleVariant, blurVariant } from "@alpha03123/vsummary-workspace-ui";
 import { Settings2, Cpu, Key, FileText, X, LoaderCircle, Download, Check, RefreshCw, HeartPulse, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
@@ -11,6 +11,7 @@ import {
   WorkspaceSettingRow,
   WorkspaceTextInput,
   WorkspaceToggleSwitch,
+  useFocusTrap,
 } from "@alpha03123/vsummary-workspace-ui";
 import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "../model/modelDownloadMessages";
 import { evaluateLocalSetupHealth } from "../model/localSetupHealth";
@@ -66,6 +67,7 @@ export function WorkspaceSettingsPanel({
   const setupHealth = evaluateLocalSetupHealth({
     ui,
     fasterWhisperModels,
+    modelDownloadsById,
     ragModels,
     fasterWhisperModelsLoading,
     ragModelsLoading,
@@ -87,6 +89,14 @@ export function WorkspaceSettingsPanel({
   const [applicationUpdate, setApplicationUpdate] = useState({ status: "checking", detail: "正在检查应用版本...", data: null });
   const [showUpdateConfirm, setShowUpdateConfirm] = useState(false);
   const [restartCountdown, setRestartCountdown] = useState(null);
+  const contentScrollerRef = useRef(null);
+  // Confirmation layers get their own focus trap and dialog semantics. Without
+  // it, Tab walks out of the confirmation into the still-focusable background
+  // (the panel's close X, tabs and quick-setup inputs) behind the dim layer.
+  const resetConfirmRef = useRef(null);
+  const updateConfirmRef = useRef(null);
+  useFocusTrap(resetConfirmRef, showResetConfirm, { focusFirstField: false });
+  useFocusTrap(updateConfirmRef, showUpdateConfirm, { focusFirstField: false });
   const isOllamaProvider = ui.llmProvider === "ollama";
   const hasApiKey = ui.hasOpenaiApiKey;
   const draftApiKey = ui.openaiApiKey.trim();
@@ -101,10 +111,28 @@ export function WorkspaceSettingsPanel({
   const asrBaseUrl = ui.asrBaseUrl || "https://dashscope.aliyuncs.com";
   const draftAsrApiKey = (ui.asrApiKey || "").trim();
   const asrApiKeyMasked = ui.asrApiKeyMasked || "";
-  const asrApiKeyDisplayValue = draftAsrApiKey
-    ? (showAsrApiKeyValue ? draftAsrApiKey : asrApiKeyMasked || "待保存的新密钥")
-    : asrApiKeyMasked;
   const asrApiKeyStatus = draftAsrApiKey || asrApiKeyMasked;
+  // The setup card must follow the model that is actually downloading. The
+  // scalar `modelDownloadProgress` belongs to whichever download started last,
+  // which may not be the ASR model this card reports on.
+  const activeModelDownloadEntries = Object.entries(modelDownloadsById || {})
+    .filter(([, download]) => download?.status === "running" || download?.status === "cancelling");
+  const activeAsrDownloadId = (
+    downloadingModelId && activeModelDownloadEntries.some(([id]) => id === downloadingModelId)
+      ? downloadingModelId
+      : activeModelDownloadEntries[0]?.[0] ?? null
+  );
+  const activeAsrDownload = activeAsrDownloadId ? modelDownloadsById[activeAsrDownloadId] : null;
+  const activeAsrModel = fasterWhisperModels.find((model) => model.id === activeAsrDownloadId) ?? null;
+  const activeAsrModelProgress = (
+    typeof activeAsrDownload?.progress === "number"
+      ? activeAsrDownload.progress
+      : typeof activeAsrModel?.progress === "number"
+        ? activeAsrModel.progress
+        : activeAsrDownloadId && downloadingModelId === activeAsrDownloadId && typeof modelDownloadProgress === "number"
+          ? modelDownloadProgress
+          : null
+  );
   const runtimeCapabilities = ui.runtimeCapabilities;
   const fasterWhisperAvailable = runtimeCapabilities?.fasterWhisperAvailable !== false;
   const gpuEmbeddingAvailable = runtimeCapabilities?.gpuEmbeddingAvailable !== false;
@@ -215,6 +243,10 @@ export function WorkspaceSettingsPanel({
       if (event.key !== "Escape" || event.defaultPrevented) {
         return;
       }
+      // Consume the layer. The WorkspacePage overlay also listens for Escape;
+      // whichever runs first marks the event handled, so the panel closes once.
+      event.preventDefault();
+      event.stopPropagation();
       if (confirmDownloadModelId) {
         setConfirmDownloadModelId(null);
         return;
@@ -226,6 +258,22 @@ export function WorkspaceSettingsPanel({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [showResetConfirm, showUpdateConfirm, confirmDownloadModelId, onClose]);
+
+  // Every tab shares one scroll container. Reset it when the tab changes, or
+  // the next tab opens at the previous tab's offset (in the setup tab that can
+  // put "快速配置与健康检查" above the viewport, under the sticky close bar).
+  // In-content shortcuts (详细设置, 前往填写...) unmount the control that had
+  // focus, dropping it to <body>; move it back into the dialog.
+  useEffect(() => {
+    const scroller = contentScrollerRef.current;
+    if (!scroller) {
+      return;
+    }
+    scroller.scrollTo({ top: 0, behavior: "instant" });
+    if (document.activeElement === document.body) {
+      scroller.focus({ preventScroll: true });
+    }
+  }, [activeTab]);
 
   const confirmApplicationUpdate = async () => {
     if (typeof onScheduleApplicationUpdate !== "function") {
@@ -259,6 +307,33 @@ export function WorkspaceSettingsPanel({
     });
   };
 
+  // Confirm layers must swallow Escape before the outer overlay sees it: the
+  // overlay's React onKeyDown (WorkspacePage) bubbles before this panel's
+  // window listener, so without a capture-phase guard Escape closes the whole
+  // Control Center instead of just dismissing the confirmation.
+  const handlePanelKeyDownCapture = (event) => {
+    if (event.key !== "Escape") {
+      return;
+    }
+    if (showResetConfirm) {
+      event.preventDefault();
+      event.stopPropagation();
+      setShowResetConfirm(false);
+      return;
+    }
+    if (showUpdateConfirm) {
+      event.preventDefault();
+      event.stopPropagation();
+      setShowUpdateConfirm(false);
+      return;
+    }
+    if (confirmDownloadModelId) {
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmDownloadModelId(null);
+    }
+  };
+
   const tabs = [
     {
       id: "setup",
@@ -275,6 +350,33 @@ export function WorkspaceSettingsPanel({
     { id: "network", label: "下载管理", icon: Download },
     { id: "update", label: "应用更新", icon: RefreshCw },
   ];
+  // APG vertical tabs: one tab in the Tab order, arrows move + activate,
+  // Home/End jump to the ends. Everything else keeps the native button click.
+  const handleTabListKeyDown = (event) => {
+    const currentIndex = tabs.findIndex((tab) => tab.id === activeTab);
+    if (currentIndex < 0) {
+      return;
+    }
+    let nextIndex = null;
+    if (event.key === "ArrowDown") {
+      nextIndex = (currentIndex + 1) % tabs.length;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex == null) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const nextTab = tabs[nextIndex];
+    setActiveTab(nextTab.id);
+    const nextButton = event.currentTarget.querySelector(`[data-settings-tab="${nextTab.id}"]`);
+    nextButton?.focus?.();
+  };
   return (
     <motion.section
       variants={popScaleVariant}
@@ -284,6 +386,7 @@ export function WorkspaceSettingsPanel({
       role="dialog"
       aria-modal="true"
       aria-labelledby="workspace-settings-panel-title"
+      onKeyDownCapture={handlePanelKeyDownCapture}
       className="bg-surface rounded-[2rem] shadow-2xl border border-line w-full max-w-5xl h-[80vh] flex overflow-hidden pointer-events-auto"
     >
       {/* Sidebar */}
@@ -292,16 +395,26 @@ export function WorkspaceSettingsPanel({
           <p className="text-[10px] font-bold text-accent tracking-widest uppercase mb-1">Preferences</p>
           <h2 id="workspace-settings-panel-title" className="text-2xl font-bold text-strong tracking-tight">控制中心</h2>
         </div>
-        <div role="tablist" aria-label="控制中心分区" aria-orientation="vertical" className="flex flex-col gap-1.5 flex-1">
+        <div
+          role="tablist"
+          aria-label="控制中心分区"
+          aria-orientation="vertical"
+          onKeyDown={handleTabListKeyDown}
+          className="flex flex-col gap-1.5 flex-1"
+        >
           {tabs.map(tab => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                id={`settings-tab-${tab.id}`}
+                data-settings-tab={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                aria-controls={`settings-tabpanel-${tab.id}`}
+                tabIndex={isActive ? 0 : -1}
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${isActive
                   ? "bg-surface text-accent shadow-sm border border-line/60"
@@ -337,7 +450,11 @@ export function WorkspaceSettingsPanel({
       </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col overflow-y-auto relative bg-surface scroll-smooth">
+      <div
+        ref={contentScrollerRef}
+        tabIndex={-1}
+        className="flex-1 flex flex-col overflow-y-auto relative bg-surface scroll-smooth [scroll-padding-top:6rem] focus:outline-none"
+      >
         <div className="sticky top-0 bg-surface/80 backdrop-blur-md z-30 p-6 flex justify-end">
           <button
             type="button"
@@ -350,7 +467,12 @@ export function WorkspaceSettingsPanel({
           </button>
         </div>
 
-        <div className="px-10 pb-16 max-w-3xl">
+        <div
+          role="tabpanel"
+          id={`settings-tabpanel-${activeTab}`}
+          aria-labelledby={`settings-tab-${activeTab}`}
+          className="px-10 pb-16 max-w-3xl"
+        >
           <motion.div
             key={activeTab}
             variants={blurVariant}
@@ -427,8 +549,8 @@ export function WorkspaceSettingsPanel({
                     const isDownloading = item.status === "downloading";
                     const isChecking = item.status === "checking";
                     const asrModelProgress =
-                      item.id === "asr" && isDownloading && typeof modelDownloadProgress === "number"
-                        ? Math.round(modelDownloadProgress)
+                      item.id === "asr" && isDownloading && activeAsrModelProgress != null
+                        ? Math.round(activeAsrModelProgress)
                         : null;
                     const ragEmbeddingModel =
                       item.id === "rag" ? (ragModels.find((m) => m.key === "embedding") ?? null) : null;
@@ -530,11 +652,16 @@ export function WorkspaceSettingsPanel({
                                     <button
                                       type="button"
                                       onClick={async () => {
-                                        if (typeof onSaveProviderSettings === "function") {
-                                          await onSaveProviderSettings();
-                                        }
+                                        // One request only: onSaveApiKey persists the whole
+                                        // provider payload including the key. Firing both
+                                        // saves raced two PUTs whose responses could land out
+                                        // of order and revert hasOpenaiApiKey to false.
                                         if (ui.openaiApiKey.trim() && typeof onSaveApiKey === "function") {
                                           await onSaveApiKey();
+                                          return;
+                                        }
+                                        if (typeof onSaveProviderSettings === "function") {
+                                          await onSaveProviderSettings();
                                         }
                                       }}
                                       disabled={!ui.openaiApiKey.trim() && !ui.openaiModel.trim()}
@@ -887,17 +1014,26 @@ export function WorkspaceSettingsPanel({
                             const modelDownload = modelDownloadsById?.[model.id] ?? null;
                             const isCancelling =
                               modelDownload?.status === "cancelling" ||
+                              model.status === "cancelling" ||
                               (downloadingModelId === model.id && modelDownloadStatus === "cancelling");
                             const isDownloading =
                               modelDownload?.status === "running" ||
+                              model.status === "running" ||
                               (downloadingModelId === model.id && modelDownloadStatus === "running");
                             const downloadFailed =
                               modelDownload?.status === "failed" ||
+                              model.status === "failed" ||
                               (modelDownloadErrorModelId === model.id && Boolean(modelDownloadError));
+                            // Only this model's own progress (or the scalar when it
+                            // is the active download) — never another download's.
                             const downloadProgress =
                               typeof modelDownload?.progress === "number"
                                 ? modelDownload.progress
-                                : modelDownloadProgress;
+                                : typeof model.progress === "number"
+                                  ? model.progress
+                                  : downloadingModelId === model.id && typeof modelDownloadProgress === "number"
+                                    ? modelDownloadProgress
+                                    : null;
                             const isReady = model.downloaded === true;
                             const statusText = model.downloaded
                               ? "已下载到本地"
@@ -1038,11 +1174,11 @@ export function WorkspaceSettingsPanel({
                           <WorkspaceTextInput
                             value={asrBaseUrl}
                             onChange={(nextValue) => onChangeSetting("asrBaseUrl", nextValue)}
-                            onBlur={() => onSaveAsrSettings?.()}
+                            onBlur={() => onSaveAsrSettings?.({ includeAsrApiKey: false })}
                             onKeyDown={(event) => {
                               if (event.key === "Enter") {
                                 event.preventDefault();
-                                onSaveAsrSettings?.();
+                                onSaveAsrSettings?.({ includeAsrApiKey: false });
                               }
                             }}
                             placeholder="https://dashscope.aliyuncs.com"
@@ -1053,16 +1189,21 @@ export function WorkspaceSettingsPanel({
                           <span className="text-xs font-bold text-subtle">API Key</span>
                           <div className="flex flex-col gap-2 sm:flex-row">
                             <WorkspaceTextInput
-                              value={asrApiKeyDisplayValue}
+                              value={ui.asrApiKey}
                               onChange={(nextValue) => onChangeSetting("asrApiKey", nextValue)}
-                              onBlur={() => onSaveAsrSettings?.()}
                               onKeyDown={(event) => {
                                 if (event.key === "Enter") {
                                   event.preventDefault();
-                                  onSaveAsrSettings?.();
+                                  // Explicit key save: this is the only action
+                                  // allowed to write the ASR secret.
+                                  onSaveAsrSettings?.({ includeAsrApiKey: true });
                                 }
                               }}
-                              placeholder={ui.hasAsrApiKey ? "已保存" : "填写 DASHSCOPE_API_KEY"}
+                              placeholder={
+                                ui.hasAsrApiKey
+                                  ? `已保存：${ui.asrApiKeyMasked || "已配置"}，输入新 Key 可覆盖`
+                                  : "填写 DASHSCOPE_API_KEY"
+                              }
                               className="w-full"
                               type={showAsrApiKeyValue ? "text" : "password"}
                             />
@@ -1086,7 +1227,7 @@ export function WorkspaceSettingsPanel({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onSaveAsrSettings?.()}
+                              onClick={() => onSaveAsrSettings?.({ includeAsrApiKey: true })}
                               className="rounded-xl bg-accent px-3 py-2 text-xs font-bold text-on-accent transition-colors hover:bg-accent/90"
                             >
                               保存
@@ -1783,12 +1924,17 @@ export function WorkspaceSettingsPanel({
             className="absolute inset-0 z-[100] bg-surface/60 backdrop-blur-sm flex items-center justify-center p-6"
           >
             <motion.div
+              ref={resetConfirmRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="settings-reset-confirm-title"
+              tabIndex={-1}
               initial={{ scale: 0.95, y: 10 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.95, y: 10 }}
               className="bg-surface border border-line p-7 rounded-[1.5rem] shadow-[0_20px_40px_rgba(0,0,0,0.15)] max-w-[340px] w-full text-center"
             >
-              <h3 className="text-xl font-bold text-strong mb-2">恢复默认设置？</h3>
+              <h3 id="settings-reset-confirm-title" className="text-xl font-bold text-strong mb-2">恢复默认设置？</h3>
               <p className="text-[13px] leading-relaxed text-subtle mb-6">
                 此操作将恢复工作区默认设置，并立即覆盖真实的 <code className="bg-soft px-1 py-0.5 rounded text-body">settings.toml</code>。`.env` 中的模型供应商配置不会被改动。确定继续？
               </p>
@@ -1819,8 +1965,18 @@ export function WorkspaceSettingsPanel({
       <AnimatePresence>
         {showUpdateConfirm && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 z-[100] flex items-center justify-center bg-surface/60 p-6 backdrop-blur-sm">
-            <motion.div initial={{ scale: 0.95, y: 10 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.95, y: 10 }} className="w-full max-w-[360px] rounded-[1.5rem] border border-line bg-surface p-7 text-center shadow-[0_20px_40px_rgba(0,0,0,0.15)]">
-              <h3 className="mb-2 text-xl font-bold text-strong">确认更新？</h3>
+            <motion.div
+              ref={updateConfirmRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="settings-update-confirm-title"
+              tabIndex={-1}
+              initial={{ scale: 0.95, y: 10 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.95, y: 10 }}
+              className="w-full max-w-[360px] rounded-[1.5rem] border border-line bg-surface p-7 text-center shadow-[0_20px_40px_rgba(0,0,0,0.15)]"
+            >
+              <h3 id="settings-update-confirm-title" className="mb-2 text-xl font-bold text-strong">确认更新？</h3>
               <p className="mb-6 text-[13px] leading-relaxed text-subtle">请确保没有正在处理的任务再更新。系统会先准备更新文件，完成后开始短倒计时并自动重启。</p>
               <div className="flex w-full justify-center gap-3">
                 <button type="button" onClick={() => setShowUpdateConfirm(false)} className="flex-1 rounded-xl bg-soft py-2.5 text-[13px] font-bold text-subtle transition-colors hover:bg-softer">取消</button>

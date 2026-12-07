@@ -12,6 +12,7 @@ export function LocalHealthBadge({ state, onOpenSetup }) {
   const health = evaluateLocalSetupHealth({
     ui: state.ui,
     fasterWhisperModels: state.fasterWhisperModels,
+    modelDownloadsById: state.modelDownloadsById,
     ragModels: state.ragModels,
     fasterWhisperModelsLoading: state.fasterWhisperModelsLoading,
     ragModelsLoading: state.ragModelsLoading,

@@ -82,7 +82,7 @@ export function normalizeUiSettings(value) {
     : [];
   return {
     showTakeaways: typeof record.showTakeaways === "boolean" ? record.showTakeaways : true,
-    theme: record.theme === "dark" ? "dark" : "light",
+    theme: ["light", "dark", "system"].includes(record.theme) ? record.theme : "light",
     transcriptEnhancementEnabled:
       typeof record.transcriptEnhancementEnabled === "boolean" ? record.transcriptEnhancementEnabled : true,
     asrProvider:

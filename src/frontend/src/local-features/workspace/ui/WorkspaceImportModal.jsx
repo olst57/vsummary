@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { X, Loader2, CheckCircle2, AlertCircle, FolderUp, Film, Search } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { WorkspaceExpandableSelect,WorkspaceImportSelection,useWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
+import { WorkspaceExpandableSelect,WorkspaceImportSelection,useFocusTrap,useWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
 import { desktopBridge } from "../../desktop/desktopBridge";
 
 export function WorkspaceImportModal({
@@ -65,6 +66,14 @@ export function WorkspaceImportModal({
   const mountedRef = useRef(true);
   const backdropPointerDownRef = useRef(false);
   const closeHandlerRef = useRef(null);
+  const dialogRef = useRef(null);
+  // Keep keyboard focus inside the import dialog while it is the topmost
+  // surface, and hand focus back to the trigger on close (WCAG 2.4.3 / 2.4.11).
+  // The video-selection sub-dialog owns focus itself, so this trap yields to it.
+  useFocusTrap(dialogRef, !selection, {
+    focusFirstField: false,
+    initialFocusSelector: '[role="dialog"]',
+  });
 
   /** Desktop shell only: the native drop grid is live, so hint at the shortcut. */
   const isDesktopShell = typeof desktopBridge?.isDesktop === "function" && desktopBridge.isDesktop();
@@ -160,6 +169,10 @@ export function WorkspaceImportModal({
       if (event.key !== "Escape" || event.defaultPrevented) {
         return;
       }
+      // Consume the layer: no lower Escape handler (settings/drawer) may
+      // react to the same key press.
+      event.preventDefault();
+      event.stopPropagation();
       closeHandlerRef.current?.();
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -411,12 +424,13 @@ export function WorkspaceImportModal({
 
   return (
     <><WorkspaceImportSelection open={Boolean(selection)} items={selection?.items??[]} selectedIds={selection?.ids??[]}
-      onChange={ids=>setSelection(current=>({...current,ids}))} onConfirm={finishSelection} onClose={()=>finishSelection(null)}/><AnimatePresence>
+      onChange={ids=>setSelection(current=>({...current,ids}))} onConfirm={finishSelection} onClose={()=>finishSelection(null)}/>{createPortal(
+      <AnimatePresence>
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+        className="fixed inset-0 z-[65] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
         onPointerDown={(event) => {
           backdropPointerDownRef.current = event.button === 0 && event.target === event.currentTarget;
         }}
@@ -428,6 +442,7 @@ export function WorkspaceImportModal({
         }}
       >
         <motion.div
+          ref={dialogRef}
           initial={{ opacity: 0, scale: 0.95, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 16 }}
@@ -555,7 +570,6 @@ export function WorkspaceImportModal({
                           : (isSeriesCreation ? "https://www.bilibili.com/video/BV... 或合集链接" : "https://www.bilibili.com/video/BV...")}
                       disabled={status === "loading" || status === "selecting"}
                       className="w-full rounded-2xl border border-line bg-surface px-4 py-2.5 text-sm font-medium text-strong transition-all placeholder:text-ghost focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/10 disabled:opacity-60"
-                      autoFocus
                     />
                     <p className="mt-2 text-[11px] text-faint">
                       遇到登录限制或风控时请先获取 Cookie，再重新解析。
@@ -686,7 +700,6 @@ export function WorkspaceImportModal({
                   placeholder="例如：Agent Frameworks"
                   disabled={status === "loading"}
                   className="w-full rounded-2xl border border-line bg-surface px-4 py-2.5 text-sm font-medium text-strong transition-all placeholder:text-ghost focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/10 disabled:opacity-60"
-                  autoFocus
                 />
                 <div className="mt-4">
                   <p className="mb-2 text-xs font-bold tracking-wide text-subtle">媒体存储方式</p>
@@ -819,7 +832,9 @@ export function WorkspaceImportModal({
           </div>
         </motion.div>
       </motion.div>
-    </AnimatePresence></>
+      </AnimatePresence>,
+      document.body,
+    )}</>
   );
 }
 function toChaoxingInitErrorMessage(error) {

@@ -6,12 +6,16 @@
 export function evaluateLocalSetupHealth({
   ui = {},
   fasterWhisperModels = [],
+  modelDownloadsById = {},
   ragModels = [],
   fasterWhisperModelsLoading = false,
   ragModelsLoading = false,
 } = {}) {
   const isOllama = ui.llmProvider === "ollama";
-  const hasLlmKey = Boolean(ui.hasOpenaiApiKey || ui.openaiApiKeyMasked || ui.openaiApiKey?.trim());
+  // Only a persisted key counts as configured. An unsaved draft in
+  // `ui.openaiApiKey` must not flip the setup card to "ready": that unmounts
+  // the very input the user is typing in (and disables "保存接口与 Key").
+  const hasLlmKey = Boolean(ui.hasOpenaiApiKey || ui.openaiApiKeyMasked);
   const hasLlmModel = Boolean(ui.openaiModel?.trim());
   const hasLlmBaseUrl = Boolean(ui.openaiBaseUrl?.trim());
 
@@ -42,7 +46,7 @@ export function evaluateLocalSetupHealth({
 
   let asrItem;
   if (asrProvider === "aliyun_bailian") {
-    const hasAsrKey = Boolean(ui.hasAsrApiKey || ui.asrApiKeyMasked || ui.asrApiKey?.trim());
+    const hasAsrKey = Boolean(ui.hasAsrApiKey || ui.asrApiKeyMasked);
     const hasAsrModel = Boolean((ui.asrCloudModel || "paraformer-v2").trim());
     const asrReady = hasAsrKey && hasAsrModel;
     asrItem = {
@@ -60,9 +64,18 @@ export function evaluateLocalSetupHealth({
     };
   } else {
     const models = Array.isArray(fasterWhisperModels) ? fasterWhisperModels : [];
+    const downloads = modelDownloadsById && typeof modelDownloadsById === "object" ? modelDownloadsById : {};
+    const isDownloadActive = (status) => status === "running" || status === "cancelling";
     const selectedModel = models.find((m) => m.id === ui.asrModelQuality) ?? null;
     const downloadedModel = models.find((m) => m.downloaded) ?? null;
-    const runningModel = models.find((m) => m.status === "running") ?? null;
+    // The model list can lag the live download event by one poll. A download
+    // that just started is already active in `modelDownloadsById`, so use it
+    // to report "downloading" immediately rather than "missing".
+    const activeDownloadId = Object.keys(downloads).find((id) => isDownloadActive(downloads[id]?.status)) ?? null;
+    const runningModel = models.find((m) => isDownloadActive(m.status) || isDownloadActive(downloads[m.id]?.status))
+      ?? (activeDownloadId
+        ? models.find((m) => m.id === activeDownloadId) ?? { id: activeDownloadId, label: activeDownloadId }
+        : null);
     const recommendedModel = selectedModel ?? models.find((m) => m.recommended) ?? models[0] ?? null;
 
     let status = "missing";

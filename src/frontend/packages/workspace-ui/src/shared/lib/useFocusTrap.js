@@ -18,6 +18,9 @@ const FOCUSABLE_SELECTOR = [
  *    dialog has no fields (so a form opens ready to type, not on its close button).
  *    Pass `{ focusFirstField: false }` for panels that are not text-entry forms:
  *    focus lands on the container so a phone keyboard does not open on its own.
+ *    Pass `initialFocusSelector` to focus a specific element instead (e.g. the
+ *    element carrying `role="dialog"`), which avoids scrolling a tall panel to a
+ *    deep field while still giving screen readers the dialog's accessible name.
  *  - Tab / Shift+Tab cycle within the container (WCAG 2.4.3 Focus Order).
  *  - On deactivate: restores focus to the trigger (WCAG 2.4.11).
  *
@@ -26,8 +29,9 @@ const FOCUSABLE_SELECTOR = [
  *
  * @param {React.RefObject<HTMLElement>} containerRef - ref to the dialog container
  * @param {boolean} active - whether the trap should be engaged
+ * @param {{ focusFirstField?: boolean, initialFocusSelector?: string }} [options]
  */
-export function useFocusTrap(containerRef, active, { focusFirstField = true } = {}) {
+export function useFocusTrap(containerRef, active, { focusFirstField = true, initialFocusSelector = null } = {}) {
   const previouslyFocused = useRef(null);
 
   useEffect(() => {
@@ -54,7 +58,19 @@ export function useFocusTrap(containerRef, active, { focusFirstField = true } = 
     const firstField = focusFirstField
       ? initial.find((el) => el.matches('input:not([type="checkbox"]):not([type="radio"]),textarea,select'))
       : null;
-    if (!focusFirstField || initial.length === 0) {
+    const preferredTarget = initialFocusSelector
+      ? container.querySelector(initialFocusSelector)
+      : null;
+    if (preferredTarget && typeof preferredTarget.focus === "function") {
+      // The dialog surface is usually not natively focusable; tabindex="-1" makes it a
+      // programmatic focus target without adding it to the Tab order.
+      if (!preferredTarget.matches('a[href],button,input,select,textarea,[tabindex]')) {
+        preferredTarget.setAttribute("tabindex", "-1");
+      }
+      // preventScroll matters: the surface sits at the top of the scroll container, and a
+      // deep first field (e.g. the setup tab's API root input) would scroll the heading away.
+      preferredTarget.focus({ preventScroll: true });
+    } else if (!focusFirstField || initial.length === 0) {
       container.setAttribute("tabindex", "-1");
       container.focus();
     } else {
@@ -62,7 +78,7 @@ export function useFocusTrap(containerRef, active, { focusFirstField = true } = 
     }
 
     function handleKeyDown(event) {
-      if (event.key !== "Tab") {
+      if (event.key !== "Tab" || event.defaultPrevented) {
         return;
       }
       const items = getFocusables();
@@ -72,10 +88,25 @@ export function useFocusTrap(containerRef, active, { focusFirstField = true } = 
       }
       const first = items[0];
       const last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const activeElement = document.activeElement;
+      // Focus parked on a programmatic surface (the dialog wrapper, a
+      // tabindex="-1" scroller/dialog card) is outside the tab cycle: without
+      // this, Shift+Tab's default action walks out of the modal.
+      const onProgrammaticSurface = activeElement?.getAttribute?.("tabindex") === "-1";
+      if (
+        activeElement === container
+        || activeElement === preferredTarget
+        || onProgrammaticSurface
+        || !container.contains(activeElement)
+      ) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && activeElement === first) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (!event.shiftKey && activeElement === last) {
         event.preventDefault();
         first.focus();
       }

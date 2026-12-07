@@ -75,9 +75,16 @@ export function WorkspaceNativeSubtitleSettings({
       pointerStartedInsideRef.current = false;
     };
     const dismissOnEscape = (event) => {
-      if (event.key === "Escape") {
-        setOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
       }
+      // This popover is the topmost layer while open: consume the key so a
+      // dialog/drawer underneath does not also close, and put focus back on
+      // the gear that opened it.
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus?.();
     };
     window.addEventListener("pointerdown", recordPointerStart);
     window.addEventListener("pointerup", dismissAfterOutsideClick);

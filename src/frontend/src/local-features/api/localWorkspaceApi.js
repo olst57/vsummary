@@ -99,7 +99,7 @@ async function loadAsrApiKey() {
   return typeof payload.asr_api_key === "string" ? payload.asr_api_key : "";
 }
 
-async function updateWorkspaceSettings(settings) {
+async function updateWorkspaceSettings(settings, { includeAsrApiKey = false } = {}) {
   const payload = await fetchJson("/api/settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -112,7 +112,10 @@ async function updateWorkspaceSettings(settings) {
       transcription_mode: settings.transcriptionMode,
       asr_cloud_model: settings.asrCloudModel,
       asr_base_url: settings.asrBaseUrl,
-      asr_api_key: settings.asrApiKey && settings.asrApiKey.trim() ? settings.asrApiKey : null,
+      // Only the explicit 保存 action may write the secret. Implicit saves
+      // (theme changes, model-download completion, base-URL blur) must send
+      // null so a half-typed draft can never overwrite the stored key.
+      asr_api_key: includeAsrApiKey && settings.asrApiKey && settings.asrApiKey.trim() ? settings.asrApiKey : null,
       rag_embedding_device: settings.ragEmbeddingDevice,
       rag_max_hits: settings.ragMaxHits,
       rag_rerank_enabled: settings.ragRerankEnabled,
@@ -138,7 +141,7 @@ async function updateWorkspaceSettings(settings) {
   return toWorkspaceSettings(payload);
 }
 
-async function updateProviderSettings(settings) {
+async function updateProviderSettings(settings, { includeApiKey = false } = {}) {
   const payload = await fetchJson("/api/provider-settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -146,7 +149,10 @@ async function updateProviderSettings(settings) {
       llm_provider: settings.llmProvider,
       openai_base_url: settings.openaiBaseUrl,
       openai_model: settings.openaiModel,
-      openai_api_key: settings.openaiApiKey.trim() ? settings.openaiApiKey : null,
+      // Only the explicit 保存 Key action writes the secret. Blur-saves of the
+      // base URL / model / HF mirror and provider switches must not persist a
+      // partial draft over a working key.
+      openai_api_key: includeApiKey && settings.openaiApiKey.trim() ? settings.openaiApiKey : null,
       hf_endpoint: settings.hfEndpoint,
     }),
   });
