@@ -4,19 +4,24 @@ import { X } from "lucide-react";
 
 import { WorkspaceChatPanel } from "./WorkspaceChatPanel";
 
-export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = false, ...chatPanelProps }) {
+export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = false, escapeDisabled = false, ...chatPanelProps }) {
   useEffect(() => {
     if (!isOpen) {
       return undefined;
     }
     function handleKey(event) {
-      if (event.key === "Escape") {
-        onClose();
+      if (event.key !== "Escape" || event.defaultPrevented || escapeDisabled) {
+        return;
       }
+      // The drawer is a layer of its own: consume Escape so no lower handler
+      // (and no host-level shortcut) closes something else at the same time.
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, escapeDisabled]);
 
   function beginResize(startEvent) {
     startEvent.preventDefault();

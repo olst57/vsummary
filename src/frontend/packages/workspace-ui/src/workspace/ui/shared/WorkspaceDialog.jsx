@@ -20,7 +20,7 @@ export function WorkspaceDialog({
     onPointerUp={event=>{if(backdrop.current&&event.target===event.currentTarget&&!pending)onClose?.();backdrop.current=false;}}>
     <Panel ref={ref} role="dialog" aria-modal="true" aria-labelledby={id} initial={{opacity:0,scale:0.96,y:12}} animate={{opacity:1,scale:1,y:0}} exit={{opacity:0,scale:0.96,y:12}}
       transition={{type:'spring',stiffness:360,damping:28}} className={twMerge('workspace-panel relative w-full max-w-md rounded-4xl border p-6 shadow-2xl',className)}
-      onKeyDown={event=>{if(event.key==='Escape'&&!pending){event.preventDefault();onClose?.();}}}
+      onKeyDown={event=>{if(event.key==='Escape'&&!pending){event.preventDefault();event.stopPropagation();onClose?.();}}}
       onSubmit={onSubmit?event=>{event.preventDefault();if(!pending)onSubmit(event);}:undefined}>
       {showClose&&onClose&&<button type="button" onClick={onClose} disabled={pending} aria-label={closeLabel} className="absolute right-4 top-4 rounded-xl p-2 text-faint transition-colors hover:bg-soft disabled:opacity-50"><X size={18}/></button>}
       {header!==undefined?<><h3 id={id} className="sr-only">{title}</h3>{header}</>:<div className={twMerge('flex items-start gap-4',showClose&&onClose&&align!=='center'&&'pr-8',align==='center'&&'flex-col items-center text-center',headerClassName)}>{icon&&<div className={twMerge('flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-accent/20 bg-accent/10 text-accent',iconClassName)}>{icon}</div>}

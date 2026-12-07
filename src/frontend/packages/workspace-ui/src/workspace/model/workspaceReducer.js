@@ -86,6 +86,141 @@ function isActiveDownloadStatus(status) {
   return status === "running" || status === "cancelling";
 }
 
+/**
+ * Progress only moves forward while one download is active. A 1s poll can
+ * report `null` (not started reporting yet) or an older percentage than the
+ * live SSE stream; neither may wipe or rewind the bar.
+ */
+function mergeDownloadProgress(previous, incoming) {
+  const previousProgress = typeof previous === "number" ? previous : null;
+  const incomingProgress = typeof incoming === "number" ? incoming : null;
+  if (previousProgress == null) return incomingProgress;
+  if (incomingProgress == null) return previousProgress;
+  return Math.max(previousProgress, incomingProgress);
+}
+
+/**
+ * Merge a fresh `faster_whisper_models_loaded` poll into the live per-model
+ * download map.
+ *
+ * The poll is a snapshot taken before the SSE event may have arrived, so it
+ * regularly lags: `progress: null` while the live stream is at 40%, or
+ * `status: "running"` after the user already asked to cancel. Throwing the
+ * poll away and keeping the local entry in those cases is what keeps the
+ * progress bar and the cancel button honest. Entries the server reports as
+ * downloaded are dropped (the download really finished), and failures stay
+ * outside the map exactly as before.
+ */
+function mergeFasterWhisperDownloads(previousDownloadsById, previousDownloadingModelId, models) {
+  const polledById = new Map(
+    (Array.isArray(models) ? models : []).map((model) => [model.id, model]),
+  );
+  const previousById = previousDownloadsById ?? {};
+  const merged = {};
+  const ids = new Set([...Object.keys(previousById), ...polledById.keys()]);
+
+  for (const id of ids) {
+    const previous = previousById[id];
+    const polledModel = polledById.get(id);
+    if (polledModel?.downloaded === true) {
+      // The model list is authoritative once the model is on disk.
+      continue;
+    }
+    const polled = polledModel && isActiveDownloadStatus(polledModel.status)
+      ? { status: polledModel.status, progress: polledModel.progress }
+      : null;
+    const previousActive = isActiveDownloadStatus(previous?.status);
+
+    if (polled && previousActive) {
+      merged[id] = {
+        // A local cancel request is newer than the poll's "running".
+        status: previous.status === "cancelling" || polled.status === "cancelling" ? "cancelling" : "running",
+        progress: mergeDownloadProgress(previous.progress, polled.progress),
+        error: null,
+      };
+    } else if (polled) {
+      merged[id] = {
+        status: polled.status,
+        progress: mergeDownloadProgress(null, polled.progress),
+        error: null,
+      };
+    } else if (previousActive) {
+      // The poll has not caught up with the live start/progress event yet.
+      merged[id] = previous;
+    }
+  }
+
+  const activeIds = Object.keys(merged).filter((id) => isActiveDownloadStatus(merged[id]?.status));
+  const downloadingModelId = previousDownloadingModelId && activeIds.includes(previousDownloadingModelId)
+    ? previousDownloadingModelId
+    : activeIds[0] ?? null;
+  const primary = downloadingModelId ? merged[downloadingModelId] : null;
+  return {
+    modelDownloadsById: merged,
+    downloadingModelId,
+    modelDownloadStatus: primary?.status ?? null,
+    modelDownloadProgress: primary?.progress ?? null,
+  };
+}
+
+/**
+ * Merge a `rag_models_loaded` poll into the live RAG model list. Same lag
+ * problem as the ASR models: a poll can carry `progress: null` or an older
+ * percentage (and `"running"` after a local cancel) for a model that is still
+ * downloading here. Keep the live status/progress/detail until the server
+ * reports the model downloaded or a terminal status.
+ */
+function mergeRagModels(previousModels, models) {
+  const previousByKey = new Map(
+    (Array.isArray(previousModels) ? previousModels : []).map((model) => [model.key, model]),
+  );
+  return (Array.isArray(models) ? models : []).map((polled) => {
+    const previous = previousByKey.get(polled.key);
+    if (!previous) {
+      return polled;
+    }
+    if (isTerminalDownloadStatus(previous.status) && previous.status !== "failed" && isActiveDownloadStatus(polled.status)) {
+      // A local completion/cancellation is newer than this in-flight poll.
+      return previous;
+    }
+    if (!isActiveDownloadStatus(previous.status)) {
+      return polled;
+    }
+    if (polled.downloaded === true || isTerminalDownloadStatus(polled.status)) {
+      return polled;
+    }
+    return {
+      ...polled,
+      status: previous.status === "cancelling" || polled.status === "cancelling" ? "cancelling" : "running",
+      progress: mergeDownloadProgress(previous.progress, polled.progress),
+      detail: previous.detail ?? polled.detail ?? null,
+    };
+  });
+}
+
+/**
+ * Project the live download map onto the model list so health checks and the
+ * settings rows agree immediately after a start/cancel/progress event, before
+ * the next poll.
+ */
+function syncFasterWhisperModelDownloads(models, modelDownloadsById) {
+  if (!Array.isArray(models)) {
+    return models;
+  }
+  return models.map((model) => {
+    const download = modelDownloadsById?.[model.id];
+    if (!download) {
+      return model;
+    }
+    return {
+      ...model,
+      status: download.status,
+      progress: download.progress ?? model.progress ?? null,
+      error: download.error ?? model.error ?? null,
+    };
+  });
+}
+
 function restoreLinkedDownloadStatus(video) {
   return {
     ...video,
@@ -169,6 +304,35 @@ function isStaleSeriesRunAction(state, action) {
 
 export { createInitialWorkspaceState };
 
+/**
+ * A provider-settings save/reload must never discard a key the user has typed
+ * but not saved yet. Server payloads always carry an empty `openaiApiKey` /
+ * `asrApiKey` (the secret is only exposed through the explicit reveal APIs),
+ * so merging them verbatim would wipe an in-progress draft whenever an
+ * unrelated auto-save response lands. `preserveDrafts` keeps a draft while
+ * still applying every persisted flag (hasOpenaiApiKey, masked value, base
+ * URL, model, ...). Pass `true` to preserve both key drafts, or an object such
+ * as `{ openaiApiKey: true }` when only one key was untouched by the request.
+ */
+function mergeSettingsKeepingDrafts(currentUi, settings, preserveDrafts) {
+  const incoming = settings && typeof settings === "object" ? settings : {};
+  const merged = {
+    ...currentUi,
+    ...incoming,
+  };
+  if (preserveDrafts) {
+    const preserveOpenai = preserveDrafts === true || preserveDrafts.openaiApiKey === true;
+    const preserveAsr = preserveDrafts === true || preserveDrafts.asrApiKey === true;
+    if (preserveOpenai) {
+      merged.openaiApiKey = currentUi.openaiApiKey || incoming.openaiApiKey || "";
+    }
+    if (preserveAsr) {
+      merged.asrApiKey = currentUi.asrApiKey || incoming.asrApiKey || "";
+    }
+  }
+  return normalizeUiSettings(merged);
+}
+
 function reconcileDurableProgress(state, action) {
   const existing = state.generationTasksByKey?.[action.taskKey];
   if (!action.jobId || action.jobId !== existing?.jobId) return action;
@@ -204,10 +368,7 @@ export function workspaceReducer(state, action) {
     case "workspace_settings_loaded":
       return {
         ...state,
-        ui: normalizeUiSettings({
-          ...state.ui,
-          ...action.settings,
-        }),
+        ui: mergeSettingsKeepingDrafts(state.ui, action.settings, action.preserveDrafts),
       };
     case "workspace_setting_edited":
       return {
@@ -220,10 +381,7 @@ export function workspaceReducer(state, action) {
     case "provider_settings_loaded":
       return {
         ...state,
-        ui: normalizeUiSettings({
-          ...state.ui,
-          ...action.settings,
-        }),
+        ui: mergeSettingsKeepingDrafts(state.ui, action.settings, action.preserveDrafts),
       };
     case "provider_usage_loading_started":
       return {
@@ -271,6 +429,7 @@ export function workspaceReducer(state, action) {
         modelDownloadProgress: 0,
         modelDownloadErrorModelId: null,
         modelDownloadError: null,
+        fasterWhisperModels: syncFasterWhisperModelDownloads(state.fasterWhisperModels, modelDownloadsById),
         fasterWhisperModelsLoading: false,
         error: "",
       };
@@ -291,6 +450,7 @@ export function workspaceReducer(state, action) {
         modelDownloadProgress: typeof currentDownload.progress === "number" ? currentDownload.progress : state.modelDownloadProgress,
         modelDownloadErrorModelId: null,
         modelDownloadError: null,
+        fasterWhisperModels: syncFasterWhisperModelDownloads(state.fasterWhisperModels, modelDownloadsById),
       };
       }
     case "faster_whisper_model_download_progress_updated":
@@ -305,14 +465,44 @@ export function workspaceReducer(state, action) {
               progress,
               error: null,
             });
+        // Keep the model list in step with the live stream so the setup health
+        // card does not keep saying "missing" until the next poll, and so a
+        // completed/cancelled job stops showing as running immediately.
+        const fasterWhisperModels = Array.isArray(state.fasterWhisperModels)
+          ? state.fasterWhisperModels.map((model) => {
+              if (model.id !== action.modelId) {
+                return model;
+              }
+              if (isTerminal) {
+                return {
+                  ...model,
+                  status: status === "completed" ? "idle" : status,
+                  progress: status === "completed" ? 100 : null,
+                  error: null,
+                };
+              }
+              return {
+                ...model,
+                status: status ?? model.status,
+                progress: progress == null ? model.progress ?? null : progress,
+                error: null,
+              };
+            })
+          : state.fasterWhisperModels;
         return {
         ...state,
         modelDownloadsById,
         downloadingModelId: isTerminal ? null : action.modelId,
         modelDownloadStatus: isTerminal ? null : status,
-        modelDownloadProgress: isTerminal ? null : progress,
+        modelDownloadProgress: isTerminal
+          ? null
+          : mergeDownloadProgress(
+              state.modelDownloadsById?.[action.modelId]?.progress ?? state.modelDownloadProgress,
+              progress,
+            ),
         modelDownloadErrorModelId: null,
         modelDownloadError: null,
+        fasterWhisperModels,
       };
       }
     case "faster_whisper_model_download_failed":
@@ -330,6 +520,13 @@ export function workspaceReducer(state, action) {
         modelDownloadProgress: null,
         modelDownloadErrorModelId: action.modelId,
         modelDownloadError: action.message,
+        fasterWhisperModels: Array.isArray(state.fasterWhisperModels)
+          ? state.fasterWhisperModels.map((model) => (
+              model.id === action.modelId
+                ? { ...model, status: "failed", progress: null, error: action.message }
+                : model
+            ))
+          : state.fasterWhisperModels,
         fasterWhisperModelsLoading: false,
       };
       }
@@ -354,30 +551,23 @@ export function workspaceReducer(state, action) {
       }
     case "faster_whisper_models_loaded":
       {
-        const refreshedDownloadsById = Object.fromEntries(
-          action.models
-            .filter((model) => isActiveDownloadStatus(model.status))
-            .map((model) => [model.id, {
-              status: model.status,
-              progress: typeof model.progress === "number" ? model.progress : null,
-              error: null,
-            }]),
-        );
-        const runningDownloadsById = Object.fromEntries(
-          Object.entries(state.modelDownloadsById ?? {})
-            .filter(([, download]) => isActiveDownloadStatus(download?.status)),
+        // The 1s poll is a lagging snapshot: it can report `progress: null` or
+        // an older percentage than the live SSE stream, and `"running"` even
+        // after the user pressed cancel. Merge instead of overwrite, then
+        // derive the scalar download fields from whatever is still active.
+        const mergedDownloads = mergeFasterWhisperDownloads(
+          state.modelDownloadsById,
+          state.downloadingModelId,
+          action.models,
         );
       return {
         ...state,
-        fasterWhisperModels: action.models,
+        fasterWhisperModels: syncFasterWhisperModelDownloads(action.models, mergedDownloads.modelDownloadsById),
         fasterWhisperModelsLoading: false,
-        downloadingModelId: null,
-        modelDownloadsById: {
-          ...runningDownloadsById,
-          ...refreshedDownloadsById,
-        },
-        modelDownloadStatus: null,
-        modelDownloadProgress: null,
+        modelDownloadsById: mergedDownloads.modelDownloadsById,
+        downloadingModelId: mergedDownloads.downloadingModelId,
+        modelDownloadStatus: mergedDownloads.modelDownloadStatus,
+        modelDownloadProgress: mergedDownloads.modelDownloadProgress,
         modelDownloadErrorModelId: null,
         modelDownloadError: null,
       };
@@ -471,12 +661,16 @@ export function workspaceReducer(state, action) {
       };
     case "rag_models_loaded":
       {
-        const downloadingRagModelKeys = action.models
+        // Same lagging-poll problem as the ASR list: keep local status,
+        // monotonic progress and the live detail for models still downloading
+        // here, instead of letting the poll rewind them to `null`.
+        const ragModels = mergeRagModels(state.ragModels, action.models);
+        const downloadingRagModelKeys = ragModels
           .filter((model) => isActiveDownloadStatus(model.status))
           .map((model) => model.key);
       return {
         ...state,
-        ragModels: action.models,
+        ragModels,
         ragModelsLoading: false,
         downloadingRagModelKeys,
         downloadingRagModelKey: resolveDownloadingKey(downloadingRagModelKeys),

@@ -1,5 +1,6 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Captions, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
 import { WorkspaceVideoScopePane } from "./WorkspaceVideoScopePane";
@@ -125,8 +126,25 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const usageModalRef = useRef(null);
   // Engage focus trap on open modals so keyboard users stay inside
   // (WCAG 2.4.3 Focus Order) and focus returns to the trigger on close.
-  useFocusTrap(settingsModalRef, state.settingsPanelOpen);
+  // The Control Center is a tall, multi-tab panel, not a single text-entry
+  // form: focusing its first input on open scrolls short viewports past the
+  // "快速配置与健康检查" heading and leaves the base-URL field in a blur-save
+  // state that used to overwrite a typed API key. Park focus on the dialog
+  // surface instead; the trap still keeps Tab inside.
+  useFocusTrap(settingsModalRef, state.settingsPanelOpen, {
+    focusFirstField: false,
+    initialFocusSelector: '[role="dialog"]',
+  });
   useFocusTrap(usageModalRef, state.usagePageOpen, { focusFirstField: false });
+  // Any top-level surface owns the screen. While one is open the workspace
+  // shell underneath must be inert (unclickable, unfocusable, unannounced) and
+  // any save/test error banner moves to the top layer so a validation failure
+  // triggered inside Settings/Usage/Import is still visible and dismissible.
+  const anyModalOpen = state.settingsPanelOpen
+    || state.usagePageOpen
+    || Boolean(importModalState)
+    || pendingDelete != null
+    || pendingRename != null;
   const isPlaygroundHome = isPlaygroundSeries(activeSeries) && !selectedVideo;
   const chatScopeActive = selectedContextType === "series" || selectedContextType === "video";
   const hasRightPane = Boolean(activeSeries);
@@ -534,7 +552,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   }
 
   return (
-    <div ref={containerRef} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-4 md:gap-4 text-strong transition-colors">
+    <div ref={containerRef} inert={anyModalOpen ? true : undefined} aria-hidden={anyModalOpen ? "true" : undefined} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-4 md:gap-4 text-strong transition-colors">
       {/* Left Sidebar: the open series' videos. The home page is a full-width grid of series instead. */}
       {activeSeries ? (<>
       <aside
@@ -685,23 +703,11 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           chatDrawerOpen={chatScopeActive && chat.drawerOpen}
         />
 
-        {visibleError && (
-          <div role="alert" className="mx-6 mt-3 flex items-start justify-between gap-4 rounded-xl border border-danger/40 bg-danger-subtle px-4 py-3 text-sm text-danger flex-shrink-0 relative z-20">
-            <div className="min-w-0 flex-1 break-words">
-              {visibleError}
-            </div>
-            {typeof actions.clearError === "function" ? (
-              <button
-                type="button"
-                onClick={actions.clearError}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-danger-muted transition-colors hover:bg-danger-subtle hover:text-danger"
-                title="关闭错误提示"
-                aria-label="关闭错误提示"
-              >
-                <X size={16} />
-              </button>
-            ) : null}
-          </div>
+        {visibleError && !anyModalOpen && (
+          <WorkspaceErrorBanner
+            message={visibleError}
+            onDismiss={typeof actions.clearError === "function" ? actions.clearError : null}
+          />
         )}
 
         {activeSeries && !isPlaygroundHome && (isNarrow || !isSidebarOpen) ? (
@@ -797,61 +803,79 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
         </div>
 
         {/* Settings Overlay */}
-        <AnimatePresence>
-          {state.settingsPanelOpen && SettingsPanel && (
-            <motion.div
-              ref={settingsModalRef}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  actions.closeSettingsPanel();
-                }
-              }}
-              className="absolute inset-0 z-50 bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
-            >
-              <Suspense fallback={<WorkspaceModalLoadingState />}>
-                <SettingsPanel page={page} />
-              </Suspense>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {SettingsPanel ? createPortal(
+          <AnimatePresence>
+            {state.settingsPanelOpen && (
+              <motion.div
+                ref={settingsModalRef}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !event.defaultPrevented) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    actions.closeSettingsPanel();
+                  }
+                }}
+                className="fixed inset-0 z-[60] bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
+              >
+                <Suspense fallback={<WorkspaceModalLoadingState />}>
+                  <SettingsPanel page={page} />
+                </Suspense>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        ) : null}
 
         {/* Usage Overlay */}
-        <AnimatePresence>
-          {state.usagePageOpen && UsagePanel && (
-            <motion.div
-              ref={usageModalRef}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  actions.closeUsagePage();
-                }
-              }}
-              className="absolute inset-0 z-50 bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
-            >
-              <Suspense fallback={<WorkspaceModalLoadingState />}>
-                <UsagePanel page={page} />
-              </Suspense>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {UsagePanel ? createPortal(
+          <AnimatePresence>
+            {state.usagePageOpen && (
+              <motion.div
+                ref={usageModalRef}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !event.defaultPrevented) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    actions.closeUsagePage();
+                  }
+                }}
+                className="fixed inset-0 z-[60] bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
+              >
+                <Suspense fallback={<WorkspaceModalLoadingState />}>
+                  <UsagePanel page={page} />
+                </Suspense>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        ) : null}
       </main>
 
       {chatScopeActive ? <ChatDrawer
         isOpen={chat.drawerOpen}
+        escapeDisabled={anyModalOpen}
         onClose={chat.closeDrawer}
         width={layout.chatDrawerWidth}
         onWidthChange={updateChatDrawerWidth}
         {...chatPanelProps}
       /> : null}
+
+      {visibleError && anyModalOpen ? createPortal(
+        <WorkspaceErrorBanner
+          floating
+          message={visibleError}
+          onDismiss={typeof actions.clearError === "function" ? actions.clearError : null}
+        />,
+        document.body,
+      ) : null}
 
       {importModalState && ImportPanel && (
         <ImportPanel request={importModalState} page={page} onClose={() => setImportModalState(null)} />
@@ -913,6 +937,32 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           }
         }}
       />
+    </div>
+  );
+}
+
+function WorkspaceErrorBanner({ message, onDismiss = null, floating = false }) {
+  return (
+    <div
+      role="alert"
+      className={floating
+        ? "fixed left-1/2 top-4 z-[90] flex w-[min(40rem,calc(100vw-2rem))] -translate-x-1/2 items-start justify-between gap-4 rounded-xl border border-danger/40 bg-danger-subtle px-4 py-3 text-sm text-danger shadow-2xl"
+        : "mx-6 mt-3 flex items-start justify-between gap-4 rounded-xl border border-danger/40 bg-danger-subtle px-4 py-3 text-sm text-danger flex-shrink-0 relative z-20"}
+    >
+      <div className="min-w-0 flex-1 break-words">
+        {message}
+      </div>
+      {onDismiss ? (
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-danger-muted transition-colors hover:bg-danger-subtle hover:text-danger"
+          title="关闭错误提示"
+          aria-label="关闭错误提示"
+        >
+          <X size={16} />
+        </button>
+      ) : null}
     </div>
   );
 }

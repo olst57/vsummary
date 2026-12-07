@@ -62,4 +62,74 @@ describe("evaluateLocalSetupHealth", () => {
     expect(health.warningCount).toBe(1);
     expect(health.overallStatus).toBe("warning");
   });
+
+  it("does not count an unsaved API Key draft as configured", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        // Remote endpoint: a loopback URL is keyless by policy and would be
+        // ready regardless of the draft.
+        openaiBaseUrl: "https://api.example.com/v1",
+        openaiModel: "group/hy4-flash",
+        openaiApiKey: "sk-typed-but-not-saved",
+        hasOpenaiApiKey: false,
+        openaiApiKeyMasked: "",
+        asrProvider: "faster_whisper",
+        asrModelQuality: "medium",
+        reasoningEffort: "none",
+      },
+      fasterWhisperModels: [{ id: "medium", label: "Medium", downloaded: true }],
+      ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: true }],
+    });
+
+    const llm = health.requiredItems.find((item) => item.id === "llm");
+    expect(llm.status).toBe("missing");
+    expect(llm.missingParts).toEqual(["API Key"]);
+    expect(health.missingRequiredCount).toBe(1);
+    expect(health.readyRequiredCount).toBe(2);
+    expect(health.allRequiredReady).toBe(false);
+  });
+
+  it("counts a persisted (masked) API Key as configured", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiBaseUrl: "http://127.0.0.1:3425/v1",
+        openaiModel: "group/hy4-flash",
+        openaiApiKey: "",
+        hasOpenaiApiKey: true,
+        openaiApiKeyMasked: "sk-...abcd",
+        asrProvider: "faster_whisper",
+        asrModelQuality: "medium",
+        reasoningEffort: "none",
+      },
+      fasterWhisperModels: [{ id: "medium", label: "Medium", downloaded: true }],
+      ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: true }],
+    });
+
+    expect(health.requiredItems.find((item) => item.id === "llm").status).toBe("ready");
+    expect(health.allRequiredReady).toBe(true);
+  });
+
+  it("does not count an unsaved Aliyun ASR Key draft as configured", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiBaseUrl: "https://api.example.com/v1",
+        openaiModel: "gpt-4o-mini",
+        hasOpenaiApiKey: true,
+        asrProvider: "aliyun_bailian",
+        asrCloudModel: "paraformer-v2",
+        asrApiKey: "sk-asr-draft",
+        hasAsrApiKey: false,
+        asrApiKeyMasked: "",
+        reasoningEffort: "none",
+      },
+      ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: true }],
+    });
+
+    const asr = health.requiredItems.find((item) => item.id === "asr");
+    expect(asr.status).toBe("missing");
+    expect(health.missingRequiredCount).toBe(1);
+  });
 });

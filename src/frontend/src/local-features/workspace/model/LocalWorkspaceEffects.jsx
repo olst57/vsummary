@@ -100,7 +100,7 @@ export function createLocalWorkspaceEffects(api) {
       loadWorkspaceSettings()
         .then((settings) => {
           if (!cancelled) {
-            dispatch({ type: "workspace_settings_loaded", settings });
+            dispatch({ type: "workspace_settings_loaded", settings, preserveDrafts: true });
           }
         })
         .catch((error) => {
@@ -126,7 +126,7 @@ export function createLocalWorkspaceEffects(api) {
       loadProviderSettings()
         .then((settings) => {
           if (!cancelled) {
-            dispatch({ type: "provider_settings_loaded", settings });
+            dispatch({ type: "provider_settings_loaded", settings, preserveDrafts: true });
           }
         })
         .catch((error) => {
