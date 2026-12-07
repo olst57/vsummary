@@ -674,6 +674,11 @@ function Invoke-CondaUnpack {
 function Test-PackagedRuntime {
     param([string]$PackageRoot)
 
+    $frontendIndex = Join-Path $PackageRoot "src\frontend\dist\index.html"
+    if (-not (Test-Path -LiteralPath $frontendIndex -PathType Leaf)) {
+        throw "Packaged frontend is missing: $frontendIndex. Build it with 'npm --prefix src/frontend run build' before packaging."
+    }
+
     $runtimePython = Join-Path $PackageRoot "runtime\python.exe"
     $smokeScriptPath = Join-Path ([System.IO.Path]::GetTempPath()) ("vsummary-packaged-runtime-smoke-" + [System.Guid]::NewGuid().ToString("N") + ".py")
     $script = @'
@@ -686,13 +691,19 @@ os.chdir(root)
 os.environ["HF_HOME"] = str(root / "data" / "huggingface")
 os.environ["HUGGINGFACE_HUB_CACHE"] = str(root / "data" / "huggingface" / "hub")
 sys.path.insert(0, str(root / "src"))
-from backend.api.http.app import create_app
+from backend.local.http.app import create_app
 
 class DummyContainer:
     def __init__(self, root_dir):
         self.root_dir = root_dir
 
 app = create_app(container=DummyContainer(root))
+paths = {getattr(route, "path", "") for route in app.routes}
+if "/" not in paths:
+    raise SystemExit(
+        "packaged app did not register the frontend '/' route; "
+        "src/frontend/dist/index.html is missing or unreadable"
+    )
 print(app.title)
 '@
 
@@ -817,6 +828,10 @@ function Build-AppPackage {
     Ensure-Directory -Path $appRoot
 
     Copy-AppFiles -DestinationRoot $appRoot
+    $frontendIndex = Join-Path $FrontendDistDir "index.html"
+    if (-not (Test-Path -LiteralPath $frontendIndex -PathType Leaf)) {
+        throw "Frontend build output is missing: $frontendIndex. Run 'npm --prefix src/frontend run build' before packaging."
+    }
     Copy-DirectoryIfExists -Source $FrontendDistDir -Destination (Join-Path $appRoot "src\frontend\dist")
     Copy-DirectoryIfExists -Source (Join-Path $RepoRoot "extensions") -Destination (Join-Path $appRoot "extensions")
     Set-Content -LiteralPath (Join-Path $appRoot "start.bat") -Value (Render-StartScript) -Encoding ASCII

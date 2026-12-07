@@ -221,6 +221,7 @@ func run() error {
 		DownloadsDir:       config.Subdir(opts.DataRoot, "downloads"),
 		NoTray:             opts.NoTray,
 		LaunchBackend:      opts.Mode == config.ModeLaunchBackend,
+		BackendModule:      opts.BackendModule,
 		ExitAfter:          opts.ExitAfter,
 		Log:                log,
 		NewSupervisor:      newSupervisor,

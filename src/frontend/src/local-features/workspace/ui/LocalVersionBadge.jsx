@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { desktopBridge as defaultDesktopBridge } from "../../desktop/desktopBridge";
 
 /**
  * Toolbar pill showing the running build, with a status dot when an update is
@@ -6,30 +7,73 @@ import { useEffect, useState } from "react";
  * health badge; colors come from semantic tokens only, with no per-component
  * dark-mode overrides, so light and dark themes stay in sync with
  * `tailwind.colors.js`.
+ *
+ * The badge starts in a neutral loading state. It only says "Source" when the
+ * API actually reports a source installation: a failed/offline update check
+ * must never mislabel a Pack install as source code.
  */
-export function LocalVersionBadge({ api, onOpenUpdate }) {
-  const [versionStatus, setVersionStatus] = useState({ version: "Source", state: "source" });
+export function LocalVersionBadge({ api, onOpenUpdate, bridge = defaultDesktopBridge }) {
+  const [versionStatus, setVersionStatus] = useState({ version: "", state: "loading" });
 
   useEffect(() => {
     let live = true;
-    api.loadApplicationUpdateStatus().then((status) => {
-      if (!live) {
-        return;
+
+    const resolveCheckFailure = async () => {
+      // The desktop shell knows its own build even when the update endpoint is
+      // unreachable (offline, or a 503 while the manifest fetch fails).
+      try {
+        const isDesktop = typeof bridge?.isDesktop === "function" && bridge.isDesktop();
+        if (isDesktop && typeof bridge?.getRuntimeInfo === "function") {
+          const info = await bridge.getRuntimeInfo();
+          const version = typeof info?.version === "string" ? info.version.trim() : "";
+          if (version) {
+            return { version, state: "offline" };
+          }
+        }
+      } catch {
+        // Fall through to the unavailable state; the badge must stay truthful.
       }
-      setVersionStatus({
-        version: status.installationKind === "source" ? "Source" : status.currentVersion,
-        state: status.updateAvailable ? "available" : status.installationKind === "source" ? "source" : "current",
+      return { version: "", state: "unavailable" };
+    };
+
+    // Promise.resolve() also turns a synchronous throw from the API client
+    // into a rejection, so the failure path is always handled.
+    Promise.resolve()
+      .then(() => api.loadApplicationUpdateStatus())
+      .then((status) => {
+        if (!live) {
+          return;
+        }
+        const isSource = status?.installationKind === "source";
+        setVersionStatus({
+          version: isSource ? "Source" : (status?.currentVersion ?? ""),
+          state: status?.updateAvailable ? "available" : isSource ? "source" : "current",
+        });
+      })
+      .catch(async () => {
+        const fallback = await resolveCheckFailure();
+        if (live) {
+          setVersionStatus(fallback);
+        }
       });
-    });
+
     return () => {
       live = false;
     };
-  }, [api]);
+  }, [api, bridge]);
 
   const hasUpdate = versionStatus.state === "available";
   const idleTitle = versionStatus.state === "source"
     ? "当前为源码运行模式，不参与版本更新检查"
-    : `当前已是最新版本 ${versionStatus.version}`;
+    : versionStatus.state === "offline"
+      ? `无法检查更新，当前版本 ${versionStatus.version}`
+      : `当前已是最新版本 ${versionStatus.version}`;
+
+  // Loading and unavailable states have no truthful version to show; an
+  // empty capsule would be worse than none.
+  if (!versionStatus.version) {
+    return null;
+  }
 
   return (
     <div className="relative flex items-center gap-1">

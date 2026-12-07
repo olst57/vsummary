@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 
 	"vsummary/desktop/internal/config"
 )
@@ -870,4 +875,225 @@ func TestQuitForUpdateLogsRequest(t *testing.T) {
 		}
 	}
 	t.Fatalf("desktop log has no %q line: %v", want, ring.Last(20))
+}
+
+func TestInitialWindowBounds(t *testing.T) {
+	tests := []struct {
+		name                               string
+		workArea                           mygo.Rectangle
+		width, height, minWidth, minHeight int
+	}{
+		{
+			name:     "1080p at 100% keeps the preferred size",
+			workArea: mygo.Rectangle{Width: 1920, Height: 1040},
+			width:    1280, height: 800, minWidth: 960, minHeight: 600,
+		},
+		{
+			name:     "1080p at 150% leaves a margin inside the work area",
+			workArea: mygo.Rectangle{Width: 1280, Height: 688},
+			width:    1256, height: 664, minWidth: 960, minHeight: 600,
+		},
+		{
+			name:     "ultra small display shrinks the minimums with the window",
+			workArea: mygo.Rectangle{Width: 800, Height: 600},
+			width:    776, height: 576, minWidth: 776, minHeight: 576,
+		},
+		{
+			name:     "tiny work area ignores the margin instead of going negative",
+			workArea: mygo.Rectangle{Width: 20, Height: 20},
+			width:    20, height: 20, minWidth: 20, minHeight: 20,
+		},
+		{
+			name:     "unknown work area falls back to the defaults",
+			workArea: mygo.Rectangle{},
+			width:    1280, height: 800, minWidth: 960, minHeight: 600,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			width, height, minWidth, minHeight := initialWindowBounds(tc.workArea)
+			if width != tc.width || height != tc.height || minWidth != tc.minWidth || minHeight != tc.minHeight {
+				t.Fatalf("initialWindowBounds(%+v) = (%d, %d, %d, %d), want (%d, %d, %d, %d)",
+					tc.workArea, width, height, minWidth, minHeight,
+					tc.width, tc.height, tc.minWidth, tc.minHeight)
+			}
+			if tc.workArea.Width > 0 && tc.workArea.Height > 0 {
+				if width > tc.workArea.Width || height > tc.workArea.Height {
+					t.Fatalf("window %dx%d exceeds work area %dx%d", width, height, tc.workArea.Width, tc.workArea.Height)
+				}
+				if minWidth > width || minHeight > height {
+					t.Fatalf("minimum %dx%d exceeds window %dx%d", minWidth, minHeight, width, height)
+				}
+			}
+		})
+	}
+}
+
+func TestWindowBackgroundColor(t *testing.T) {
+	if got := windowBackgroundColor(false); got != "#f1f5f9" {
+		t.Errorf("light background = %q, want #f1f5f9", got)
+	}
+	if got := windowBackgroundColor(true); got != "#191d1c" {
+		t.Errorf("dark background = %q, want #191d1c", got)
+	}
+}
+
+func TestOnReadyWithoutWindowQuitsApplication(t *testing.T) {
+	app := New(Options{})
+	app.webViewAvailable = func() bool { return true }
+	app.primaryWorkArea = func() mygo.Rectangle {
+		return mygo.Rectangle{Width: 1920, Height: 1040}
+	}
+	app.isDarkTheme = func() bool { return true }
+	var got mygo.WindowOptions
+	app.newWindow = func(opts mygo.WindowOptions) *mygo.Window {
+		got = opts
+		return nil
+	}
+	quitCalled := make(chan struct{}, 1)
+	app.quitApp = func() { quitCalled <- struct{}{} }
+
+	app.onReady()
+
+	select {
+	case <-quitCalled:
+	case <-time.After(time.Second):
+		t.Fatal("onReady did not quit after NewWindow returned nil")
+	}
+	if !app.quitting.Load() {
+		t.Error("quitting = false, want true after a failed window creation")
+	}
+	select {
+	case <-app.quitCh:
+	default:
+		t.Error("quit channel is still open after a failed window creation")
+	}
+	if got.Width != 1280 || got.Height != 800 {
+		t.Errorf("window size = %dx%d, want 1280x800", got.Width, got.Height)
+	}
+	if got.MinWidth != 960 || got.MinHeight != 600 {
+		t.Errorf("minimum size = %dx%d, want 960x600", got.MinWidth, got.MinHeight)
+	}
+	if got.BackgroundColor != "#191d1c" {
+		t.Errorf("background = %q, want the dark canvas #191d1c", got.BackgroundColor)
+	}
+}
+
+func TestVerifyStartupTargetSkipsFakeBackend(t *testing.T) {
+	app := New(Options{LaunchBackend: true, BackendModule: "fake_backend"})
+	var cause error
+	app.showErrorFn = func(err error) { cause = err }
+
+	// Port 0 is never a valid listener: a probe here would fail if it ran.
+	if !app.verifyStartupTarget("http://127.0.0.1:0/") {
+		t.Fatal("fake_backend must not be probed")
+	}
+	if cause != nil {
+		t.Fatalf("fake_backend produced a startup error: %v", cause)
+	}
+}
+
+func TestVerifyStartupTargetSkipsModesWithoutABackend(t *testing.T) {
+	app := New(Options{LaunchBackend: false, BackendModule: "backend.local.http.app"})
+	var cause error
+	app.showErrorFn = func(err error) { cause = err }
+
+	if !app.verifyStartupTarget("http://127.0.0.1:0/") {
+		t.Fatal("the probe must not run when the shell does not launch a backend")
+	}
+	if cause != nil {
+		t.Fatalf("no-backend mode produced a startup error: %v", cause)
+	}
+}
+
+func TestVerifyStartupTargetAcceptsHealthyPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<!doctype html><title>VSummary</title>"))
+	}))
+	defer server.Close()
+
+	app := New(Options{LaunchBackend: true, BackendModule: "backend.local.http.app"})
+	var cause error
+	app.showErrorFn = func(err error) { cause = err }
+
+	if !app.verifyStartupTarget(server.URL + "/") {
+		t.Fatal("a healthy page must pass the startup probe")
+	}
+	if cause != nil {
+		t.Fatalf("healthy page produced a startup error: %v", cause)
+	}
+}
+
+func TestVerifyStartupTargetReportsMissingFrontendOn404(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(http.NotFound))
+	defer server.Close()
+
+	app := New(Options{LaunchBackend: true, BackendModule: "backend.local.http.app"})
+	app.dropReady = true
+	var cause error
+	app.showErrorFn = func(err error) { cause = err }
+
+	if app.verifyStartupTarget(server.URL + "/") {
+		t.Fatal("a 404 page must fail the startup probe")
+	}
+	if cause == nil {
+		t.Fatal("a 404 page did not route to showError")
+	}
+	for _, want := range []string{"404", "src/frontend/dist/index.html", "npm --prefix src/frontend run build"} {
+		if !strings.Contains(cause.Error(), want) {
+			t.Errorf("error %q does not mention %q", cause, want)
+		}
+	}
+	if app.dropReady {
+		t.Error("showError must reset drop readiness for the retry")
+	}
+}
+
+func TestVerifyStartupTargetReportsOtherHTTPFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	app := New(Options{LaunchBackend: true, BackendModule: "backend.local.http.app"})
+	var cause error
+	app.showErrorFn = func(err error) { cause = err }
+
+	if app.verifyStartupTarget(server.URL + "/") {
+		t.Fatal("an HTTP 500 page must fail the startup probe")
+	}
+	if cause == nil || !strings.Contains(cause.Error(), "HTTP 500") {
+		t.Fatalf("error = %v, want it to mention HTTP 500", cause)
+	}
+}
+
+func TestVerifyStartupTargetReportsUnreachablePage(t *testing.T) {
+	// Ask for a listener and close it: connecting to that address is refused
+	// immediately instead of waiting for a timeout.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+
+	app := New(Options{LaunchBackend: true, BackendModule: "backend.local.http.app"})
+	var cause error
+	app.showErrorFn = func(err error) { cause = err }
+
+	if app.verifyStartupTarget("http://" + addr + "/") {
+		t.Fatal("an unreachable page must fail the startup probe")
+	}
+	if cause == nil {
+		t.Fatal("an unreachable page did not route to showError")
+	}
+	for _, want := range []string{"无法访问启动页面", "src/frontend/dist/index.html"} {
+		if !strings.Contains(cause.Error(), want) {
+			t.Errorf("error %q does not mention %q", cause, want)
+		}
+	}
 }

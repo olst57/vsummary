@@ -46,6 +46,9 @@ type Options struct {
 	DownloadsDir  string
 	NoTray        bool
 	LaunchBackend bool
+	// BackendModule is the Python module the supervisor launches. The startup
+	// page check is skipped for the fake backend, which only serves /api/health.
+	BackendModule string
 	ExitAfter     time.Duration
 	Log           *config.Logger
 
@@ -113,6 +116,19 @@ type App struct {
 	// showWindow is only set by tests; nil means App.ShowWindow.
 	showWindow func()
 
+	// Window layout and theme seams. Screen, Theme and NewWindow all need a
+	// running mygo app, so tests replace them to exercise onReady in isolation.
+	primaryWorkArea func() mygo.Rectangle
+	isDarkTheme     func() bool
+	newWindow       func(mygo.WindowOptions) *mygo.Window
+
+	// startupHTTPClient is a test seam for the startup page probe; nil means a
+	// client with a short timeout.
+	startupHTTPClient *http.Client
+	// showErrorFn observes the startup failure cause without needing a window.
+	// It is only set by tests; production renders the diagnostics page.
+	showErrorFn func(error)
+
 	supMu sync.Mutex
 	sup   *runtime.Supervisor
 }
@@ -120,6 +136,75 @@ type App struct {
 // New returns a shell; call Register then mygo.App.Run.
 func New(opts Options) *App {
 	return &App{opts: opts, quitCh: make(chan struct{}), retryCh: make(chan struct{}, 1)}
+}
+
+// Default initial window geometry, in DIPs. The work area is measured in DIPs
+// too, so a 150% display reports roughly 1280x688 DIP for a 1920x1080 screen.
+const (
+	initialWindowWidth  = 1280
+	initialWindowHeight = 800
+	initialMinWidth     = 960
+	initialMinHeight    = 600
+	// workAreaMargin keeps the window clear of the taskbar and screen edges
+	// when the work area is tighter than the preferred size.
+	workAreaMargin = 24
+)
+
+// initialWindowBounds computes the window size and minimum size that fit the
+// primary display's work area. A zero work area (unknown display) falls back
+// to the defaults, and the minimums never exceed the computed size, so a tiny
+// display cannot produce a window whose minimum is larger than the screen.
+func initialWindowBounds(workArea mygo.Rectangle) (width, height, minWidth, minHeight int) {
+	width, height = initialWindowWidth, initialWindowHeight
+	minWidth, minHeight = initialMinWidth, initialMinHeight
+	if workArea.Width <= 0 || workArea.Height <= 0 {
+		return
+	}
+	availableWidth, availableHeight := workArea.Width, workArea.Height
+	if availableWidth > workAreaMargin {
+		availableWidth -= workAreaMargin
+	}
+	if availableHeight > workAreaMargin {
+		availableHeight -= workAreaMargin
+	}
+	if width > availableWidth {
+		width = availableWidth
+	}
+	if height > availableHeight {
+		height = availableHeight
+	}
+	if minWidth > width {
+		minWidth = width
+	}
+	if minHeight > height {
+		minHeight = height
+	}
+	return
+}
+
+// windowBackgroundColor returns the M4 canvas color painted before the page
+// renders, matching the splash page in both themes.
+func windowBackgroundColor(isDark bool) string {
+	if isDark {
+		return "#191d1c"
+	}
+	return "#f1f5f9"
+}
+
+// workArea reads the primary display's work area through the test seam.
+func (a *App) workArea() mygo.Rectangle {
+	if a.primaryWorkArea != nil {
+		return a.primaryWorkArea()
+	}
+	return mygo.Screen.PrimaryDisplay().WorkArea
+}
+
+// darkTheme reads the system theme through the test seam.
+func (a *App) darkTheme() bool {
+	if a.isDarkTheme != nil {
+		return a.isDarkTheme()
+	}
+	return mygo.Theme.IsDark()
 }
 
 // Register wires mygo lifecycle hooks. It must run before App.Run.
@@ -158,12 +243,19 @@ func (a *App) onReady() {
 	if !a.ensureWebViewAvailable() {
 		return
 	}
-	win := mygo.NewWindow(mygo.WindowOptions{
+	width, height, minWidth, minHeight := initialWindowBounds(a.workArea())
+	newWindow := a.newWindow
+	if newWindow == nil {
+		newWindow = mygo.NewWindow
+	}
+	win := newWindow(mygo.WindowOptions{
 		Title:           config.AppTitle,
-		Width:           1280,
-		Height:          800,
+		Width:           width,
+		Height:          height,
+		MinWidth:        minWidth,
+		MinHeight:       minHeight,
 		Hidden:          true,
-		BackgroundColor: "#0f172a",
+		BackgroundColor: windowBackgroundColor(a.darkTheme()),
 		StateKey:        "main",
 		Page: mygo.PageOptions{
 			TrustedOrigins:       []string{a.opts.Origin},
@@ -172,7 +264,13 @@ func (a *App) onReady() {
 		},
 	})
 	if win == nil {
-		a.opts.Log.Printf("window creation failed")
+		// Without a window there is no page and no tray: staying alive would
+		// keep the single-instance lock for a process the user cannot see or
+		// quit. Exit now so the next launch works.
+		a.opts.Log.Printf("window creation failed; exiting")
+		a.quitting.Store(true)
+		a.quitOnce.Do(func() { close(a.quitCh) })
+		a.quitApplication()
 		return
 	}
 	a.winMu.Lock()
@@ -389,6 +487,16 @@ func (a *App) startupLoop() {
 		if target == "" {
 			target = a.opts.Origin
 		}
+		// A healthy API does not mean the page exists: the Python backend only
+		// mounts the frontend when src/frontend/dist/index.html is present.
+		// Probe the target so a missing build shows the diagnostics page
+		// instead of a raw JSON 404.
+		if !a.verifyStartupTarget(target) {
+			if !a.waitRetry() {
+				return
+			}
+			continue
+		}
 		a.opts.Log.Printf("startup ready origin=%s url=%s", a.opts.Origin, target)
 		// The window is about to leave the splash page: retire any stage
 		// writer still retrying so it cannot write into the loaded app.
@@ -467,6 +575,49 @@ func (a *App) waitHealthy(timeout time.Duration) error {
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+// verifyStartupTarget blocks the page load when the target is not actually
+// served. The Python backend mounts the frontend only when
+// src/frontend/dist/index.html exists; pointing WebView2 at the API root in
+// that state shows a raw JSON 404. The fake backend serves only /api/health,
+// so it is exempt.
+func (a *App) verifyStartupTarget(target string) bool {
+	if !a.opts.LaunchBackend || a.opts.BackendModule == "fake_backend" {
+		return true
+	}
+	if err := a.checkStartupTarget(target); err != nil {
+		a.opts.Log.Printf("startup target check failed: %v", err)
+		a.showError(err)
+		return false
+	}
+	return true
+}
+
+// checkStartupTarget performs the startup page probe and returns an
+// actionable Chinese error when the page is missing or unreachable.
+func (a *App) checkStartupTarget(target string) error {
+	client := a.startupHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return fmt.Errorf("无法访问启动页面 %s：%w。请确认 src/frontend/dist/index.html 已构建（npm --prefix src/frontend run build）或使用完整安装包。", target, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("无法访问启动页面 %s：%w。请确认 src/frontend/dist/index.html 已构建（npm --prefix src/frontend run build）或使用完整安装包。", target, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < http.StatusBadRequest {
+		return nil
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return errors.New("启动页面不存在（HTTP 404）：未找到 src/frontend/dist/index.html。请先构建前端（npm --prefix src/frontend run build），或改用包含前端资源的完整安装包。")
+	}
+	return fmt.Errorf("启动页面返回 HTTP %d（%s）：请确认 src/frontend/dist/index.html 已构建，或改用包含前端资源的完整安装包。", resp.StatusCode, target)
 }
 
 // Splash stage lines shown while the origin is polled.
@@ -613,6 +764,10 @@ func (a *App) showError(cause error) {
 	a.invalidateSplashStage()
 	// The app page is not (or no longer) there: buffer new drops for a retry.
 	a.resetDropReadiness()
+	if a.showErrorFn != nil {
+		a.showErrorFn(cause)
+		return
+	}
 	p := a.page()
 	if p == nil {
 		return
