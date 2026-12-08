@@ -21,7 +21,7 @@ import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceBackButton } from "./shared/WorkspaceBackButton";
 import { WorkspaceExportMenu } from "./shared/WorkspaceToolHeader";
 import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
-import { clampChatDrawerWidth, clampSidebarWidth, createPanelId, getPanelType, getStudioPanelIds, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, splitStudioPanel, STUDIO_PANEL_TYPES } from "./workspaceLayout";
+import { clampChatDrawerWidth, clampSidebarWidth, createPanelId, getPanelType, getStudioPanelIds, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
 import { isPlaygroundSeries } from "../model/workspaceControllerConstants";
 
@@ -148,6 +148,15 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const isPlaygroundHome = isPlaygroundSeries(activeSeries) && !selectedVideo;
   const chatScopeActive = selectedContextType === "series" || selectedContextType === "video";
   const hasRightPane = Boolean(activeSeries);
+  const sidebarMaxWidth = Math.max(
+    layout.sidebarWidth,
+    WORKSPACE_LAYOUT_LIMITS.sidebarMinWidth,
+    (containerRef.current?.getBoundingClientRect().width
+      ?? (typeof window !== "undefined" ? window.innerWidth : 0))
+      - (hasRightPane
+        ? WORKSPACE_LAYOUT_LIMITS.panelMinWidth
+        : WORKSPACE_LAYOUT_LIMITS.contentMinWidth),
+  );
   const currentAsrModel = generation.fasterWhisperModels?.find((model) => model.id === ui.asrModelQuality) ?? null;
   const summaryLocked = selectedContextType === "series"
     ? !(activeSeries?.videos ?? []).some((video) => video.processed)
@@ -246,9 +255,11 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       }));
     }
 
-    function handlePointerUp() {
+    function finishResize() {
       window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointerup", finishResize);
+      window.removeEventListener("pointercancel", finishResize);
+      window.removeEventListener("blur", finishResize);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     }
@@ -256,7 +267,34 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
     window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp, { once: true });
+    window.addEventListener("pointerup", finishResize);
+    window.addEventListener("pointercancel", finishResize);
+    window.addEventListener("blur", finishResize);
+  }
+
+  function handleSidebarResizeKeyDown(event) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+
+    const step = event.shiftKey ? 64 : 16;
+    const delta = event.key === "ArrowLeft" ? -step : step;
+
+    setLayout((current) => ({
+      ...current,
+      sidebarWidth: clampSidebarWidth({
+        proposedWidth: current.sidebarWidth + delta,
+        containerWidth: container.getBoundingClientRect().width,
+        hasRightPane,
+      }),
+    }));
   }
 
   function openStudioPanel(toolId, direction = "row", targetPanelId = focusedPanel) {
@@ -552,7 +590,9 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   }
 
   return (
-    <div ref={containerRef} inert={anyModalOpen ? true : undefined} aria-hidden={anyModalOpen ? "true" : undefined} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-4 md:gap-4 text-strong transition-colors">
+    <div ref={containerRef} inert={anyModalOpen ? true : undefined} aria-hidden={anyModalOpen ? "true" : undefined} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-3 text-strong transition-colors">
+      {/* Shared outer frame: full-bleed on narrow viewports, single split card from md up. */}
+      <div className="workspace-panel flex flex-1 min-w-0 min-h-0 overflow-hidden border-0 rounded-none md:rounded-4xl md:border">
       {/* Left Sidebar: the open series' videos. The home page is a full-width grid of series instead. */}
       {activeSeries ? (<>
       <aside
@@ -561,10 +601,14 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             ? { width: `${layout.sidebarWidth}px` }
             : undefined
         }
-        className={`workspace-panel shrink-0 flex flex-col border-0 md:rounded-4xl md:border overflow-hidden ${
+        className={`shrink-0 min-h-0 flex flex-col border-0 overflow-hidden bg-surface md:bg-transparent ${
           isNarrow
             ? `absolute inset-0 z-40 w-full transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}`
-            : `relative z-10 transition-all duration-300 ease-in-out ${isSidebarOpen ? "opacity-100 mr-1" : "w-0 opacity-0 border-0 md:border-0 m-0"}`
+            : `relative z-10 transition-all duration-300 ease-in-out ${
+                isSidebarOpen
+                  ? "opacity-100 md:border-r md:border-line dark:md:border-line-strong"
+                  : "w-0 opacity-0 md:border-r-0 m-0"
+              }`
         }`}
         inert={isNarrow && !isSidebarOpen ? true : undefined}
       >
@@ -674,18 +718,24 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       {!isNarrow && isSidebarOpen ? (
         <div
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
           aria-label="调整来源列表宽度"
+          aria-valuenow={layout.sidebarWidth}
+          aria-valuemin={WORKSPACE_LAYOUT_LIMITS.sidebarMinWidth}
+          aria-valuemax={sidebarMaxWidth}
           onPointerDown={beginResize}
-          className="group relative z-30 -mx-1 hidden w-5 shrink-0 cursor-col-resize touch-none md:block"
+          onKeyDown={handleSidebarResizeKeyDown}
+          className="group relative z-30 hidden w-0 shrink-0 cursor-col-resize touch-none outline-none md:block"
         >
-          <div className="absolute inset-y-0 left-1/2 w-1 -translate-x-1/2 rounded-full bg-softer/80 transition-colors group-hover:bg-accent dark:group-hover:bg-accent" />
+          <div className="absolute inset-y-0 -left-[2px] w-2.5 cursor-col-resize touch-none" />
+          <div className="pointer-events-none absolute inset-y-0 -left-[1px] w-[2px] bg-transparent transition-colors group-hover:bg-accent group-focus-visible:bg-accent" />
         </div>
       ) : null}
       </>) : null}
 
       {/* Main Studio Area */}
-      <main className="workspace-panel flex-1 min-w-0 flex flex-col relative border-0 md:rounded-4xl md:border overflow-hidden z-10">
+      <main className="flex-1 min-w-0 min-h-0 flex flex-col relative border-0 overflow-hidden bg-transparent z-10">
         <WorkspaceToolbar
           brand={brand}
           toolbarExtras={toolbarExtras}
@@ -858,6 +908,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           document.body,
         ) : null}
       </main>
+      </div>
 
       {chatScopeActive ? <ChatDrawer
         isOpen={chat.drawerOpen}
