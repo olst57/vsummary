@@ -659,7 +659,7 @@ class SqlVideoWorkspace:
         if row is None:
             return None
         payload = _json_object(row["payload"])
-        return LinkedSeries(series_id=series_id, title=row["title"], cover_url=str(payload.get("cover_url") or ""), source_url=str(payload.get("source_url") or ""), is_agent_managed=bool(payload.get("is_agent_managed")), videos=[_linked_video_from_payload(item) for item in payload.get("videos", []) if isinstance(item, dict)])
+        return LinkedSeries(series_id=series_id, title=row["title"], cover_url=str(payload.get("cover_url") or ""), source_url=str(payload.get("source_url") or ""), is_agent_managed=bool(payload.get("is_agent_managed")), videos=_linked_videos_from_payload(payload))
 
     def get_linked_video_for_download(self, series_id: str, video_id: str) -> LinkedVideo | None:
         """将库内 ULID 映射为链接元数据中用于下载的平台 ID。"""
@@ -702,40 +702,88 @@ class SqlVideoWorkspace:
             else:
                 session.execute(text("UPDATE series SET title=:title,external_source_url=:url,updated_at=NOW() WHERE id=:id AND workspace_id=:workspace"), {"id": persisted.series_id, "title": persisted.title, "url": persisted.source_url, "workspace": workspace_id})
             for item in persisted.videos:
-                external_source_id = item.video_id
-                existing_video = session.execute(
-                text("""SELECT v.id,v.deleted_at FROM videos v JOIN series s ON s.id=v.series_id
-                    WHERE v.series_id=:series AND s.workspace_id=:workspace AND v.external_source_id=:external"""),
-                    {"series": persisted.series_id, "workspace": workspace_id, "external": external_source_id},
-                ).mappings().first()
-                if existing_video is None:
-                    session.add(
-                        Video(
-                            id=new_ulid(),
-                            series_id=persisted.series_id,
-                            title=item.title,
-                            source_kind=item.provider,
-                            external_source_id=external_source_id,
-                            duration_ms=item.duration_seconds * 1000,
-                        )
-                    )
-                elif existing_video["deleted_at"] is not None:
-                    _clear_deleted_video_content(session, video_id=existing_video["id"])
-                    session.execute(
-                        text("""UPDATE videos
-                            SET deleted_at=NULL,title=:title,source_kind=:kind,duration_ms=:duration,
-                                content_version=0,row_version=row_version+1,updated_at=NOW()
-                            WHERE id=:id"""),
-                        {"id": existing_video["id"], "title": item.title, "kind": item.provider, "duration": item.duration_seconds * 1000},
-                    )
-                else:
-                    session.execute(
-                        text("UPDATE videos SET title=:title,source_kind=:kind,duration_ms=:duration,row_version=row_version+1,updated_at=NOW() WHERE id=:id"),
-                        {"id": existing_video["id"], "title": item.title, "kind": item.provider, "duration": item.duration_seconds * 1000},
-                    )
+                _upsert_linked_video_row(
+                    session,
+                    series_id=persisted.series_id,
+                    workspace_id=workspace_id,
+                    item=item,
+                    update_existing=True,
+                )
             payload = {"cover_url": persisted.cover_url, "source_url": persisted.source_url, "is_agent_managed": persisted.is_agent_managed, "videos": [item.__dict__ for item in persisted.videos]}
             session.execute(text("INSERT INTO linked_series_metadata (series_id,payload,created_at,updated_at) VALUES (:series,CAST(:payload AS JSON),NOW(),NOW()) ON DUPLICATE KEY UPDATE payload=VALUES(payload),updated_at=NOW()"), {"series": persisted.series_id, "payload": json.dumps(payload, ensure_ascii=False)})
         return persisted
+
+    def upsert_linked_video(
+        self,
+        *,
+        series_id: str,
+        video: LinkedVideo,
+        is_agent_managed: bool = False,
+    ) -> bool:
+        """Atomically insert or restore one linked video inside a single transaction."""
+        workspace_id = self._workspace_id
+        with self._sessions.begin() as session:
+            require_execution_lease(session, workspace_id)
+            owned_series = session.execute(
+                text("SELECT id FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL FOR UPDATE"),
+                {"series": series_id, "workspace": workspace_id},
+            ).scalar()
+            if owned_series is None:
+                raise LookupError(f"series not found '{series_id}'")
+
+            changed = _upsert_linked_video_row(
+                session,
+                series_id=series_id,
+                workspace_id=workspace_id,
+                item=video,
+                update_existing=False,
+            )
+
+            row = session.execute(
+                text("SELECT payload FROM linked_series_metadata WHERE series_id=:series FOR UPDATE"),
+                {"series": series_id},
+            ).scalar()
+            if row is None:
+                payload = {
+                    "cover_url": "",
+                    "source_url": "",
+                    "is_agent_managed": is_agent_managed,
+                    "videos": [video.__dict__],
+                }
+                session.execute(
+                    text("INSERT INTO linked_series_metadata (series_id,payload,created_at,updated_at) VALUES (:series,CAST(:payload AS JSON),NOW(),NOW())"),
+                    {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
+                )
+                return changed
+
+            try:
+                payload = _json_object(row)
+            except ValueError:
+                LOGGER.warning("Resetting malformed linked_series_metadata payload for series_id=%s", series_id)
+                payload = {"cover_url": "", "source_url": "", "is_agent_managed": is_agent_managed, "videos": []}
+
+            raw_entries = payload.get("videos")
+            entries = list(raw_entries) if isinstance(raw_entries, list) else []
+            video_id = video.video_id
+            existing_index = next(
+                (idx for idx, entry in enumerate(entries) if _linked_entry_video_id(entry) == video_id),
+                None,
+            )
+            if existing_index is None:
+                entries.append(video.__dict__)
+                payload["videos"] = entries
+                session.execute(
+                    text("UPDATE linked_series_metadata SET payload=CAST(:payload AS JSON),updated_at=NOW() WHERE series_id=:series"),
+                    {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
+                )
+            elif changed:
+                entries[existing_index] = video.__dict__
+                payload["videos"] = entries
+                session.execute(
+                    text("UPDATE linked_series_metadata SET payload=CAST(:payload AS JSON),updated_at=NOW() WHERE series_id=:series"),
+                    {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
+                )
+            return changed
 
     def delete_linked_series(self, series_id: str) -> bool:
         return self.delete_series(series_id)
@@ -965,8 +1013,8 @@ class SqlVideoWorkspace:
                 {"series": series_id, "workspace": self._workspace_id}).scalar()
             if owned_series is None:
                 return False
-            owned_video = session.execute(text("SELECT id FROM videos WHERE id=:video AND series_id=:series AND deleted_at IS NULL FOR UPDATE"),
-                {"video": video_id, "series": series_id}).scalar()
+            owned_video = session.execute(text("SELECT id,external_source_id FROM videos WHERE id=:video AND series_id=:series AND deleted_at IS NULL FOR UPDATE"),
+                {"video": video_id, "series": series_id}).mappings().first()
             if owned_video is None:
                 return False
             active_job = session.execute(text("""SELECT id FROM jobs
@@ -983,6 +1031,7 @@ class SqlVideoWorkspace:
                 WHERE a.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().all()
             cleanup = self._prepare_resource_cleanup(session, rows=rows, video_ids=[video_id])
             self._delete_video_rows(session, video_id)
+            self._forget_linked_video_in_manifest(session, series_id=series_id, external_source_id=owned_video["external_source_id"])
             self._enqueue_index_change(session, series_id=series_id, video_id=video_id, event_type="video_deleted")
         self.delete_resource_files(cleanup)
         return True
@@ -1023,6 +1072,34 @@ class SqlVideoWorkspace:
         for table in ("transcripts", "artifacts", "external_media_references", "media_objects", "videos"):
             column = "id" if table == "videos" else "video_id"
             session.execute(text(f"DELETE FROM {table} WHERE {column}=:video"), {"video": video_id})
+
+    @staticmethod
+    def _forget_linked_video_in_manifest(session: Session, *, series_id: str, external_source_id: str | None) -> None:
+        """Drop a deleted video from the linked-series manifest.
+
+        ``save_linked_series`` replays the stored manifest on every import, so an
+        entry left behind here recreates the row the user just deleted.
+        """
+        if not external_source_id:
+            return
+        row = session.execute(text("SELECT payload FROM linked_series_metadata WHERE series_id=:series FOR UPDATE"),
+            {"series": series_id}).scalar()
+        if row is None:
+            return
+        try:
+            payload = _json_object(row)
+        except ValueError:
+            LOGGER.warning("Ignoring malformed linked_series_metadata payload for series_id=%s", series_id)
+            return
+        entries = payload.get("videos")
+        if not isinstance(entries, list):
+            return
+        kept = [entry for entry in entries if _linked_entry_video_id(entry) != external_source_id]
+        if len(kept) == len(entries):
+            return
+        payload["videos"] = kept
+        session.execute(text("UPDATE linked_series_metadata SET payload=CAST(:payload AS JSON),updated_at=NOW() WHERE series_id=:series"),
+            {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)})
 
     def _prepare_resource_cleanup(self, session: Session, *, rows, video_ids: list[str],
         series_id: str | None = None) -> dict[str, Any]:
@@ -1501,6 +1578,66 @@ def _persisted_card_ids(cards: list[KnowledgeCardDTO]) -> dict[str, str]:
     return {source_id: new_ulid() for source_id in source_ids}
 
 
+def _upsert_linked_video_row(
+    session: Session,
+    *,
+    series_id: str,
+    workspace_id: str,
+    item: LinkedVideo,
+    update_existing: bool,
+) -> bool:
+    """Insert or restore one linked video row; returns True when newly active."""
+    external_source_id = item.video_id
+    existing_video = session.execute(
+        text("""SELECT v.id,v.deleted_at FROM videos v JOIN series s ON s.id=v.series_id
+            WHERE v.series_id=:series AND s.workspace_id=:workspace AND v.external_source_id=:external FOR UPDATE"""),
+        {"series": series_id, "workspace": workspace_id, "external": external_source_id},
+    ).mappings().first()
+    if existing_video is None:
+        session.add(
+            Video(
+                id=new_ulid(),
+                series_id=series_id,
+                title=item.title,
+                source_kind=item.provider,
+                external_source_id=external_source_id,
+                duration_ms=item.duration_seconds * 1000,
+            )
+        )
+        return True
+    if existing_video["deleted_at"] is not None:
+        _clear_deleted_video_content(session, video_id=existing_video["id"])
+        session.execute(
+            text("""UPDATE videos
+                SET deleted_at=NULL,title=:title,source_kind=:kind,duration_ms=:duration,
+                    content_version=0,row_version=row_version+1,updated_at=NOW()
+                WHERE id=:id"""),
+            {"id": existing_video["id"], "title": item.title, "kind": item.provider, "duration": item.duration_seconds * 1000},
+        )
+        return True
+    if update_existing:
+        session.execute(
+            text("UPDATE videos SET title=:title,source_kind=:kind,duration_ms=:duration,row_version=row_version+1,updated_at=NOW() WHERE id=:id"),
+            {"id": existing_video["id"], "title": item.title, "kind": item.provider, "duration": item.duration_seconds * 1000},
+        )
+    return False
+
+
+def _linked_entry_video_id(entry: object) -> str | None:
+    """Safely extract the normalized video_id from a raw manifest entry."""
+    if not isinstance(entry, dict):
+        return None
+    source_id = str(entry.get("source_id") or entry.get("bvid") or "").strip()
+    if not source_id:
+        return None
+    try:
+        item_index = int(entry.get("item_index") or entry.get("page") or 1)
+    except (TypeError, ValueError):
+        LOGGER.warning("Ignoring malformed linked manifest entry item_index for source_id=%s", source_id)
+        return None
+    return source_id if item_index == 1 else f"{source_id}_p{item_index}"
+
+
 def _linked_video_from_payload(item: dict[str, object]) -> LinkedVideo:
     source_id = str(item.get("source_id") or item.get("bvid") or "").strip()
     item_index = int(item.get("item_index") or item.get("page") or 1)
@@ -1516,11 +1653,25 @@ def _linked_video_from_payload(item: dict[str, object]) -> LinkedVideo:
     )
 
 
+def _linked_videos_from_payload(payload: dict[str, Any]) -> list[LinkedVideo]:
+    raw_entries = payload.get("videos", [])
+    if not isinstance(raw_entries, list):
+        return []
+    videos: list[LinkedVideo] = []
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            continue
+        try:
+            videos.append(_linked_video_from_payload(item))
+        except (TypeError, ValueError):
+            LOGGER.warning("Ignoring malformed linked video entry in manifest payload")
+    return videos
+
+
 def _linked_video_sources(payload: object) -> dict[str, LinkedVideo]:
     if payload is None:
         return {}
-    sources = [_linked_video_from_payload(item) for item in _json_object(payload).get("videos", [])]
-    return {source.video_id: source for source in sources}
+    return {source.video_id: source for source in _linked_videos_from_payload(_json_object(payload))}
 
 
 def _json_object(value: object) -> dict[str, Any]:

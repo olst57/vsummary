@@ -75,28 +75,13 @@ class ResolveLinkedVideo:
     ) -> LibraryVideoCardDTO:
         resolver = _provider_resolver(self._resolvers, provider)
         video = await resolver.resolve_single_video(ExternalUrlInfo(url=_normalize_external_url(url, provider)))
-        resolved_target_series_id, series = _resolve_video_target(self._workspace, target_series_id)
-        existing = self._workspace.get_linked_series(resolved_target_series_id) or LinkedSeries(
+        resolved_target_series_id = target_series_id or self._workspace.ensure_playground_series()
+        return _save_resolved_linked_video(
+            self._workspace,
+            self._invalidator,
             series_id=resolved_target_series_id,
-            title=series.title,
-            cover_url="",
-            source_url="",
-            is_agent_managed=series.is_agent_managed,
-            videos=[],
+            video=video,
         )
-        if not any(item.video_id == video.video_id for item in existing.videos):
-            self._workspace.save_linked_series(
-                LinkedSeries(
-                    series_id=existing.series_id,
-                    title=existing.title,
-                    cover_url=existing.cover_url,
-                    source_url=existing.source_url,
-                    is_agent_managed=existing.is_agent_managed,
-                    videos=[*existing.videos, video],
-                )
-            )
-            self._invalidator.invalidate()
-        return _to_video_card_dto(video)
 
 
 class CreateAgentLinkedSeries:
@@ -226,48 +211,25 @@ class ResolveBilibiliVideo:
             LookupError: 目标系列在本地库中不存在。
         """
         video = await self._resolver.resolve_single_video(self._parser.parse(url))
-        resolved_target_series_id, series = _resolve_video_target(self._workspace, target_series_id)
-
-        return self._save_video(video, resolved_target_series_id, series)
+        resolved_target_series_id = target_series_id or self._workspace.ensure_playground_series()
+        return _save_resolved_linked_video(
+            self._workspace,
+            self._invalidator,
+            series_id=resolved_target_series_id,
+            video=video,
+        )
 
     async def run_inbox(self, *, url: str) -> LibraryVideoCardDTO:
         """解析浏览器插件当前的 Bilibili 视频并写入专用收件箱。"""
 
         video = await self._resolver.resolve_single_video(self._parser.parse(url))
         series_id = self._workspace.ensure_bilibili_inbox_series()
-        series = next((item for item in self._workspace.list_series() if item.id == series_id), None)
-        if series is None:
-            raise LookupError(f"series not found '{series_id}'")
-        return self._save_video(video, series_id, series)
-
-    def _save_video(
-        self,
-        video,
-        series_id: str,
-        series: LibrarySeriesDTO,
-    ) -> LibraryVideoCardDTO:
-
-        existing = self._workspace.get_linked_series(series_id) or LinkedSeries(
+        return _save_resolved_linked_video(
+            self._workspace,
+            self._invalidator,
             series_id=series_id,
-            title=series.title,
-            cover_url="",
-            source_url="",
-            is_agent_managed=series.is_agent_managed,
-            videos=[],
+            video=video,
         )
-        if not any(item.video_id == video.video_id for item in existing.videos):
-            self._workspace.save_linked_series(
-                LinkedSeries(
-                    series_id=existing.series_id,
-                    title=existing.title,
-                    cover_url=existing.cover_url,
-                    source_url=existing.source_url,
-                    is_agent_managed=existing.is_agent_managed,
-                    videos=[*existing.videos, video],
-                )
-            )
-            self._invalidator.invalidate()
-        return _to_video_card_dto(video)
 
 
 class DownloadLinkedVideo:
@@ -291,15 +253,16 @@ class DownloadLinkedVideo:
             source_path.unlink(missing_ok=True)
 
 
-def _resolve_video_target(
+def _save_resolved_linked_video(
     workspace: LinkedSeriesResolverWorkspace,
-    target_series_id: str | None,
-) -> tuple[str, LibrarySeriesDTO]:
-    series_id = target_series_id or workspace.ensure_playground_series()
-    series = next((item for item in workspace.list_series() if item.id == series_id), None)
-    if series is None:
-        raise LookupError(f"series not found '{series_id}'")
-    return series_id, series
+    invalidator: WorkspaceIndexInvalidator,
+    *,
+    series_id: str,
+    video,
+) -> LibraryVideoCardDTO:
+    if workspace.upsert_linked_video(series_id=series_id, video=video):
+        invalidator.invalidate()
+    return _to_video_card_dto(video)
 
 
 def _to_series_dto(linked_series: LinkedSeries) -> LibrarySeriesDTO:

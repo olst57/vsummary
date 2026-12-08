@@ -39,10 +39,9 @@ class LinkedApiTests(unittest.TestCase):
         workspace = mock_service(
             LinkedSeriesResolverWorkspace,
             ensure_playground_series="created-playground",
-            list_series=[LibrarySeriesDTO(id="created-playground", title="Playground", videos=[], kind="playground")],
-            get_linked_series=None,
+            upsert_linked_video=True,
         )
-        workspace.save_linked_series.side_effect = saved.append
+        workspace.upsert_linked_video.side_effect = lambda **kwargs: saved.append(kwargs) or True
         resolver = mock_service(LinkedVideoResolver)
         resolver.resolve_single_video.side_effect = resolve_video
         container = _build_container()
@@ -56,7 +55,8 @@ class LinkedApiTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(saved[0].series_id, "created-playground")
+        self.assertEqual(saved[0]["series_id"], "created-playground")
+        self.assertEqual(saved[0]["video"].video_id, "BV1xx411c7mD")
 
     def test_create_agent_series_returns_empty_linked_series(self) -> None:
         container = _build_container()
