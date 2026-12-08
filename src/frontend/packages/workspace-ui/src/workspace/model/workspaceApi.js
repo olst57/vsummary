@@ -520,6 +520,51 @@ function toEpochSeconds(value) {
   return Number.isNaN(milliseconds) ? null : milliseconds / 1000;
 }
 
+function subscribeWorkspaceEvents(listener, onStatusChange = null) {
+  const eventSource = transport.subscribe("/api/workspace/events");
+  let closed = false;
+  let opened = false;
+
+  eventSource.addEventListener("workspace", (event) => {
+    if (closed) {
+      return;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (!payload || typeof payload !== "object") {
+      return;
+    }
+    opened = true;
+    onStatusChange?.("open");
+    listener({
+      libraryVersion: typeof payload.library_version === "string" ? payload.library_version : "",
+      jobsVersion: typeof payload.jobs_version === "string" ? payload.jobs_version : "",
+      activeJobs: Array.isArray(payload.active_jobs) ? payload.active_jobs : [],
+    });
+  });
+
+  eventSource.onerror = () => {
+    if (closed) {
+      return;
+    }
+    if (eventSource.readyState === transport.CLOSED) {
+      closed = true;
+      onStatusChange?.(opened ? "closed" : "unsupported");
+      return;
+    }
+    onStatusChange?.("error");
+  };
+
+  return () => {
+    closed = true;
+    eventSource.close();
+  };
+}
+
 function subscribeDurableJobProgress(jobId, listener) {
   const eventSource = transport.subscribe(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   let terminal = false;
@@ -923,5 +968,5 @@ async function generateSeriesMindmap(seriesId, maxDepth = null) {
   }
   return { jobId: payload.job_id, status: typeof payload.status === "string" ? payload.status : "queued" };
 }
-return {loadUserPreferences,updateUserPreferences,loadJobs,loadJobStatistics,loadJob,cancelChatRequest,loadWorkspaceLibrary,loadProviderUsage,checkBackendHealth,loadVideoSummary,updateVideoSummary,loadVideoSummaryMarkdown,loadVideoTranscriptMarkdown,updateVideoTranscript,loadVideoTools,loadVideoMindmap,loadVideoKnowledgeCards,generateVideoKnowledgeCards,generateVideoStudyPlan,generateSeriesStudyPlan,generateVideoCourseware,loadVideoNotes,loadSeriesNotes,createVideoNote,loadVideoAiSummary,generateVideoAiSummary,updateVideoAiSummary,updateVideoNote,deleteVideoNote,generateVideoSummary,processAgentVideo,cancelVideoSummary,loadVideoGenerationStatus,generateSeriesSummaries,cancelSeriesSummaries,loadSeriesGenerationStatus,generateVideoMindmap,loadAgentContextUsage,loadAgentMemoryStatus,loadAgentSessionRecovery,clearAgentSession,streamAgentChat,uploadSrtAndGenerateVideoSummary,restoreAutomaticTranscriptAndGenerateVideoSummary,subscribeDurableJobProgress,subscribeVideoGenerationProgress,subscribeSeriesGenerationProgress,getVideoPreviewUrl,fetchJson,toProviderUsage,toProgressSnapshot,resolveLinkedSeries,resolveLinkedVideo,resolveBilibiliInboxVideo,cancelDurableJob,deleteSeries,renameSeries,deleteVideoSource,renameVideoSource,startVideoDownload,cancelVideoDownload,loadSeriesMindmap,generateSeriesMindmap, resourceUrl:transport.resourceUrl, dispose:transport.dispose};
+return {loadUserPreferences,updateUserPreferences,loadJobs,loadJobStatistics,loadJob,cancelChatRequest,loadWorkspaceLibrary,loadProviderUsage,checkBackendHealth,loadVideoSummary,updateVideoSummary,loadVideoSummaryMarkdown,loadVideoTranscriptMarkdown,updateVideoTranscript,loadVideoTools,loadVideoMindmap,loadVideoKnowledgeCards,generateVideoKnowledgeCards,generateVideoStudyPlan,generateSeriesStudyPlan,generateVideoCourseware,loadVideoNotes,loadSeriesNotes,createVideoNote,loadVideoAiSummary,generateVideoAiSummary,updateVideoAiSummary,updateVideoNote,deleteVideoNote,generateVideoSummary,processAgentVideo,cancelVideoSummary,loadVideoGenerationStatus,generateSeriesSummaries,cancelSeriesSummaries,loadSeriesGenerationStatus,generateVideoMindmap,loadAgentContextUsage,loadAgentMemoryStatus,loadAgentSessionRecovery,clearAgentSession,streamAgentChat,uploadSrtAndGenerateVideoSummary,restoreAutomaticTranscriptAndGenerateVideoSummary,subscribeWorkspaceEvents,subscribeDurableJobProgress,subscribeVideoGenerationProgress,subscribeSeriesGenerationProgress,getVideoPreviewUrl,fetchJson,toProviderUsage,toProgressSnapshot,resolveLinkedSeries,resolveLinkedVideo,resolveBilibiliInboxVideo,cancelDurableJob,deleteSeries,renameSeries,deleteVideoSource,renameVideoSource,startVideoDownload,cancelVideoDownload,loadSeriesMindmap,generateSeriesMindmap, resourceUrl:transport.resourceUrl, dispose:transport.dispose};
 }

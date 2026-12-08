@@ -70,14 +70,27 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
         return undefined;
       }
 
+      const supportsSse = typeof coreApi?.subscribeWorkspaceEvents === "function";
       let cancelled = false;
       let timeoutId = null;
       let inFlight = false;
       let rerunRequested = false;
       let failures = 0;
+      let sseConnected = false;
+      let sseClosedPermanently = false;
+      let unsubscribeSse = null;
+      let lastLibraryVersion = null;
+
+      const clearTimer = () => {
+        if (timeoutId != null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+      };
 
       const schedule = (delay) => {
-        if (!cancelled) {
+        if (!cancelled && !sseConnected) {
+          clearTimer();
           timeoutId = window.setTimeout(run, delay);
         }
       };
@@ -88,7 +101,9 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
         }
         if (typeof document !== "undefined" && document.visibilityState === "hidden") {
           rerunRequested = false;
-          schedule(HIDDEN_SYNC_INTERVAL_MS);
+          if (!sseConnected) {
+            schedule(HIDDEN_SYNC_INTERVAL_MS);
+          }
           return;
         }
         inFlight = true;
@@ -104,12 +119,12 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
             dispatch({ type: "workspace_loaded", library });
           }
           failures = 0;
-          if (!rerunRequested) {
+          if (!rerunRequested && !sseConnected) {
             schedule(VISIBLE_SYNC_INTERVAL_MS);
           }
         } catch {
           failures += 1;
-          if (!rerunRequested) {
+          if (!rerunRequested && !sseConnected) {
             schedule(Math.min(MAX_SYNC_BACKOFF_MS, VISIBLE_SYNC_INTERVAL_MS * 2 ** Math.min(failures, 3)));
           }
         } finally {
@@ -121,13 +136,92 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
         }
       };
 
-      const refreshNow = () => {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      const closeSse = () => {
+        if (unsubscribeSse) {
+          unsubscribeSse();
+          unsubscribeSse = null;
+        }
+        if (sseConnected) {
+          sseConnected = false;
+          dispatch({ type: "workspace_events_connection_changed", connected: false });
+        }
+      };
+
+      const startFallbackPolling = (immediate = false) => {
+        if (cancelled) {
           return;
         }
-        if (timeoutId != null) {
-          window.clearTimeout(timeoutId);
-          timeoutId = null;
+        if (immediate) {
+          void run();
+        } else if (timeoutId == null) {
+          schedule(VISIBLE_SYNC_INTERVAL_MS);
+        }
+      };
+
+      const openSse = () => {
+        if (
+          cancelled ||
+          !supportsSse ||
+          sseClosedPermanently ||
+          unsubscribeSse ||
+          (typeof document !== "undefined" && document.visibilityState === "hidden")
+        ) {
+          return;
+        }
+        unsubscribeSse = coreApi.subscribeWorkspaceEvents(
+          (event) => {
+            if (cancelled) {
+              return;
+            }
+            sseConnected = true;
+            clearTimer();
+            dispatch({
+              type: "workspace_active_jobs_updated",
+              jobs: event.activeJobs,
+              connected: true,
+            });
+            const nextVersion = event.libraryVersion || "";
+            const isFirstSnapshot = lastLibraryVersion === null;
+            const libraryChanged = nextVersion && nextVersion !== lastLibraryVersion;
+            lastLibraryVersion = nextVersion;
+            // On startup, avoid duplicating useWorkspaceDataEffects's initial load when library is still null.
+            if (libraryChanged && (!isFirstSnapshot || librarySignatureRef.current)) {
+              void run();
+            }
+          },
+          (status) => {
+            if (cancelled) {
+              return;
+            }
+            if (status === "unsupported") {
+              sseClosedPermanently = true;
+              closeSse();
+              startFallbackPolling(false);
+            } else if (status === "closed") {
+              closeSse();
+              startFallbackPolling(false);
+            } else if (status === "error") {
+              sseConnected = false;
+              dispatch({ type: "workspace_events_connection_changed", connected: false });
+              startFallbackPolling(false);
+            }
+          },
+        );
+      };
+
+      const refreshNow = () => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          if (supportsSse) {
+            closeSse();
+          }
+          return;
+        }
+        clearTimer();
+        if (supportsSse && !sseClosedPermanently && !unsubscribeSse) {
+          openSse();
+        }
+        if (sseConnected) {
+          return;
         }
         if (inFlight) {
           // A focus/visibility change while a stale request is in flight should
@@ -144,7 +238,15 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
       if (typeof window !== "undefined") {
         window.addEventListener("focus", refreshNow);
       }
-      if (librarySignatureRef.current) {
+      if (supportsSse) {
+        openSse();
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          schedule(HIDDEN_SYNC_INTERVAL_MS);
+        } else if (!sseConnected) {
+          // Wait briefly for SSE before falling back; initial load is handled by useWorkspaceDataEffects.
+          schedule(VISIBLE_SYNC_INTERVAL_MS);
+        }
+      } else if (librarySignatureRef.current) {
         void run();
       } else {
         // Initial load is already issued by useWorkspaceDataEffects when backendReady becomes true.
@@ -153,8 +255,10 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
 
       return () => {
         cancelled = true;
-        if (timeoutId != null) {
-          window.clearTimeout(timeoutId);
+        clearTimer();
+        if (unsubscribeSse) {
+          unsubscribeSse();
+          unsubscribeSse = null;
         }
         if (typeof document !== "undefined") {
           document.removeEventListener("visibilitychange", refreshNow);

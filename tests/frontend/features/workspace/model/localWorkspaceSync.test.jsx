@@ -346,4 +346,106 @@ describe("local workspace library sync", () => {
 
     view.unmount();
   });
+
+  it("uses SSE workspace events for instant library refresh and falls back to polling on close", async () => {
+    vi.useFakeTimers();
+    const dispatch = vi.fn();
+    let emitEvent;
+    let emitStatus;
+    const unsubscribe = vi.fn();
+    const coreApi = {
+      loadWorkspaceLibrary: vi.fn().mockResolvedValue(importedLibrary),
+      subscribeWorkspaceEvents: vi.fn((listener, onStatus) => {
+        emitEvent = listener;
+        emitStatus = onStatus;
+        return unsubscribe;
+      }),
+    };
+    const Effects = createLocalWorkspaceEffects(makeLocalApi(), coreApi);
+
+    const view = render(<Effects state={makeState({ library: null })} dispatch={dispatch} />);
+    expect(coreApi.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+    expect(coreApi.loadWorkspaceLibrary).not.toHaveBeenCalled();
+
+    // Initial SSE snapshot sets baseline libraryVersion without duplicating initial /api/videos load.
+    await act(async () => {
+      emitEvent({
+        libraryVersion: "v1",
+        jobsVersion: "j0",
+        activeJobs: [],
+      });
+      await Promise.resolve();
+    });
+    expect(coreApi.loadWorkspaceLibrary).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "workspace_active_jobs_updated",
+      jobs: [],
+      connected: true,
+    });
+
+    // Next SSE event with a changed libraryVersion triggers immediate reload without waiting 5s.
+    await act(async () => {
+      emitEvent({
+        libraryVersion: "v2",
+        jobsVersion: "j1",
+        activeJobs: [{ job_id: "job-1", resource: { type: "video", id: "video-1" }, status: "running", progress: 45 }],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(coreApi.loadWorkspaceLibrary).toHaveBeenCalledTimes(1);
+    expect(workspaceLoadedCalls(dispatch)).toHaveLength(1);
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "workspace_active_jobs_updated",
+      jobs: [{ job_id: "job-1", resource: { type: "video", id: "video-1" }, status: "running", progress: 45 }],
+      connected: true,
+    });
+
+    // When SSE closes permanently, fallback 5s polling resumes.
+    await act(async () => {
+      emitStatus("closed");
+    });
+    expect(unsubscribe).toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "workspace_events_connection_changed",
+      connected: false,
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(coreApi.loadWorkspaceLibrary).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+  });
+
+  it("closes SSE while hidden and reopens on visibilitychange", async () => {
+    vi.useFakeTimers();
+    let visibility = "visible";
+    const visibilitySpy = vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const unsubscribe = vi.fn();
+    const coreApi = {
+      loadWorkspaceLibrary: vi.fn().mockResolvedValue(emptyLibrary),
+      subscribeWorkspaceEvents: vi.fn(() => unsubscribe),
+    };
+    const Effects = createLocalWorkspaceEffects(makeLocalApi(), coreApi);
+
+    const view = render(<Effects state={makeState()} dispatch={vi.fn()} />);
+    expect(coreApi.subscribeWorkspaceEvents).toHaveBeenCalledTimes(1);
+
+    visibility = "hidden";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    visibility = "visible";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(coreApi.subscribeWorkspaceEvents).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+    visibilitySpy.mockRestore();
+  });
 });

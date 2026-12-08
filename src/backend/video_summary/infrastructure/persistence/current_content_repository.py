@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.core.ids import new_ulid
+from backend.core.workspace_events import WORKSPACE_EVENTS
 from backend.video_summary.infrastructure.persistence.execution_context import require_execution_lease
 from backend.video_summary.infrastructure.persistence.models import (
     Job,
@@ -171,7 +172,10 @@ class SqlCurrentContentRepository:
                     attempt_count=0,
                 )
             )
-            return PublishedContent(video_id=video.id, content_version=version)
+            workspace_id = job.workspace_id
+            published = PublishedContent(video_id=video.id, content_version=version)
+        WORKSPACE_EVENTS.notify(workspace_id)
+        return published
 
 
 def _require_owned_job(

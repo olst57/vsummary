@@ -18,6 +18,7 @@ from backend.video_summary.infrastructure.persistence.control_plane_repository i
     SubmittedJob,
 )
 from backend.core.ids import new_ulid
+from backend.core.workspace_events import WORKSPACE_EVENTS
 from backend.core.quota import QuotaGuard, QuotaReservation, UsageEstimate, UsageMeter, UsageRecord
 from backend.core.context import WorkspaceContext
 from backend.core.request_context import get_workspace_context
@@ -195,6 +196,8 @@ class SqlJobRepository:
             raise
         if not submitted.created:
             self._release_reservation(reservation, "existing job reused")
+        else:
+            WORKSPACE_EVENTS.notify(workspace_id)
         return submitted
 
     def request_index_refresh(self, workspace_id: str, *, action: str = "refresh_all",
@@ -347,7 +350,7 @@ class SqlJobRepository:
                 )
             )
             self._append_event(session, job.id, "running", "claimed", 0.0, "正在准备任务")
-            return ClaimedJob(
+            claimed = ClaimedJob(
                 id=job.id,
                 workspace_id=job.workspace_id,
                 resource_type=job.resource_type,
@@ -359,6 +362,8 @@ class SqlJobRepository:
                 lease_token=token,
                 lease_expires_at=lease_expires_at,
             )
+        WORKSPACE_EVENTS.notify(claimed.workspace_id)
+        return claimed
 
     def renew_lease(self, claim: ClaimedJob, *, lease_seconds: int) -> datetime:
         with self._session_factory.begin() as session:
@@ -391,6 +396,7 @@ class SqlJobRepository:
             now = _database_now(session)
             job = self._owned_job(session, claim, now, allow_cancelling=allow_cancelling)
             self._append_event(session, job.id, job.status, stage, progress, detail)
+        WORKSPACE_EVENTS.notify(claim.workspace_id)
 
     def cancel_requested(self, claim: ClaimedJob) -> bool:
         with self._session_factory() as session:
@@ -417,6 +423,7 @@ class SqlJobRepository:
                     self._request_cancel_locked(session, child, now)
             snapshot = self._request_cancel_locked(session, job, now)
         self.finalize_accounting(job_id, workspace_id=workspace_id)
+        WORKSPACE_EVENTS.notify(snapshot.workspace_id)
         return snapshot
 
     def estimate_usage(self, context, resource_type, resource_id, operation_id, *, processing_mode=None, video_ids=None, operation=None):
@@ -561,6 +568,7 @@ class SqlJobRepository:
                 session, job.id, "waiting_children", "waiting_children", 0.0,
                 f"已创建 {child_count} 个视频子任务，等待全部结束",
             )
+        WORKSPACE_EVENTS.notify(claim.workspace_id)
 
     def reconcile_series_batches(self, limit=20) -> list[tuple[str, str]]:
         terminal = {"succeeded", "failed", "cancelled"}
@@ -602,6 +610,8 @@ class SqlJobRepository:
                 parent.finished_at = now
                 self._append_event(session, parent.id, status, status, 100.0, detail)
                 finalized.append((parent.id, parent.workspace_id))
+        for _job_id, ws_id in finalized:
+            WORKSPACE_EVENTS.notify(ws_id)
         return finalized
 
     def finalize_accounting(self, job_id: str, *, workspace_id: str) -> None:
@@ -643,6 +653,84 @@ class SqlJobRepository:
                 self.finalize_accounting(job_id, workspace_id=workspace_id)
             except Exception:
                 logging.getLogger(__name__).exception("Job accounting remains pending", extra={"job_id": job_id})
+
+    def workspace_watch_snapshot(self, *, workspace_id: str, actor_id: str | None = None) -> dict[str, Any]:
+        """Return compact library/job version stamps and live job progress for SSE sync."""
+        with self._session_factory() as session:
+            series_row = session.execute(
+                text("""SELECT COUNT(*) AS cnt, COALESCE(SUM(row_version), 0) AS rev, MAX(updated_at) AS latest
+                    FROM series WHERE workspace_id=:workspace AND deleted_at IS NULL"""),
+                {"workspace": workspace_id},
+            ).mappings().one()
+            video_row = session.execute(
+                text("""SELECT COUNT(*) AS cnt, COALESCE(SUM(v.row_version + v.content_version), 0) AS rev, MAX(v.updated_at) AS latest
+                    FROM videos v JOIN series s ON s.id=v.series_id
+                    WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND v.deleted_at IS NULL"""),
+                {"workspace": workspace_id},
+            ).mappings().one()
+            cover_count = session.execute(
+                text("""SELECT COUNT(*) FROM artifacts a JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
+                    WHERE a.workspace_id=:workspace AND a.kind='cover' AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"workspace": workspace_id},
+            ).scalar_one()
+
+            active_statuses = ("queued", "retrying", "running", "cancelling")
+            active_query = self._jobs_query(workspace_id, actor_id, None, None, True).where(Job.status.in_(active_statuses))
+            active_rows = session.scalars(active_query.order_by(Job.created_at.desc(), Job.id.desc()).limit(50)).all()
+            all_jobs_subq = self._jobs_query(workspace_id, actor_id, None, None, True).subquery()
+            jobs_stamp = session.execute(
+                select(func.count(), func.max(all_jobs_subq.c.updated_at)).select_from(all_jobs_subq)
+            ).one()
+
+            latest_events: dict[str, JobEvent] = {}
+            if active_rows:
+                job_ids = [row.id for row in active_rows]
+                max_seq_subq = (
+                    select(JobEvent.job_id, func.max(JobEvent.sequence).label("max_seq"))
+                    .where(JobEvent.job_id.in_(job_ids))
+                    .group_by(JobEvent.job_id)
+                    .subquery()
+                )
+                for event_row in session.scalars(
+                    select(JobEvent).join(
+                        max_seq_subq,
+                        (JobEvent.job_id == max_seq_subq.c.job_id) & (JobEvent.sequence == max_seq_subq.c.max_seq),
+                    )
+                ):
+                    latest_events[event_row.job_id] = event_row
+
+        def _fmt_ts(value: object) -> str:
+            if isinstance(value, datetime):
+                return value.isoformat()
+            return str(value) if value is not None else ""
+
+        active_jobs: list[dict[str, Any]] = []
+        for row in active_rows:
+            event = latest_events.get(row.id)
+            active_jobs.append({
+                "job_id": row.id,
+                "resource": {"type": row.resource_type, "id": row.resource_id},
+                "operation": row.operation,
+                "status": row.status,
+                "stage": event.stage if event is not None else row.status,
+                "progress": event.progress if event is not None else None,
+                "detail": event.detail if event is not None else None,
+                "sequence": event.sequence if event is not None else 0,
+            })
+
+        library_version = (
+            f"{series_row['cnt']}:{series_row['rev']}:{_fmt_ts(series_row['latest'])}:"
+            f"{video_row['cnt']}:{video_row['rev']}:{_fmt_ts(video_row['latest'])}:{cover_count}"
+        )
+        jobs_version = (
+            f"{jobs_stamp[0]}:{_fmt_ts(jobs_stamp[1])}:"
+            + "|".join(f"{item['job_id']}:{item['status']}:{item['sequence']}" for item in active_jobs)
+        )
+        return {
+            "library_version": library_version,
+            "jobs_version": jobs_version,
+            "active_jobs": active_jobs,
+        }
 
     def list_jobs(self, *, workspace_id=None, actor_id=None, status=None, operation=None, offset=0, limit=50, user_tasks=True):
         if offset < 0 or not 1 <= limit <= 100:
@@ -738,7 +826,9 @@ class SqlJobRepository:
                 for job in jobs
                 if job.id != parent.id
             ]
-            return [_snapshot(parent), *snapshots]
+            result = [_snapshot(parent), *snapshots]
+        WORKSPACE_EVENTS.notify(workspace_id)
+        return result
 
     def mark_cancelled(self, claim: ClaimedJob, *, detail: str) -> None:
         with self._session_factory.begin() as session:
@@ -750,6 +840,7 @@ class SqlJobRepository:
             job.lease_expires_at = None
             self._finish_attempt(session, claim, now, outcome="cancelled")
             self._append_event(session, job.id, "cancelled", "cancelled", None, detail)
+        WORKSPACE_EVENTS.notify(claim.workspace_id)
 
     def succeed(self, claim: ClaimedJob, *, detail: str) -> bool:
         """Atomically finish a worker-owned Job, unless its handler already finished it."""
@@ -771,21 +862,25 @@ class SqlJobRepository:
                 job.finished_at = now
                 self._finish_attempt(session, claim, now, outcome="cancelled")
                 self._append_event(session, job.id, "cancelled", "cancelled", None, "任务已取消")
-                return True
-            job.status = "succeeded"
-            job.active_key = None
-            job.claimed_by = None
-            job.lease_token = None
-            job.lease_expires_at = None
-            job.finished_at = now
-            self._finish_attempt(session, claim, now, outcome="succeeded")
-            self._append_event(session, job.id, "succeeded", "succeeded", 100.0, detail)
-            if claim.operation == "refresh_rag_index":
-                workspace = session.scalar(select(Workspace).where(Workspace.id == claim.workspace_id).with_for_update())
-                if workspace.index_revision_requested > workspace.index_revision_completed:
-                    session.flush()
-                    self._ensure_index_job(session, claim.workspace_id)
-            return True
+                changed = True
+            else:
+                job.status = "succeeded"
+                job.active_key = None
+                job.claimed_by = None
+                job.lease_token = None
+                job.lease_expires_at = None
+                job.finished_at = now
+                self._finish_attempt(session, claim, now, outcome="succeeded")
+                self._append_event(session, job.id, "succeeded", "succeeded", 100.0, detail)
+                if claim.operation == "refresh_rag_index":
+                    workspace = session.scalar(select(Workspace).where(Workspace.id == claim.workspace_id).with_for_update())
+                    if workspace.index_revision_requested > workspace.index_revision_completed:
+                        session.flush()
+                        self._ensure_index_job(session, claim.workspace_id)
+                changed = True
+        if changed:
+            WORKSPACE_EVENTS.notify(claim.workspace_id)
+        return changed
 
     def fail(self, claim: ClaimedJob, *, failure_code: str, failure_detail: str, retry_delay_seconds: int | None) -> None:
         """记录一次失败；还有重试次数时转为 retrying，否则终止为 failed。
@@ -802,24 +897,25 @@ class SqlJobRepository:
                 job.finished_at = now
                 self._finish_attempt(session, claim, now, outcome="cancelled")
                 self._append_event(session, job.id, "cancelled", "cancelled", None, "任务已取消")
-                return
-            job.failure_code = failure_code
-            job.failure_detail = failure_detail
-            job.lease_expires_at = None
-            self._finish_attempt(session, claim, now, outcome="failed", failure_code=failure_code, failure_detail=failure_detail)
-            if retry_delay_seconds is not None and job.attempt_count < job.max_attempts:
-                job.failure_code = None
-                job.failure_detail = None
-                job.status = "retrying"
-                job.claimed_by = None
-                job.lease_token = None
-                job.available_at = now + timedelta(seconds=retry_delay_seconds)
-                self._append_event(session, job.id, "retrying", "retrying", None, "正在处理")
             else:
-                job.status = "failed"
-                job.active_key = None
-                job.finished_at = now
-                self._append_event(session, job.id, "failed", "failed", None, failure_detail)
+                job.failure_code = failure_code
+                job.failure_detail = failure_detail
+                job.lease_expires_at = None
+                self._finish_attempt(session, claim, now, outcome="failed", failure_code=failure_code, failure_detail=failure_detail)
+                if retry_delay_seconds is not None and job.attempt_count < job.max_attempts:
+                    job.failure_code = None
+                    job.failure_detail = None
+                    job.status = "retrying"
+                    job.claimed_by = None
+                    job.lease_token = None
+                    job.available_at = now + timedelta(seconds=retry_delay_seconds)
+                    self._append_event(session, job.id, "retrying", "retrying", None, "正在处理")
+                else:
+                    job.status = "failed"
+                    job.active_key = None
+                    job.finished_at = now
+                    self._append_event(session, job.id, "failed", "failed", None, failure_detail)
+        WORKSPACE_EVENTS.notify(claim.workspace_id)
 
     def get(self, job_id: str, *, workspace_id: str | None = None) -> JobSnapshot | None:
         with self._session_factory() as session:

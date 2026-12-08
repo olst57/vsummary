@@ -17,7 +17,7 @@ const SORTS = [{ id: "recent", label: "最近更新" }, { id: "title", label: "�
  * says "排队中" or "处理中"; the library is reloaded when a job appears for a video this window does
  * not know (another window imported it) or when a job leaves the list to pick up its result.
  */
-function useActiveVideoJobs(enabled, onRefresh, library) {
+function useActiveVideoJobs(enabled, onRefresh, library, liveJobs = null, liveJobsConnected = false) {
   const { api, host } = useWorkspaceRuntime();
   const [jobs, setJobs] = useState([]);
   const refreshRef = useRef(onRefresh);
@@ -25,7 +25,7 @@ function useActiveVideoJobs(enabled, onRefresh, library) {
   refreshRef.current = onRefresh;
   libraryRef.current = library;
   useEffect(() => {
-    if (!enabled || typeof api.loadJobs !== "function") {
+    if (!enabled || liveJobsConnected || typeof api.loadJobs !== "function") {
       setJobs([]);
       return undefined;
     }
@@ -99,7 +99,10 @@ function useActiveVideoJobs(enabled, onRefresh, library) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [api, enabled, host]);
+  }, [api, enabled, host, liveJobsConnected]);
+  if (liveJobsConnected) {
+    return Array.isArray(liveJobs) ? liveJobs.filter((job) => job.resource?.type === "video") : [];
+  }
   return jobs;
 }
 
@@ -248,16 +251,23 @@ function RunningStrip({ jobs, videoIndex }) {
       <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto">
         {items.slice(0, 4).map(({ job, entry }) => {
           const queued = QUEUED_JOB_STATUSES.has(job.status);
+          const hasProgress = !queued && typeof job.progress === "number" && Number.isFinite(job.progress);
+          const clampedProgress = hasProgress ? Math.max(4, Math.min(100, Math.round(job.progress))) : null;
+          const badgeText = queued ? "排队中" : hasProgress ? `${clampedProgress}%` : "处理中";
           return (
-            <div key={job.job_id} className="flex min-w-[240px] flex-1 items-center gap-3 rounded-xl bg-surface px-2 py-1.5 shadow-sm">
+            <div key={job.job_id} className="flex min-w-[240px] flex-1 items-center gap-3 rounded-xl bg-surface px-2 py-1.5 shadow-sm" title={job.detail || undefined}>
               <div className="h-9 w-16 shrink-0 overflow-hidden rounded-lg"><WorkspaceCover url={entry.video.coverUrl} seed={entry.video.id} iconSize={14} /></div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold text-body">{entry.video.title}</p>
                 <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-accent/15">
-                  <div className={`h-full rounded-full bg-accent ${queued ? "w-1/12 opacity-40" : "workspace-progress-indeterminate w-1/3"}`} />
+                  <div
+                    className={`h-full rounded-full bg-accent ${queued ? "w-1/12 opacity-40" : hasProgress ? "transition-[width] duration-300" : "workspace-progress-indeterminate w-1/3"}`}
+                    style={hasProgress ? { width: `${clampedProgress}%` } : undefined}
+                  />
                 </div>
+                {job.detail ? <p className="mt-0.5 truncate text-[11px] text-faint">{job.detail}</p> : null}
               </div>
-              <span className="shrink-0 pr-1 text-xs font-medium text-faint">{queued ? "排队中" : "处理中"}</span>
+              <span className="shrink-0 pr-1 text-xs font-medium text-faint">{badgeText}</span>
             </div>
           );
         })}
@@ -454,6 +464,8 @@ function SelectionBar({ selectedCount, totalCount, onSelectAll, onClear, onDelet
 
 export function WorkspaceLibraryHomePane({
   library,
+  liveJobs = null,
+  liveJobsConnected = false,
   onSelectSeries,
   onAddSeries,
   onRefreshLibrary,
@@ -473,7 +485,7 @@ export function WorkspaceLibraryHomePane({
   const totalVideos = allSeries.reduce((count, item) => count + item.videos.length, 0);
   const empty = totalVideos === 0 && regularSeries.length === 0;
 
-  const jobs = useActiveVideoJobs(!empty || host.features?.liveLibrarySync === true, onRefreshLibrary, library);
+  const jobs = useActiveVideoJobs(!empty || host.features?.liveLibrarySync === true, onRefreshLibrary, library, liveJobs, liveJobsConnected);
   const jobStates = useMemo(() => new Map(jobs.map((job) => [job.resource.id, QUEUED_JOB_STATUSES.has(job.status) ? "queued" : "running"])), [jobs]);
   const videoIndex = useMemo(() => {
     const index = new Map();

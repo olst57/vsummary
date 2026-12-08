@@ -779,6 +779,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               <Suspense fallback={<WorkspaceSidePaneLoadingState title="正在载入工作区首页" />}>
                 <WorkspaceLibraryHomePane
                   library={library}
+                  liveJobs={state.workspaceActiveJobs}
+                  liveJobsConnected={Boolean(state.workspaceEventsConnected)}
                   onSelectSeries={(seriesId) => {
                     actions.selectSeries(seriesId);
                     if (isNarrow) setIsSidebarOpen(false);

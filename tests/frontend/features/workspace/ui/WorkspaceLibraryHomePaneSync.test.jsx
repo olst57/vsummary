@@ -192,4 +192,41 @@ describe("WorkspaceLibraryHomePane active job polling", () => {
 
     view.unmount();
   });
+
+  it("renders live SSE progress without polling /api/jobs when liveJobsConnected is true", async () => {
+    vi.useFakeTimers();
+    const loadJobs = vi.fn().mockResolvedValue({ items: [] });
+    const host = makeHost({ liveLibrarySync: true, loadJobs });
+    const liveJobs = [{
+      job_id: "job-live-1",
+      resource: { type: "video", id: "video-1" },
+      status: "running",
+      stage: "transcribe",
+      progress: 42.4,
+      detail: "正在识别讲话并转换为文字",
+    }];
+
+    const view = render(
+      <WorkspaceProvider host={host}>
+        <WorkspaceLibraryHomePane
+          library={libraryWithVideo("SSE 同步视频")}
+          liveJobs={liveJobs}
+          liveJobsConnected
+          onSelectSeries={vi.fn()}
+          onAddSeries={vi.fn()}
+          onRefreshLibrary={vi.fn()}
+        />
+      </WorkspaceProvider>,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(loadJobs).not.toHaveBeenCalled();
+    expect(view.getByText("处理中 1")).toBeInTheDocument();
+    expect(view.getByText("42%")).toBeInTheDocument();
+    expect(view.getByText("正在识别讲话并转换为文字")).toBeInTheDocument();
+
+    view.unmount();
+  });
 });

@@ -123,3 +123,55 @@ test("desktop home picks up a browser-extension import without reloading the pag
   await expect(page.getByText(IMPORTED_VIDEO.title)).toBeVisible();
   expect(await page.evaluate(() => window.__vsummaryStillLoaded)).toBe(true);
 });
+
+test("desktop home receives instant SSE import and real job progress without focus or 5s wait", async ({ page }) => {
+  let imported = false;
+  await setupMockApi(page, () => imported);
+  await page.exposeFunction("__markImported", () => {
+    imported = true;
+  });
+  await page.addInitScript((videoId) => {
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      if (url.includes("/api/workspace/events")) {
+        const encoder = new TextEncoder();
+        const initial = JSON.stringify({ library_version: "v1", jobs_version: "j0", active_jobs: [] });
+        const updated = JSON.stringify({
+          library_version: "v2",
+          jobs_version: "j1",
+          active_jobs: [{
+            job_id: "job-import-1",
+            resource: { type: "video", id: videoId },
+            operation: "process_agent_video",
+            status: "running",
+            stage: "transcribe",
+            progress: 62,
+            detail: "正在识别讲话并转换为文字",
+            sequence: 3,
+          }],
+        });
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`event: workspace\ndata: ${initial}\n\n`));
+            setTimeout(async () => {
+              await window.__markImported();
+              controller.enqueue(encoder.encode(`event: workspace\ndata: ${updated}\n\n`));
+            }, 50);
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return originalFetch(input, init);
+    };
+  }, IMPORTED_VIDEO.id);
+
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "打开B站导入" })).toBeVisible({ timeout: 3000 });
+  await expect(page.getByText("处理中 1")).toBeVisible();
+  await expect(page.getByText("62%")).toBeVisible();
+  await expect(page.getByText("正在识别讲话并转换为文字")).toBeVisible();
+});

@@ -27,6 +27,7 @@ from backend.core.errors import ActiveJobConflictError
 from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.current_content_repository import SqlCurrentContentRepository
 from backend.core.ids import new_ulid
+from backend.core.workspace_events import WORKSPACE_EVENTS
 from backend.video_summary.infrastructure.persistence.models import Artifact, ExternalMediaReference, MediaObject, OutboxEvent, Video
 from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor
 from backend.video_summary.infrastructure.persistence.sql_rag_source import SqlRagSourceRepository
@@ -342,6 +343,7 @@ class SqlVideoWorkspace:
             existing = session.execute(text("SELECT id FROM artifacts WHERE video_id=:video AND kind=:kind AND blob_key=:key"), {"video": video_id, "kind": kind, "key": reference.key}).scalar()
             if existing is None:
                 session.execute(text("INSERT INTO artifacts (id,workspace_id,video_id,content_version,kind,blob_key,sha256,byte_size,media_type,created_at,updated_at) VALUES (:id,:workspace,:video,:version,:kind,:key,:sha,:size,:type,NOW(),NOW())"), {"id": new_ulid(), "workspace": self._workspace_id, "video": video_id, "version": version, "kind": kind, "key": reference.key, "sha": reference.sha256, "size": reference.byte_size, "type": reference.content_type})
+        WORKSPACE_EVENTS.notify(self._workspace_id)
 
     def clear_generated_artifacts(self, video_id: str) -> None:
         with self._sessions.begin() as session:
@@ -711,6 +713,7 @@ class SqlVideoWorkspace:
                 )
             payload = {"cover_url": persisted.cover_url, "source_url": persisted.source_url, "is_agent_managed": persisted.is_agent_managed, "videos": [item.__dict__ for item in persisted.videos]}
             session.execute(text("INSERT INTO linked_series_metadata (series_id,payload,created_at,updated_at) VALUES (:series,CAST(:payload AS JSON),NOW(),NOW()) ON DUPLICATE KEY UPDATE payload=VALUES(payload),updated_at=NOW()"), {"series": persisted.series_id, "payload": json.dumps(payload, ensure_ascii=False)})
+        WORKSPACE_EVENTS.notify(workspace_id)
         return persisted
 
     def upsert_linked_video(
@@ -754,36 +757,37 @@ class SqlVideoWorkspace:
                     text("INSERT INTO linked_series_metadata (series_id,payload,created_at,updated_at) VALUES (:series,CAST(:payload AS JSON),NOW(),NOW())"),
                     {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
                 )
-                return changed
+            else:
+                try:
+                    payload = _json_object(row)
+                except ValueError:
+                    LOGGER.warning("Resetting malformed linked_series_metadata payload for series_id=%s", series_id)
+                    payload = {"cover_url": "", "source_url": "", "is_agent_managed": is_agent_managed, "videos": []}
 
-            try:
-                payload = _json_object(row)
-            except ValueError:
-                LOGGER.warning("Resetting malformed linked_series_metadata payload for series_id=%s", series_id)
-                payload = {"cover_url": "", "source_url": "", "is_agent_managed": is_agent_managed, "videos": []}
-
-            raw_entries = payload.get("videos")
-            entries = list(raw_entries) if isinstance(raw_entries, list) else []
-            video_id = video.video_id
-            existing_index = next(
-                (idx for idx, entry in enumerate(entries) if _linked_entry_video_id(entry) == video_id),
-                None,
-            )
-            if existing_index is None:
-                entries.append(video.__dict__)
-                payload["videos"] = entries
-                session.execute(
-                    text("UPDATE linked_series_metadata SET payload=CAST(:payload AS JSON),updated_at=NOW() WHERE series_id=:series"),
-                    {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
+                raw_entries = payload.get("videos")
+                entries = list(raw_entries) if isinstance(raw_entries, list) else []
+                video_id = video.video_id
+                existing_index = next(
+                    (idx for idx, entry in enumerate(entries) if _linked_entry_video_id(entry) == video_id),
+                    None,
                 )
-            elif changed:
-                entries[existing_index] = video.__dict__
-                payload["videos"] = entries
-                session.execute(
-                    text("UPDATE linked_series_metadata SET payload=CAST(:payload AS JSON),updated_at=NOW() WHERE series_id=:series"),
-                    {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
-                )
-            return changed
+                if existing_index is None:
+                    entries.append(video.__dict__)
+                    payload["videos"] = entries
+                    session.execute(
+                        text("UPDATE linked_series_metadata SET payload=CAST(:payload AS JSON),updated_at=NOW() WHERE series_id=:series"),
+                        {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
+                    )
+                elif changed:
+                    entries[existing_index] = video.__dict__
+                    payload["videos"] = entries
+                    session.execute(
+                        text("UPDATE linked_series_metadata SET payload=CAST(:payload AS JSON),updated_at=NOW() WHERE series_id=:series"),
+                        {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)},
+                    )
+        if changed:
+            WORKSPACE_EVENTS.notify(workspace_id)
+        return changed
 
     def delete_linked_series(self, series_id: str) -> bool:
         return self.delete_series(series_id)
@@ -992,6 +996,8 @@ class SqlVideoWorkspace:
             result = session.execute(text("UPDATE series SET title=:title,row_version=row_version+1,updated_at=NOW() WHERE id=:id AND workspace_id=:workspace AND deleted_at IS NULL"), {"id": series_id, "workspace": self._workspace_id, "title": title.strip()})
             if result.rowcount == 1:
                 self._enqueue_index_change(session, series_id=series_id, event_type="series_changed")
+        if result.rowcount == 1:
+            WORKSPACE_EVENTS.notify(self._workspace_id)
         return result.rowcount == 1
 
     def rename_video(self, series_id: str, video_id: str, title: str) -> bool:
@@ -1004,6 +1010,8 @@ class SqlVideoWorkspace:
                 (SELECT 1 FROM series s WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL)"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id, "title": title.strip()})
             if result.rowcount == 1:
                 self._enqueue_index_change(session, series_id=series_id, video_id=video_id, event_type="video_changed")
+        if result.rowcount == 1:
+            WORKSPACE_EVENTS.notify(self._workspace_id)
         return result.rowcount == 1
 
     def delete_video(self, series_id: str, video_id: str) -> bool:
@@ -1034,6 +1042,7 @@ class SqlVideoWorkspace:
             self._forget_linked_video_in_manifest(session, series_id=series_id, external_source_id=owned_video["external_source_id"])
             self._enqueue_index_change(session, series_id=series_id, video_id=video_id, event_type="video_deleted")
         self.delete_resource_files(cleanup)
+        WORKSPACE_EVENTS.notify(self._workspace_id)
         return True
 
     def delete_series(self, series_id: str) -> bool:
@@ -1064,6 +1073,7 @@ class SqlVideoWorkspace:
             session.execute(text("DELETE FROM series WHERE id=:series"), {"series": series_id})
             self._enqueue_index_change(session, series_id=series_id, event_type="series_deleted")
         self.delete_resource_files(cleanup)
+        WORKSPACE_EVENTS.notify(self._workspace_id)
         return True
 
     @staticmethod
@@ -1166,6 +1176,8 @@ class SqlVideoWorkspace:
                 session.add(MediaObject(id=new_ulid(), video_id=video_id, blob_key=reference.key, media_type=reference.content_type, byte_size=reference.byte_size, sha256=reference.sha256, state="ready"))
             if storage_mode == "hardlink":
                 self._prepare_browser_preview(video_id, source_path)
+        if source_paths:
+            WORKSPACE_EVENTS.notify(self._workspace_id)
 
     def _commit_media_source(self, video_id: str, source_path: Path, *, storage_mode: str, object_key: str) -> BlobReference:
         if storage_mode == "hardlink":

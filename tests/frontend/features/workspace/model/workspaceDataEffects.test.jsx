@@ -59,3 +59,55 @@ it("reloads AI summary on series completion without relying on a library replace
   await waitFor(() => expect(hook.result.current.state.aiSummary?.content).toBe("Generated AI summary"));
   expect(api.loadWorkspaceLibrary).not.toHaveBeenCalled();
 });
+
+it("attaches live job progress when another window starts a job on the currently selected video", async () => {
+  const library = {
+    workspace: { id: "workspace" },
+    series: [{ id: "series-a", videos: [{ id: "video-1", processed: true }] }],
+  };
+  const api = Object.fromEntries([
+    "loadAgentContextUsage", "loadAgentSessionRecovery", "loadSeriesMindmap",
+    "loadVideoKnowledgeCards", "loadVideoMindmap", "loadVideoNotes", "loadVideoSummary",
+  ].map((name) => [name, vi.fn().mockResolvedValue(null)]));
+  api.checkBackendHealth = vi.fn(() => new Promise(() => {}));
+  api.loadWorkspaceLibrary = vi.fn().mockResolvedValue(library);
+  api.loadVideoTools = vi.fn().mockResolvedValue({
+    overview: { generated: false },
+    mindmap: { generated: false },
+    knowledgeCards: { generated: false },
+    aiSummary: { generated: false },
+  });
+  api.loadVideoGenerationStatus = vi.fn()
+    .mockResolvedValueOnce({ jobId: null, snapshot: { status: "idle", progress: 0 } })
+    .mockResolvedValueOnce({ jobId: "ext-job-9", snapshot: { status: "running", stage: "transcribe", progress: 25 } });
+  api.subscribeDurableJobProgress = vi.fn(() => vi.fn());
+  api.subscribeSeriesGenerationProgress = vi.fn(() => vi.fn());
+
+  const state = {
+    ...createInitialWorkspaceState(),
+    backendReady: true,
+    library,
+    selectedContextType: "video",
+    selectedSeriesId: "series-a",
+    selectedVideoId: "video-1",
+  };
+  const useEffects = createWorkspaceDataEffects(api);
+  const hook = renderHook(() => {
+    const [current, dispatch] = useReducer(workspaceReducer, state);
+    useEffects(current, dispatch);
+    return { state: current, dispatch };
+  });
+
+  await waitFor(() => expect(api.loadVideoGenerationStatus).toHaveBeenCalledTimes(1));
+  expect(api.subscribeDurableJobProgress).not.toHaveBeenCalled();
+
+  await act(async () => {
+    hook.result.current.dispatch({
+      type: "workspace_active_jobs_updated",
+      connected: true,
+      jobs: [{ job_id: "ext-job-9", resource: { type: "video", id: "video-1" }, status: "running", progress: 25 }],
+    });
+  });
+
+  await waitFor(() => expect(api.subscribeDurableJobProgress).toHaveBeenCalledWith("ext-job-9", expect.any(Function)));
+});

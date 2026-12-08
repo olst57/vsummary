@@ -488,6 +488,8 @@ export function createInitialWorkspaceState({storage=window.localStorage,ui={},p
     usagePageOpen: false,
     chatDrawerOpen: false,
     backendReady: false,
+    workspaceActiveJobs: [],
+    workspaceEventsConnected: false,
     error: "",
     loading: true,
   };

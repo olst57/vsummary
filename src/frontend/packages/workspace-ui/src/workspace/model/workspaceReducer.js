@@ -363,6 +363,45 @@ export function workspaceReducer(state, action) {
         backendReady: true,
         error: "",
       };
+    case "workspace_active_jobs_updated": {
+      const nextJobs = Array.isArray(action.jobs) ? action.jobs : [];
+      const nextConnected = typeof action.connected === "boolean"
+        ? action.connected
+        : Boolean(state.workspaceEventsConnected);
+      const prevJobs = state.workspaceActiveJobs ?? [];
+      const sameJobs =
+        prevJobs.length === nextJobs.length &&
+        prevJobs.every((item, idx) => {
+          const next = nextJobs[idx];
+          return (
+            item.job_id === next?.job_id &&
+            item.status === next?.status &&
+            item.stage === next?.stage &&
+            item.progress === next?.progress &&
+            item.detail === next?.detail &&
+            item.sequence === next?.sequence
+          );
+        });
+      if (sameJobs && Boolean(state.workspaceEventsConnected) === nextConnected) {
+        return state;
+      }
+      return {
+        ...state,
+        workspaceActiveJobs: sameJobs ? prevJobs : nextJobs,
+        workspaceEventsConnected: nextConnected,
+      };
+    }
+    case "workspace_events_connection_changed": {
+      const connected = Boolean(action.connected);
+      if (Boolean(state.workspaceEventsConnected) === connected && (connected || (state.workspaceActiveJobs ?? []).length === 0)) {
+        return state;
+      }
+      return {
+        ...state,
+        workspaceEventsConnected: connected,
+        workspaceActiveJobs: connected ? (state.workspaceActiveJobs ?? []) : [],
+      };
+    }
     case "library_home_selected":
       return createLibraryHomeState(state.library, state);
     case "workspace_settings_loaded":

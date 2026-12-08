@@ -12,9 +12,56 @@ from backend.api.dependencies import JobRepositoryDep, WorkspaceServicesDep, get
 from backend.video_summary.infrastructure.rag.rag_models import rag_index_embedding_required_message
 from backend.core.context import WorkspaceContext
 from backend.core.jobs import job_snapshot_payload
+from backend.core.workspace_events import WORKSPACE_EVENTS
 
 
 router = APIRouter()
+
+
+@router.get("/api/workspace/events")
+async def stream_workspace_events(
+    job_repository: JobRepositoryDep,
+    context: WorkspaceContext = Depends(get_workspace_context),
+    max_events: int | None = None,
+) -> StreamingResponse:
+    """Stream workspace library/job version changes and live job progress over SSE."""
+    if max_events is not None and max_events < 1:
+        raise HTTPException(status_code=400, detail="max_events must be positive")
+
+    async def event_stream():
+        loop = asyncio.get_running_loop()
+        last_snapshot: dict[str, object] | None = None
+        last_keepalive = loop.time()
+        emitted = 0
+        with WORKSPACE_EVENTS.subscribe(context.workspace_id) as wakeup:
+            while True:
+                wakeup.clear()
+                snapshot = await asyncio.to_thread(
+                    job_repository.workspace_watch_snapshot,
+                    workspace_id=context.workspace_id,
+                    actor_id=context.actor_id,
+                )
+                if snapshot != last_snapshot:
+                    last_snapshot = snapshot
+                    yield f"event: workspace\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                    emitted += 1
+                    if max_events is not None and emitted >= max_events:
+                        return
+                    last_keepalive = loop.time()
+                    continue
+                if loop.time() - last_keepalive >= 15.0:
+                    last_keepalive = loop.time()
+                    yield ": keepalive\n\n"
+                try:
+                    await asyncio.wait_for(wakeup.wait(), timeout=0.5)
+                except TimeoutError:
+                    pass
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/api/workspace/index/status")

@@ -239,6 +239,13 @@ function useWorkspaceDataEffects(state, dispatch) {
     };
   }, [state.ui.theme]);
 
+  const activeSelectedVideoJobId =
+    state.selectedContextType === "video" && state.selectedVideoId
+      ? state.workspaceActiveJobs?.find(
+          (job) => job.resource?.type === "video" && job.resource?.id === state.selectedVideoId,
+        )?.job_id ?? null
+      : null;
+
   useEffect(() => {
     if (!state.backendReady) {
       return;
@@ -312,6 +319,7 @@ function useWorkspaceDataEffects(state, dispatch) {
     state.selectedContextType,
     state.selectedSeriesId,
     state.selectedVideoId,
+    activeSelectedVideoJobId,
   ]);
 
   useEffect(() => {
