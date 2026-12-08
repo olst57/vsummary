@@ -17,11 +17,12 @@ export function createLocalHost() {
   // Host actions are only built by the controller, one render after Effects mount,
   // so desktop-drag import callbacks read them through this late-bound ref.
   const actionsRef={current:null};
-  const LocalEffects=createLocalWorkspaceEffects(api);
+  const LocalEffects=createLocalWorkspaceEffects(api,coreApi);
   const DesktopEffects=createDesktopShellBridgeEffects({api,actionsRef});
   const Effects=({state,dispatch})=><><LocalEffects state={state} dispatch={dispatch}/><DesktopEffects state={state} dispatch={dispatch}/></>;
   return {
     api:coreApi,
+    features:{liveLibrarySync:true},
     storage:createScopedStorage('vsummary:local-installation'),
     initialUi:defaultLocalUiSettings,
     Effects,

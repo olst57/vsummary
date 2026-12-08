@@ -10,7 +10,7 @@ beforeEach(()=>{
  window.localStorage.clear();
  runtime.current={
   host:{storage:window.localStorage},
-  api:{getVideoPreviewUrl:vi.fn()},
+  api:{getVideoPreviewUrl:vi.fn(),loadWorkspaceLibrary:vi.fn()},
   useDataEffects:()=>{},
   createContentActions:()=>({}),
  };
@@ -34,5 +34,14 @@ describe('workspace host action contract',()=>{
   expect(beforeSelect).toHaveBeenCalledTimes(1);
   expect(result.current.state.selectedSeriesId).toBe(PLAYGROUND_SERIES_ID);
   expect(result.current.state.selectedContextType).toBe('playground');
+ });
+
+ it('reloads the library when refresh is called without a library', async()=>{
+  const library={workspace:{id:'workspace',title:'Workspace'},series:[]};
+  runtime.current.api.loadWorkspaceLibrary.mockResolvedValue(library);
+  const {result}=renderHook(()=>useWorkspaceController());
+  await act(async()=>{await result.current.onRefreshLibrary();});
+  expect(runtime.current.api.loadWorkspaceLibrary).toHaveBeenCalledTimes(1);
+  expect(result.current.state.library).toEqual(library);
  });
 });

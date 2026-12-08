@@ -1,6 +1,52 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
-export function createLocalWorkspaceEffects(api) {
+// The desktop window and the browser-extension side panel are separate browser
+// processes, so neither BroadcastChannel nor storage events can reach across.
+// Polling the shared local API is the only cross-process signal we have.
+const VISIBLE_SYNC_INTERVAL_MS = 5000;
+const HIDDEN_SYNC_INTERVAL_MS = 30000;
+const MAX_SYNC_BACKOFF_MS = 30000;
+
+/**
+ * A stable fingerprint of everything the library view renders. `updatedAt`
+ * changes on every write, so it is deliberately excluded: otherwise a poll
+ * would dispatch a new library even when nothing visible changed.
+ */
+export function workspaceLibrarySignature(library) {
+  if (!library) {
+    return "";
+  }
+  return JSON.stringify({
+    workspace: library.workspace
+      ? { id: library.workspace.id, title: library.workspace.title }
+      : null,
+    series: (library.series ?? []).map((series) => ({
+      id: series.id,
+      title: series.title,
+      kind: series.kind,
+      isLinked: series.isLinked,
+      videos: (series.videos ?? []).map((video) => ({
+        id: video.id,
+        title: video.title,
+        sourceName: video.sourceName,
+        sourceType: video.sourceType,
+        processed: video.processed,
+        hasTranscript: video.hasTranscript,
+        status: video.status,
+        coreProblem: video.coreProblem,
+        isLinked: video.isLinked,
+        sourceId: video.sourceId,
+        itemIndex: video.itemIndex,
+        sourceUrl: video.sourceUrl,
+        provider: video.provider,
+        coverUrl: video.coverUrl,
+        durationSeconds: video.durationSeconds,
+      })),
+    })),
+  });
+}
+
+export function createLocalWorkspaceEffects(api, coreApi = null) {
   const {
     loadFasterWhisperModels,
     loadProviderSettings,
@@ -10,6 +56,115 @@ export function createLocalWorkspaceEffects(api) {
   } = api;
 
   return function LocalWorkspaceEffects({ state, dispatch }) {
+    const librarySignatureRef = useRef(null);
+    if (librarySignatureRef.current === null) {
+      librarySignatureRef.current = workspaceLibrarySignature(state.library);
+    }
+
+    useEffect(() => {
+      librarySignatureRef.current = workspaceLibrarySignature(state.library);
+    }, [state.library]);
+
+    useEffect(() => {
+      if (!state.backendReady || typeof coreApi?.loadWorkspaceLibrary !== "function") {
+        return undefined;
+      }
+
+      let cancelled = false;
+      let timeoutId = null;
+      let inFlight = false;
+      let rerunRequested = false;
+      let failures = 0;
+
+      const schedule = (delay) => {
+        if (!cancelled) {
+          timeoutId = window.setTimeout(run, delay);
+        }
+      };
+
+      const run = async () => {
+        if (cancelled || inFlight) {
+          return;
+        }
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          rerunRequested = false;
+          schedule(HIDDEN_SYNC_INTERVAL_MS);
+          return;
+        }
+        inFlight = true;
+        try {
+          const library = await coreApi.loadWorkspaceLibrary();
+          if (cancelled) {
+            return;
+          }
+          const signature = workspaceLibrarySignature(library);
+          if (signature !== librarySignatureRef.current) {
+            // Record first so the state update cannot echo back as another change.
+            librarySignatureRef.current = signature;
+            dispatch({ type: "workspace_loaded", library });
+          }
+          failures = 0;
+          if (!rerunRequested) {
+            schedule(VISIBLE_SYNC_INTERVAL_MS);
+          }
+        } catch {
+          failures += 1;
+          if (!rerunRequested) {
+            schedule(Math.min(MAX_SYNC_BACKOFF_MS, VISIBLE_SYNC_INTERVAL_MS * 2 ** Math.min(failures, 3)));
+          }
+        } finally {
+          inFlight = false;
+          if (!cancelled && rerunRequested) {
+            rerunRequested = false;
+            void run();
+          }
+        }
+      };
+
+      const refreshNow = () => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          return;
+        }
+        if (timeoutId != null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        if (inFlight) {
+          // A focus/visibility change while a stale request is in flight should
+          // trigger an immediate follow-up once it settles instead of waiting 5s.
+          rerunRequested = true;
+          return;
+        }
+        void run();
+      };
+
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", refreshNow);
+      }
+      if (typeof window !== "undefined") {
+        window.addEventListener("focus", refreshNow);
+      }
+      if (librarySignatureRef.current) {
+        void run();
+      } else {
+        // Initial load is already issued by useWorkspaceDataEffects when backendReady becomes true.
+        schedule(VISIBLE_SYNC_INTERVAL_MS);
+      }
+
+      return () => {
+        cancelled = true;
+        if (timeoutId != null) {
+          window.clearTimeout(timeoutId);
+        }
+        if (typeof document !== "undefined") {
+          document.removeEventListener("visibilitychange", refreshNow);
+        }
+        if (typeof window !== "undefined") {
+          window.removeEventListener("focus", refreshNow);
+        }
+      };
+    }, [dispatch, state.backendReady]);
+
     useEffect(() => {
       if (!state.backendReady) {
         return;

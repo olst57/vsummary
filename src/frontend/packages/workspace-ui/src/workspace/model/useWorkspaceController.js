@@ -18,7 +18,7 @@ import { createWorkspaceChatActions } from "./workspaceChatActions";
 export function useWorkspaceController() {
   const {host,api,useDataEffects,createContentActions}=useWorkspaceRuntime();
   const [state, dispatch] = useReducer(workspaceReducer, {storage:host.storage, ui:host.initialUi, processingMode:host.initialProcessingMode}, createInitialWorkspaceState);
-  const {getVideoPreviewUrl}=api;
+  const {getVideoPreviewUrl,loadWorkspaceLibrary}=api;
   const chatAbortControllerRef = useRef(null);
 
   useDataEffects(state, dispatch);
@@ -191,6 +191,19 @@ export function useWorkspaceController() {
     dispatch({ type: "chat_drawer_closed" });
   }
 
+  // A no-argument call means "reload from the host": the library can change in
+  // another window (the browser extension importing a video) without this
+  // controller dispatching anything. Hosts may still pass a library to adopt.
+  async function onRefreshLibrary(library = null) {
+    if (library) {
+      dispatch({ type: "workspace_loaded", library });
+      return library;
+    }
+    const loaded = await loadWorkspaceLibrary();
+    dispatch({ type: "workspace_loaded", library: loaded });
+    return loaded;
+  }
+
   const controller = {
     state,
     dispatch,
@@ -248,7 +261,7 @@ export function useWorkspaceController() {
     generatingAiSummary: state.generatingAiSummary,
     savingNote: state.savingNote,
     selectedContextType: state.selectedContextType,
-    onRefreshLibrary:library=>dispatch({type:"workspace_loaded",library}),
+    onRefreshLibrary,
     onSelectSeries,
     onEnterLibraryHome,
     onSelectVideo,

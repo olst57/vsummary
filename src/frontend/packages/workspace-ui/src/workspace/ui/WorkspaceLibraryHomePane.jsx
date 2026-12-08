@@ -14,13 +14,16 @@ const SORTS = [{ id: "recent", label: "最近更新" }, { id: "title", label: "�
 
 /**
  * Video jobs that are queued or running. The list endpoint carries no progress, so the home page only
- * says "排队中" or "处理中"; when a job leaves the list the library is reloaded to pick up its result.
+ * says "排队中" or "处理中"; the library is reloaded when a job appears for a video this window does
+ * not know (another window imported it) or when a job leaves the list to pick up its result.
  */
-function useActiveVideoJobs(enabled, onJobFinished) {
-  const { api } = useWorkspaceRuntime();
+function useActiveVideoJobs(enabled, onRefresh, library) {
+  const { api, host } = useWorkspaceRuntime();
   const [jobs, setJobs] = useState([]);
-  const finishedRef = useRef(onJobFinished);
-  finishedRef.current = onJobFinished;
+  const refreshRef = useRef(onRefresh);
+  const libraryRef = useRef(library);
+  refreshRef.current = onRefresh;
+  libraryRef.current = library;
   useEffect(() => {
     if (!enabled || typeof api.loadJobs !== "function") {
       setJobs([]);
@@ -29,8 +32,27 @@ function useActiveVideoJobs(enabled, onJobFinished) {
     let cancelled = false;
     let timer = null;
     let previous = new Set();
+    let refreshedUnknownJobIds = new Set();
+    let refreshInFlight = false;
+    const requestRefresh = (onSuccess) => {
+      if (refreshInFlight) {
+        return;
+      }
+      refreshInFlight = true;
+      Promise.resolve()
+        .then(() => refreshRef.current?.())
+        .then(() => {
+          onSuccess?.();
+        })
+        .catch(() => {})
+        .finally(() => {
+          refreshInFlight = false;
+        });
+    };
     const tick = async () => {
-      let delay = 20000;
+      // Local hosts run next to the backend and use this list to notice another
+      // window starting a job; remote hosts keep the cheaper idle cadence.
+      let delay = host.features?.liveLibrarySync === true ? 5000 : 20000;
       try {
         if (typeof document === "undefined" || document.visibilityState !== "hidden") {
           const result = await api.loadJobs({ limit: 50 });
@@ -38,7 +60,31 @@ function useActiveVideoJobs(enabled, onJobFinished) {
           const active = (result?.items ?? []).filter((job) => job.resource?.type === "video"
             && (QUEUED_JOB_STATUSES.has(job.status) || RUNNING_JOB_STATUSES.has(job.status)));
           const ids = new Set(active.map((job) => job.job_id));
-          if ([...previous].some((id) => !ids.has(id))) finishedRef.current?.();
+          const knownVideoIds = new Set();
+          for (const series of libraryRef.current?.series ?? []) {
+            for (const video of series.videos ?? []) knownVideoIds.add(video.id);
+          }
+          for (const jobId of refreshedUnknownJobIds) {
+            if (!ids.has(jobId)) refreshedUnknownJobIds.delete(jobId);
+          }
+          const unknownActiveJobs = [];
+          for (const job of active) {
+            if (knownVideoIds.has(job.resource.id)) {
+              refreshedUnknownJobIds.delete(job.job_id);
+            } else {
+              unknownActiveJobs.push(job);
+            }
+          }
+          // A job for a video this window has never loaded means another
+          // window imported it (the browser extension); refresh so its card
+          // and RunningStrip have something to render.
+          const hasUnknownJob = unknownActiveJobs.some((job) => !refreshedUnknownJobIds.has(job.job_id));
+          if (hasUnknownJob || [...previous].some((id) => !ids.has(id))) {
+            const unknownIds = unknownActiveJobs.map((job) => job.job_id);
+            requestRefresh(() => {
+              for (const jobId of unknownIds) refreshedUnknownJobIds.add(jobId);
+            });
+          }
           previous = ids;
           setJobs(active);
           if (active.length) delay = 5000;
@@ -53,7 +99,7 @@ function useActiveVideoJobs(enabled, onJobFinished) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [api, enabled]);
+  }, [api, enabled, host]);
   return jobs;
 }
 
@@ -419,6 +465,7 @@ export function WorkspaceLibraryHomePane({
   inboxComingSoon = false,
   inboxInstallUrl = null,
 }) {
+  const { host } = useWorkspaceRuntime();
   const allSeries = library?.series ?? [];
   const inbox = allSeries.find(isBilibiliInboxSeries) ?? null;
   const playground = allSeries.find(isPlaygroundSeries) ?? null;
@@ -426,7 +473,7 @@ export function WorkspaceLibraryHomePane({
   const totalVideos = allSeries.reduce((count, item) => count + item.videos.length, 0);
   const empty = totalVideos === 0 && regularSeries.length === 0;
 
-  const jobs = useActiveVideoJobs(!empty, onRefreshLibrary);
+  const jobs = useActiveVideoJobs(!empty || host.features?.liveLibrarySync === true, onRefreshLibrary, library);
   const jobStates = useMemo(() => new Map(jobs.map((job) => [job.resource.id, QUEUED_JOB_STATUSES.has(job.status) ? "queued" : "running"])), [jobs]);
   const videoIndex = useMemo(() => {
     const index = new Map();
