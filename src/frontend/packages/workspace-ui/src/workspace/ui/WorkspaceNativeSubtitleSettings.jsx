@@ -40,12 +40,31 @@ export function WorkspaceNativeSubtitleSettings({
       if (!bounds) {
         return;
       }
-      const panelWidth = Math.min(320, window.innerWidth - 32);
+      const panelWidth = Math.min(264, window.innerWidth - 32);
       const left = Math.min(
         Math.max(16, bounds.right - panelWidth),
         window.innerWidth - panelWidth - 16,
       );
-      setPanelPosition({ left, top: bounds.bottom + 8, width: panelWidth });
+      const margin = 12;
+      const gap = 8;
+      const spaceBelow = window.innerHeight - bounds.bottom - gap - margin;
+      const spaceAbove = bounds.top - gap - margin;
+      const openUpward = spaceBelow < 320 && spaceAbove > spaceBelow;
+      if (openUpward) {
+        setPanelPosition({
+          left,
+          width: panelWidth,
+          bottom: window.innerHeight - bounds.top + gap,
+          maxHeight: Math.max(180, spaceAbove),
+        });
+      } else {
+        setPanelPosition({
+          left,
+          width: panelWidth,
+          top: bounds.bottom + gap,
+          maxHeight: Math.max(180, spaceBelow),
+        });
+      }
     };
     updatePanelPosition();
     window.addEventListener("resize", updatePanelPosition);
@@ -112,76 +131,89 @@ export function WorkspaceNativeSubtitleSettings({
       {open && panelPosition ? createPortal(
         <div
           ref={panelRef}
-          className="workspace-elevated-panel fixed z-[70] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl border p-4 text-strong shadow-2xl motion-fade-scale"
-          style={{ left: panelPosition.left, top: panelPosition.top, width: panelPosition.width }}
+          role="dialog"
+          aria-label="字幕外观"
+          className="workspace-elevated-panel fixed z-[70] overflow-y-auto rounded-2xl border p-3 text-strong shadow-2xl motion-fade-scale"
+          style={{
+            left: panelPosition.left,
+            width: panelPosition.width,
+            maxHeight: panelPosition.maxHeight,
+            ...(panelPosition.bottom != null ? { bottom: panelPosition.bottom } : { top: panelPosition.top }),
+          }}
         >
-          <div className="mb-4 flex items-center justify-between border-b border-line/80 pb-3">
+          <div className="mb-2.5 flex items-center justify-between border-b border-line/80 pb-2">
             <div>
-              <p className="text-sm font-bold tracking-tight">字幕外观</p>
-              <p className="mt-0.5 text-xs text-faint">调整播放时的字幕显示效果</p>
+              <p className="text-xs font-bold tracking-tight">字幕外观</p>
+              <p className="mt-0.5 text-[11px] text-faint">调整播放时的字幕显示效果</p>
             </div>
             <button
               type="button"
               onClick={() => onStyleChange(DEFAULT_SUBTITLE_STYLE)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-faint transition-colors hover:bg-accent/10 hover:text-accent dark:hover:bg-accent/15"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-faint transition-colors hover:bg-accent/10 hover:text-accent dark:hover:bg-accent/15"
               aria-label="恢复默认字幕样式"
               title="恢复默认字幕样式"
             >
-              <RotateCcw size={15} aria-hidden="true" />
+              <RotateCcw size={14} aria-hidden="true" />
             </button>
           </div>
-          <div className="workspace-muted-panel mb-2 flex items-center justify-between rounded-2xl border px-4 py-3">
-            <div>
-              <p className="text-sm font-semibold">显示字幕</p>
-              <p className="mt-0.5 text-xs text-faint">在播放器中显示当前字幕</p>
-            </div>
-            <WorkspaceToggleSwitch
-              checked={subtitlesEnabled}
-              onChange={() => onSubtitlesEnabledChange(!subtitlesEnabled)}
-              ariaLabel="显示或隐藏字幕"
-            />
-          </div>
-          {onFollowOverviewPlaybackChange ? (
-            <div className="workspace-muted-panel mb-4 flex items-center justify-between rounded-2xl border px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold">概括跟随播放</p>
-                <p className="mt-0.5 text-xs text-faint">播放时自动定位当前原文</p>
+          <div className="space-y-1.5">
+            <div className="workspace-muted-panel flex items-center justify-between gap-2 rounded-xl border px-3 py-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold">显示字幕</p>
+                <p className="text-[11px] text-faint">在播放器中显示当前字幕</p>
               </div>
-              <WorkspaceToggleSwitch
-                checked={followOverviewPlayback}
-                onChange={() => onFollowOverviewPlaybackChange(!followOverviewPlayback)}
-                ariaLabel="AI 概括跟随播放"
-              />
+              <div className="shrink-0 origin-right scale-90">
+                <WorkspaceToggleSwitch
+                  checked={subtitlesEnabled}
+                  onChange={() => onSubtitlesEnabledChange(!subtitlesEnabled)}
+                  ariaLabel="显示或隐藏字幕"
+                />
+              </div>
             </div>
-          ) : null}
-          <section className="mt-4">
-            <p className="mb-2 px-1 text-xs font-bold uppercase tracking-widest text-faint">颜色</p>
-            <div className="grid grid-cols-2 gap-2">
+            {onFollowOverviewPlaybackChange ? (
+              <div className="workspace-muted-panel flex items-center justify-between gap-2 rounded-xl border px-3 py-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold">概括跟随播放</p>
+                  <p className="text-[11px] text-faint">播放时自动定位当前原文</p>
+                </div>
+                <div className="shrink-0 origin-right scale-90">
+                  <WorkspaceToggleSwitch
+                    checked={followOverviewPlayback}
+                    onChange={() => onFollowOverviewPlaybackChange(!followOverviewPlayback)}
+                    ariaLabel="AI 概括跟随播放"
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+          <section className="mt-2.5">
+            <p className="mb-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-faint">颜色</p>
+            <div className="grid grid-cols-2 gap-1.5">
               {colorControls.map(({ id, label, value, icon: Icon }) => (
-                <label key={id} className="workspace-muted-panel flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 transition-colors hover:border-accent/40">
-                  <Icon size={15} className="shrink-0 text-faint" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 text-xs font-semibold">{label}</span>
-                  <span className="relative h-6 w-6 shrink-0 overflow-hidden rounded-md border border-line-strong shadow-sm" style={{ backgroundColor: value }}>
+                <label key={id} className="workspace-muted-panel flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 transition-colors hover:border-accent/40">
+                  <Icon size={13} className="shrink-0 text-faint" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-semibold">{label}</span>
+                  <span className="relative h-5 w-5 shrink-0 overflow-hidden rounded-md border border-line-strong shadow-sm" style={{ backgroundColor: value }}>
                     <input
                       aria-label={`字幕${label}`}
                       type="color"
                       value={value}
                       onChange={(event) => updateStyle({ [id]: event.target.value })}
-                      className="absolute inset-[-0.5rem] h-10 w-10 cursor-pointer opacity-0"
+                      className="absolute inset-[-0.5rem] h-9 w-9 cursor-pointer opacity-0"
                     />
                   </span>
                 </label>
               ))}
             </div>
           </section>
-          <section className="mt-4 space-y-3">
-            <p className="px-1 text-xs font-bold uppercase tracking-widest text-faint">排版</p>
-            <label className="workspace-muted-panel block cursor-pointer rounded-2xl border px-4 py-3">
-              <span className="mb-2 flex items-center justify-between text-sm font-semibold"><span>字体大小</span><span className="text-accent">{style.fontScale}%</span></span>
+          <section className="mt-2.5 space-y-1.5">
+            <p className="px-0.5 text-[11px] font-bold uppercase tracking-wider text-faint">排版</p>
+            <label className="workspace-muted-panel block cursor-pointer rounded-xl border px-3 py-2">
+              <span className="mb-1 flex items-center justify-between text-xs font-semibold"><span>字体大小</span><span className="font-mono text-[11px] tabular-nums text-accent">{style.fontScale}%</span></span>
               <input aria-label="字幕字体大小" type="range" min="1" max="8" step="0.1" value={style.fontScale} onChange={(event) => updateStyle({ fontScale: Number(event.target.value) })} className="block w-full cursor-pointer accent-accent" />
             </label>
-            <label className="workspace-muted-panel block cursor-pointer rounded-2xl border px-4 py-3">
-              <span className="mb-2 flex items-center justify-between text-sm font-semibold"><span>字幕位置</span><span className="text-accent">{Math.round(style.position)}%</span></span>
+            <label className="workspace-muted-panel block cursor-pointer rounded-xl border px-3 py-2">
+              <span className="mb-1 flex items-center justify-between text-xs font-semibold"><span>字幕位置</span><span className="font-mono text-[11px] tabular-nums text-accent">{Math.round(style.position)}%</span></span>
               <input aria-label="字幕位置" type="range" min="8" max="92" value={style.position} onChange={(event) => updateStyle({ position: Number(event.target.value) })} className="block w-full cursor-pointer accent-accent" />
             </label>
           </section>

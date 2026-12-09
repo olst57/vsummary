@@ -4,6 +4,7 @@ import { lazy, Suspense } from "react";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceToolGrid } from "./shared/WorkspaceToolGrid";
 import { WorkspaceToolHeader } from "./shared/WorkspaceToolHeader";
+import { WorkspacePanelToolBar } from "./shared/WorkspacePanelToolBar";
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
 import { isPlaygroundSeries, isSpecialSeries } from "../model/workspaceControllerConstants";
 import {
@@ -149,8 +150,19 @@ export function WorkspaceReadingPane({
   onOpenCitationReference,
   onPanelSelectTool = null,
   embeddedInStudioPanel = false,
+  showPanelToolBar = embeddedInStudioPanel,
+  mediaPreviewEnabled = true,
+  previewPlaying = false,
+  onFollowInOverview = null,
+  narrow = false,
+  onSplitPanel = null,
+  onResetLayout = null,
+  canResetLayout = false,
+  compactSinglePane = false,
+  activePane = "content",
+  onSwitchPane = null,
 }) {
- const {api,host}=useWorkspaceRuntime();
+  const {api,host}=useWorkspaceRuntime();
   const isStudioHome = toolId === "studio";
   const isSeriesHome = toolId === "series-home";
   const isMindmapTool = toolId === "mindmap" || toolId === "series-mindmap";
@@ -168,6 +180,17 @@ export function WorkspaceReadingPane({
     seriesOverviewLoading,
   });
   const sourceMissing = selectedVideo?.status === "source_missing";
+  const toolBarActive = showPanelToolBar && toolId !== "preview" && Boolean(activeSeries);
+  const panelExportActions = buildWorkspaceToolExportActions({
+    resourceUrl: api.resourceUrl,
+    allowedExports: host.exportOptions,
+    activeSeries,
+    notes,
+    summary,
+    toolId,
+    selectedVideo,
+    tools,
+  });
 
   function openAiSummaryTranscript(reference) {
     if (!reference || !Number.isFinite(reference.seconds)) {
@@ -181,9 +204,31 @@ export function WorkspaceReadingPane({
 
   return (
     <section className="@container relative flex h-full w-full flex-col bg-transparent">
-      {/* 面板宽度是拖拽的（最小 320px），字号与间距都比视口更早到临界点：
-          这里按容器宽度整体收一档，否则窄面板下每层留白叠加起来要拉很长才换行。 */}
-      <div className={`flex flex-1 flex-col ${isMindmapTool ? "overflow-hidden p-0" : "gap-3 overflow-auto p-4 @[480px]:gap-5 @[480px]:p-6"}`}>
+      {toolBarActive ? (
+        <WorkspacePanelToolBar
+          scope={selectedContextType === "series" ? "series" : "video"}
+          toolId={toolId}
+          onSelectTool={onSelectTool}
+          tools={tools}
+          activeSeries={activeSeries}
+          selectedVideo={selectedVideo}
+          mediaPreviewEnabled={mediaPreviewEnabled}
+          previewPlaying={previewPlaying}
+          followOverviewPlayback={followOverviewPlayback}
+          onFollowOverviewPlaybackChange={onFollowOverviewPlaybackChange}
+          onFollowInOverview={onFollowInOverview}
+          exportActions={panelExportActions}
+          narrow={narrow}
+          onSplit={onSplitPanel}
+          onResetLayout={onResetLayout}
+          canResetLayout={canResetLayout}
+          compactSinglePane={compactSinglePane}
+          activePane={activePane}
+          onSwitchPane={onSwitchPane}
+        />
+      ) : null}
+      {/* 面板宽度可拖拽（最小 320px），单层滚动容器保证顶部工具切换条始终吸顶不随正文滚走。 */}
+      <div className={`flex min-h-0 flex-1 flex-col ${isMindmapTool ? "overflow-hidden p-0" : "gap-3 overflow-y-auto px-5 py-5 @[480px]:gap-5 @[640px]:px-6"}`}>
         {!activeSeries ? (
           <WorkspaceStateBlock
             title="等待系列"
@@ -191,7 +236,7 @@ export function WorkspaceReadingPane({
             dashed
           />
         ) : (
-          <div key={`${selectedContextType}:${toolId}:${selectedVideo?.id ?? activeSeries.id}`} className="motion-fade-scale flex h-full min-h-0 flex-col">
+          <div key={`${selectedContextType}:${toolId}:${selectedVideo?.id ?? activeSeries.id}`} className={`motion-fade-scale flex flex-col ${isMindmapTool ? "min-h-0 flex-1" : ""}`}>
             {!embeddedInStudioPanel && !(isStudioHome && onPanelSelectTool) ? (
               <header className="mb-3 flex shrink-0 flex-col gap-3 border-b border-line/80 pb-3 @[480px]:mb-5 @[480px]:gap-5 @[480px]:pb-5">
               {isStudioHome ? (
@@ -211,24 +256,13 @@ export function WorkspaceReadingPane({
                   badge={toolHeaderBadge}
                   aiGenerated={toolId !== "notes"}
                   onBack={() => onSelectTool("studio")}
-                  exportActions={buildWorkspaceToolExportActions({
-                    activeSeries,
-                    notes,
-                    summary,
-                    toolId,
-                    selectedVideo,
-                    tools,
-                  })}
+                  exportActions={panelExportActions}
                 />
               )}
               </header>
             ) : null}
 
-            {/* The series overview pins each video's title; pull the scroller up over the pane's top padding
-                so the title sticks right under the panel header instead of 24px below it. */}
-            <div className={`relative min-h-0 flex-1 ${isMindmapTool ? "overflow-hidden" : "overflow-y-auto"} ${
-              toolId === "series-overview" || toolId === "series-notes" ? "-mt-4 pt-4 @[480px]:-mt-6 @[480px]:pt-6" : ""
-            }`}>
+            <div className={`relative ${isMindmapTool ? "min-h-0 flex-1 overflow-hidden" : ""}`}>
               <Suspense fallback={<WorkspaceToolLoadingState toolName={currentToolMeta.label} />}>
                   {isSeriesHome ? (
                     <div className="flex flex-col gap-6">

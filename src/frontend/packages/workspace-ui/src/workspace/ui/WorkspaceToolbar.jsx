@@ -1,6 +1,7 @@
 import {
   BookOpenText,
   MessageSquare,
+  Search,
   Settings2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,6 +19,7 @@ export function WorkspaceToolbar({
   onToggleSidebar,
   onToggleChatDrawer,
   chatDrawerOpen = false,
+  onOpenCommandPalette = null,
   onOpenUsagePage,
   toolbarExtras,
   toolbarTrailing,
@@ -26,7 +28,7 @@ export function WorkspaceToolbar({
 }) {
 
   return (
-    <header className="workspace-toolbar-surface flex justify-between items-center gap-2 px-3 py-2 border-b border-line/80 sticky top-0 z-20 shrink-0 md:px-6 md:py-2.5">
+    <header className="workspace-toolbar-surface flex justify-between items-center gap-2 px-3 py-2 border-b border-line/80 sticky top-0 z-20 shrink-0 md:h-12 md:px-6 md:py-0">
       <div className="flex min-w-0 items-center gap-2 md:gap-4">
         {/* Sidebar Toggle: only inside a series; the home page has no sidebar. */}
         {onToggleSidebar ? (
@@ -57,12 +59,27 @@ export function WorkspaceToolbar({
         </div>}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1 md:gap-3">
+      <div className="flex shrink-0 items-center gap-1 md:gap-2">
         {toolbarExtras}
+        {onOpenCommandPalette ? (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="打开命令面板 (Ctrl+K)"
+            aria-label="打开命令面板"
+            className="hidden h-8 w-8 items-center justify-center rounded-xl border border-line bg-muted/70 text-subtle transition-colors hover:border-accent/30 hover:bg-soft hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:inline-flex md:w-auto md:gap-2 md:px-2.5"
+          >
+            <Search size={14} className="shrink-0" aria-hidden="true" />
+            <span className="hidden text-xs font-medium md:inline">命令面板</span>
+            <kbd className="hidden rounded border border-line bg-surface px-1 py-0.5 font-mono text-[10px] text-faint md:inline">
+              Ctrl K
+            </kbd>
+          </button>
+        ) : null}
         {onToggleChatDrawer ? (
           <button
             type="button"
-            className={`inline-flex h-10 w-10 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${chatDrawerOpen ? "bg-softer text-strong ring-1 ring-line-strong shadow-sm" : "text-subtle hover:bg-soft hover:text-strong"}`}
+            className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface md:h-9 md:w-9 ${chatDrawerOpen ? "bg-softer text-strong ring-1 ring-line-strong shadow-sm" : "text-subtle hover:bg-soft hover:text-strong"}`}
             onClick={onToggleChatDrawer}
             title={toolbarButtons?.assistant?.label ?? "打开分析助手"}
             aria-label={toolbarButtons?.assistant?.label ?? "打开分析助手"}
@@ -75,7 +92,7 @@ export function WorkspaceToolbar({
         {toolbarTrailing}
         {onOpenUsagePage && (<button
           type="button"
-          className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-full transition-colors hover:bg-soft hover:text-strong text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${toolbarButtons?.usage?.text ? "w-10 md:w-auto md:px-3" : "w-10"}`}
+          className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-full transition-colors hover:bg-soft hover:text-strong text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface md:h-9 ${toolbarButtons?.usage?.text ? "w-8 md:w-auto md:px-3" : "w-8 md:w-9"}`}
           onClick={onOpenUsagePage}
           title={toolbarButtons?.usage?.label ?? "打开用量统计"}
           aria-label={toolbarButtons?.usage?.label ?? "打开用量统计"}
@@ -86,7 +103,7 @@ export function WorkspaceToolbar({
         </button>)}
         {onToggleSettingsPanel && (<button
           type="button"
-          className={`inline-flex items-center justify-center w-10 h-10 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${settingsOpen ? "bg-softer text-strong ring-1 ring-line-strong shadow-sm" : "text-subtle hover:bg-soft hover:text-strong"}`}
+          className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface md:h-9 md:w-9 ${settingsOpen ? "bg-softer text-strong ring-1 ring-line-strong shadow-sm" : "text-subtle hover:bg-soft hover:text-strong"}`}
           onClick={onToggleSettingsPanel}
           title={toolbarButtons?.settings?.label ?? "设置"}
           aria-label={toolbarButtons?.settings?.label ?? "设置"}

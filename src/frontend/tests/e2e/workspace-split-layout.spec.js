@@ -191,7 +191,7 @@ test("desktop 1440x900 shared single-card split geometry, collapse, theme border
   const collapsed = await page.evaluate(() => {
     const main = document.querySelector("main");
     return {
-      separatorCount: document.querySelectorAll('[role="separator"]').length,
+      separatorCount: document.querySelectorAll('[role="separator"][aria-label="调整来源列表宽度"]').length,
       mainOffsetWidth: main.offsetWidth,
     };
   });

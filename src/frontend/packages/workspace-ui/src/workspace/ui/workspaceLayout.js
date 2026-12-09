@@ -1,4 +1,4 @@
-import { matchesNarrowViewport } from "../../shared/lib/useNarrowViewport";
+import { matchesNarrowViewport } from "../../shared/lib/useNarrowViewport.js";
 
 export const WORKSPACE_LAYOUT_STORAGE_KEY = "video-include.workspace-layout";
 
@@ -12,20 +12,31 @@ export const WORKSPACE_LAYOUT_LIMITS = {
   chatDrawerMaxWidth: 960,
   chatDrawerViewportMaxShare: 0.85,
   contentMinWidth: 480,
+  playerDefaultWidth: 424,
+  playerDefaultRatio: 0.47,
+  playerDefaultMaxWidth: 860,
+  playerCompactWidth: 360,
+  playerMinWidth: 340,
+  playerMaxWidth: 560,
+  playerMaxShare: 0.65,
+  b1ContentMinWidth: 420,
+  b1DualPaneMinMainWidth: 760,
+  b1CompactMainWidthThreshold: 1020,
 };
 
 export const DEFAULT_STUDIO_PANELS = ["preview::default", "ai-summary::default"];
 // The series scope opens on the overview: after an import that is where the generated content is.
 // It used to open on an empty chat, so new users never saw their summaries.
 export const DEFAULT_SERIES_STUDIO_PANELS = ["series-overview::default"];
-const LEGACY_SERIES_DEFAULTS = [["ai-chat::default"], ["studio::default"]];
+const LEGACY_VIDEO_DEFAULTS = [["studio::default"], ["preview::default", "studio::default"], DEFAULT_STUDIO_PANELS];
+const LEGACY_SERIES_DEFAULTS = [["ai-chat::default"], ["studio::default"], DEFAULT_SERIES_STUDIO_PANELS];
 export const STUDIO_PANEL_TYPES = new Set([
   "studio", "preview", "overview", "ai-summary", "mindmap", "knowledge-cards", "study-plan", "courseware", "notes", "ai-chat", "series-overview", "series-mindmap", "series-notes", "series-study-plan",
 ]);
 
-export function loadWorkspaceLayout(scope = "video", storage=window.localStorage) {
+export function loadWorkspaceLayout(scope = "video", storage = typeof window !== "undefined" ? window.localStorage : null) {
   const defaults = createDefaultWorkspaceLayout(scope);
-  if (typeof window === "undefined") {
+  if (!storage) {
     return defaults;
   }
 
@@ -35,19 +46,27 @@ export function loadWorkspaceLayout(scope = "video", storage=window.localStorage
       return defaults;
     }
     const parsed = JSON.parse(raw);
-    // A layout that is still exactly an old default was never customised, so swap it for the
-    // current default (phones: one pane; series: the overview). Custom arrangements are kept.
-    if ((matchesNarrowViewport() || scope === "series") && isLegacyDefaultLayout(parsed, scope)) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return defaults;
     }
-    return normalizeWorkspaceLayout(parsed, scope);
+    const migrated = migrateLegacyWorkspaceLayout(parsed, scope);
+    // A layout that is still exactly an old default was never customised, so swap it for the
+    // current default (phones: one pane; series: the overview). Custom arrangements are kept.
+    if ((matchesNarrowViewport() || scope === "series") && isLegacyDefaultLayout(migrated, scope)) {
+      return {
+        ...defaults,
+        sidebarWidth: normalizeDimension(migrated?.sidebarWidth, defaults.sidebarWidth),
+        chatDrawerWidth: normalizeDimension(migrated?.chatDrawerWidth, defaults.chatDrawerWidth),
+      };
+    }
+    return normalizeWorkspaceLayout(migrated, scope);
   } catch {
     return defaults;
   }
 }
 
-export function persistWorkspaceLayout(layout, scope = "video", storage=window.localStorage) {
-  if (typeof window === "undefined") {
+export function persistWorkspaceLayout(layout, scope = "video", storage = typeof window !== "undefined" ? window.localStorage : null) {
+  if (!storage) {
     return;
   }
   storage.setItem(`${WORKSPACE_LAYOUT_STORAGE_KEY}:${scope}`, JSON.stringify(layout));
@@ -60,6 +79,134 @@ export function clampSidebarWidth({ proposedWidth, containerWidth, hasRightPane 
     : limits.contentMinWidth;
   const maxWidth = Math.max(limits.sidebarMinWidth, containerWidth - minimumRemaining);
   return clamp(proposedWidth, limits.sidebarMinWidth, maxWidth);
+}
+
+export function getPlayerMaxWidth(mainWidth) {
+  const { playerMinWidth, playerMaxWidth, playerMaxShare, b1ContentMinWidth } = WORKSPACE_LAYOUT_LIMITS;
+  const safeMainWidth = Number.isFinite(mainWidth) && mainWidth > 0
+    ? Math.floor(mainWidth)
+    : playerMaxWidth + b1ContentMinWidth;
+  const shareCap = Math.max(playerMaxWidth, Math.floor(safeMainWidth * playerMaxShare));
+  return Math.max(
+    playerMinWidth,
+    Math.min(shareCap, safeMainWidth - b1ContentMinWidth),
+  );
+}
+
+export function clampPlayerWidth({ proposedWidth, mainWidth }) {
+  const { playerDefaultWidth, playerMinWidth } = WORKSPACE_LAYOUT_LIMITS;
+  const maxWidth = getPlayerMaxWidth(mainWidth);
+  const safeProposed = Number.isFinite(proposedWidth) ? proposedWidth : playerDefaultWidth;
+  return clamp(safeProposed, playerMinWidth, maxWidth);
+}
+
+export function resolveEffectivePlayerWidth({ playerWidth, playerWidthCustomized, mainWidth }) {
+  const { playerDefaultWidth, playerDefaultRatio, playerDefaultMaxWidth } = WORKSPACE_LAYOUT_LIMITS;
+  if (!playerWidthCustomized && Number.isFinite(mainWidth) && mainWidth > 0) {
+    const balancedDefault = Math.min(playerDefaultMaxWidth, Math.round(mainWidth * playerDefaultRatio));
+    return clampPlayerWidth({ proposedWidth: balancedDefault, mainWidth });
+  }
+  const baseWidth = Number.isFinite(playerWidth) ? playerWidth : playerDefaultWidth;
+  return clampPlayerWidth({ proposedWidth: baseWidth, mainWidth });
+}
+
+export function getB1AnchoredParts(studioLayout, panelTools = {}, scope = "video", mediaPreviewEnabled = true) {
+  if (scope !== "video" || !mediaPreviewEnabled) return null;
+  if (!studioLayout || typeof studioLayout !== "object") return null;
+  if (studioLayout.type !== "split" || studioLayout.direction !== "row") return null;
+  if (!Array.isArray(studioLayout.children) || studioLayout.children.length !== 2) return null;
+  const [leftId, rightSubtree] = studioLayout.children;
+  if (typeof leftId !== "string" || !rightSubtree) return null;
+  const leftTool = panelTools?.[leftId] ?? getPanelType(leftId);
+  if (leftTool !== "preview") return null;
+
+  const rightPanelIds = getStudioPanelIds(rightSubtree);
+  if (rightPanelIds.length === 0) return null;
+  const allRightValid = rightPanelIds.every((id) => {
+    const tool = panelTools?.[id] ?? getPanelType(id);
+    return tool !== "preview" && isPanelAllowedForScope(tool, "video");
+  });
+  if (!allRightValid) return null;
+
+  return {
+    leftPanelId: leftId,
+    rightSubtree,
+    isDualPane: typeof rightSubtree === "string",
+    primaryRightPanelId: typeof rightSubtree === "string" ? rightSubtree : rightPanelIds[0],
+  };
+}
+
+export function isB1DualPaneLayout(studioLayout, panelTools = {}, scope = "video", mediaPreviewEnabled = true) {
+  const anchored = getB1AnchoredParts(studioLayout, panelTools, scope, mediaPreviewEnabled);
+  return Boolean(anchored?.isDualPane);
+}
+
+export function createB1DefaultLayout(prevLayout = null) {
+  return {
+    version: 3,
+    sidebarWidth: prevLayout?.sidebarWidth ?? WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
+    playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
+    playerWidthCustomized: false,
+    studioLayout: createBalancedStudioLayout(DEFAULT_STUDIO_PANELS),
+    panelTools: {},
+    chatDrawerWidth: prevLayout?.chatDrawerWidth ?? WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth,
+  };
+}
+
+export function migrateLegacyWorkspaceLayout(raw, scope = "video") {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return raw;
+  }
+  if (typeof raw.version === "number" && raw.version >= 3) {
+    return raw;
+  }
+
+  const basePanelTools = normalizePanelTools(raw.panelTools);
+  const rawLayout = raw.studioLayout
+    ?? (Array.isArray(raw.studioPanels) ? createBalancedStudioLayout(raw.studioPanels) : null);
+
+  if (isLegacyDefaultLayout({ ...raw, studioLayout: rawLayout, panelTools: basePanelTools }, scope)) {
+    return {
+      ...createDefaultWorkspaceLayout(scope),
+      sidebarWidth: normalizeDimension(raw.sidebarWidth, WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth),
+      chatDrawerWidth: normalizeDimension(raw.chatDrawerWidth, WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth),
+    };
+  }
+
+  const ids = getStudioPanelIds(rawLayout);
+  const usedTools = new Set(ids.map((id) => basePanelTools[id] ?? getPanelType(id)));
+  const migratedTools = { ...basePanelTools };
+
+  for (const id of ids) {
+    const resolved = migratedTools[id] ?? getPanelType(id);
+    if (resolved !== "studio") continue;
+    let replacement;
+    if (scope === "series") {
+      replacement = usedTools.has("series-overview") ? "series-notes" : "series-overview";
+    } else if (!usedTools.has("ai-summary")) {
+      replacement = "ai-summary";
+    } else if (!usedTools.has("overview")) {
+      replacement = "overview";
+    } else {
+      replacement = "notes";
+    }
+    migratedTools[id] = replacement;
+    usedTools.add(replacement);
+  }
+
+  const hasCustomSplitOnB1 =
+    isB1DualPaneLayout(rawLayout, migratedTools, scope, true)
+    && Array.isArray(rawLayout?.splitPercentages)
+    && rawLayout.splitPercentages.length === 2;
+
+  return {
+    ...raw,
+    version: 3,
+    playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
+    playerWidthCustomized: Boolean(raw.playerWidthCustomized || hasCustomSplitOnB1),
+    studioLayout: rawLayout,
+    panelTools: migratedTools,
+  };
 }
 
 export function clampChatDrawerWidth({ proposedWidth, viewportWidth }) {
@@ -119,10 +266,26 @@ function isLegacyDefaultLayout(value, scope) {
   }
   const layout = value?.studioLayout
     ?? (Array.isArray(value?.studioPanels) ? createBalancedStudioLayout(value.studioPanels) : null);
+  if (layout && typeof layout === "object") {
+    if (layout.type === "tabs") {
+      return false;
+    }
+    if (layout.type === "split") {
+      if (layout.direction !== "row") {
+        return false;
+      }
+      if (Array.isArray(layout.splitPercentages) && layout.splitPercentages.length > 0) {
+        return false;
+      }
+      if (Array.isArray(layout.children) && layout.children.some((child) => typeof child !== "string")) {
+        return false;
+      }
+    }
+  }
   const ids = getStudioPanelIds(layout);
-  // The series scope has had two earlier defaults: chat-only and the short-lived tool page.
-  // Both are untouched defaults, not user arrangements, so they migrate.
-  const legacySets = scope === "series" ? LEGACY_SERIES_DEFAULTS : [DEFAULT_STUDIO_PANELS];
+  // The series scope has had earlier defaults: chat-only, the tool page, and series-overview.
+  // Untouched defaults migrate cleanly while user-arranged splits/percentages are preserved.
+  const legacySets = scope === "series" ? LEGACY_SERIES_DEFAULTS : LEGACY_VIDEO_DEFAULTS;
   return legacySets.some((legacy) =>
     ids.length === legacy.length && ids.every((id, index) => id === legacy[index]));
 }
@@ -133,8 +296,10 @@ function createDefaultWorkspaceLayout(scope) {
     ? (scope === "series" ? ["series-overview::default"] : ["ai-summary::default"])
     : (scope === "series" ? DEFAULT_SERIES_STUDIO_PANELS : DEFAULT_STUDIO_PANELS);
   return {
-    version: 2,
+    version: 3,
     sidebarWidth: WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
+    playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
+    playerWidthCustomized: false,
     studioLayout: createBalancedStudioLayout(panels),
     panelTools: {},
     chatDrawerWidth: WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth,
@@ -153,8 +318,10 @@ function normalizeWorkspaceLayout(value, scope) {
   const panelIds = new Set(getStudioPanelIds(studioLayout));
 
   return {
-    version: 2,
+    version: 3,
     sidebarWidth: normalizeDimension(value?.sidebarWidth, defaults.sidebarWidth),
+    playerWidth: normalizePlayerWidth(value?.playerWidth, defaults.playerWidth),
+    playerWidthCustomized: Boolean(value?.playerWidthCustomized),
     studioLayout,
     panelTools: Object.fromEntries(Object.entries(panelTools).filter(([panelId]) => panelIds.has(panelId))),
     chatDrawerWidth: normalizeDimension(value?.chatDrawerWidth, defaults.chatDrawerWidth),
@@ -334,6 +501,13 @@ function normalizeSplitPercentages(value, childCount) {
 function normalizeDimension(value, fallback) {
   if (typeof value === "number" && Number.isFinite(value) && value > 0) {
     return Math.round(value);
+  }
+  return fallback;
+}
+
+function normalizePlayerWidth(value, fallback) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return clamp(value, WORKSPACE_LAYOUT_LIMITS.playerMinWidth, 2400);
   }
   return fallback;
 }

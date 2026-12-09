@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BrainCircuit, CalendarDays, ChevronRight, FileText, GripVertical, LayoutGrid, ListChecks, MessageSquare, Network, PanelBottom, PanelRight, PlaySquare, Plus, Presentation, StickyNote, X } from "lucide-react";
 import { Mosaic, MosaicWindow } from "react-mosaic-component";
 
+import { useElementWidth } from "../../shared/lib/useElementWidth";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { getPanelType, getStudioPanelIds } from "./workspaceLayout";
 
@@ -24,6 +25,11 @@ const PANEL_META = {
 
 export function WorkspaceStudioPanels({ layout, panelTools, focusedPanel, onFocus, onClose, onSplit, onAddPanel, onLayoutChange, renderPanel, renderPanelActions, renderPanelLeadingActions, renderPanelTrailingActions, narrow = false }) {
   const [mosaicLayout, setMosaicLayout] = useState(layout);
+  const mosaicContainerRef = useRef(null);
+  const containerWidth = useElementWidth(mosaicContainerRef);
+  const minPanePercentage = containerWidth && containerWidth > 0
+    ? Math.min(35, Math.max(12, Math.round((240 / containerWidth) * 100)))
+    : 12;
 
   useEffect(() => {
     setMosaicLayout(layout);
@@ -51,44 +57,47 @@ export function WorkspaceStudioPanels({ layout, panelTools, focusedPanel, onFocu
     const activePanelId = panelIds.includes(focusedPanel) ? focusedPanel : panelIds[0];
     const activeType = panelTools[activePanelId] ?? getPanelType(activePanelId);
     const meta = PANEL_META[activeType] ?? PANEL_META.studio;
+    const showNarrowHeader = panelIds.length > 1 || activeType === "preview" || activeType === "ai-chat";
     return (
       <div className="flex h-full w-full min-w-0 flex-col bg-muted/40">
-        <header className="flex shrink-0 items-center gap-1 border-b border-line/80 px-1.5 py-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-            {panelIds.map((panelId) => {
-              const type = panelTools[panelId] ?? getPanelType(panelId);
-              const panelMeta = PANEL_META[type] ?? PANEL_META.studio;
-              const PanelIcon = panelMeta.icon;
-              const active = panelId === activePanelId;
-              return (
-                <button key={panelId} type="button" onClick={() => onFocus(panelId)} aria-pressed={active} title={panelMeta.label}
-                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${active ? "bg-accent/10 text-accent" : "text-subtle hover:bg-soft"}`}>
-                  <PanelIcon size={15} className="shrink-0" aria-hidden="true" />
-                  <span className="max-w-[9rem] truncate">{panelMeta.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {renderPanelLeadingActions?.(activePanelId, activeType)}
-            {renderPanelActions?.(activePanelId, activeType)}
-            {renderPanelTrailingActions?.(activePanelId, activeType)}
-            {panelIds.length > 1 ? <button type="button" onClick={() => onClose(activePanelId)} className="workspace-mosaic-action text-faint hover:bg-danger-subtle hover:text-danger dark:hover:text-danger" title={`关闭${meta.label}`} aria-label={`关闭${meta.label}`}><X size={15} /></button> : null}
-          </div>
-        </header>
+        {showNarrowHeader ? (
+          <header className="flex shrink-0 items-center gap-1 border-b border-line/80 px-1.5 py-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+              {panelIds.map((panelId) => {
+                const type = panelTools[panelId] ?? getPanelType(panelId);
+                const panelMeta = PANEL_META[type] ?? PANEL_META.studio;
+                const PanelIcon = panelMeta.icon;
+                const active = panelId === activePanelId;
+                return (
+                  <button key={panelId} type="button" onClick={() => onFocus(panelId)} aria-pressed={active} title={panelMeta.label}
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors ${active ? "bg-accent/10 text-accent" : "text-subtle hover:bg-soft"}`}>
+                    <PanelIcon size={15} className="shrink-0" aria-hidden="true" />
+                    <span className="max-w-[9rem] truncate">{panelMeta.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {renderPanelLeadingActions?.(activePanelId, activeType)}
+              {renderPanelActions?.(activePanelId, activeType)}
+              {renderPanelTrailingActions?.(activePanelId, activeType)}
+              {panelIds.length > 1 ? <button type="button" onClick={() => onClose(activePanelId)} className="workspace-mosaic-action text-faint hover:bg-danger-subtle hover:text-danger dark:hover:text-danger" title={`关闭${meta.label}`} aria-label={`关闭${meta.label}`}><X size={15} /></button> : null}
+            </div>
+          </header>
+        ) : null}
         <div className="min-h-0 flex-1 overflow-hidden">{renderPanel(activePanelId, activeType)}</div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full w-full min-w-0">
+    <div ref={mosaicContainerRef} className="flex h-full w-full min-w-0">
       <Mosaic
         value={mosaicLayout}
         onChange={setMosaicLayout}
         onRelease={onLayoutChange}
         className="workspace-mosaic"
-        resize={{ minimumPaneSizePercentage: 12 }}
+        resize={{ minimumPaneSizePercentage: minPanePercentage }}
         zeroStateView={zeroState}
         renderTile={(panelId, path) => {
           const type = panelTools[panelId] ?? getPanelType(panelId);
@@ -109,18 +118,18 @@ export function WorkspaceStudioPanels({ layout, panelTools, focusedPanel, onFocu
               renderToolbar={() => (
                 // w-full: the toolbar is a flex row, so without it the header (and its bottom rule)
                 // stopped where the buttons ended.
-                <header className="group/panel flex h-full w-full min-w-0 items-center justify-between border-b border-line-soft px-3 py-2">
+                <header className="group/panel flex h-full w-full min-w-0 items-center justify-between border-b border-line-soft bg-muted/40 px-2.5 py-1">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <GripVertical size={15} className="shrink-0 text-faint" aria-hidden="true" />
+                    <GripVertical size={13} className="shrink-0 text-faint" aria-hidden="true" />
                     {/* Leading action = breadcrumb parent (全部工具), so it goes before the title: 全部工具 › AI 概括. */}
                     {panelLeadingActions ? (
                       <>
-                        <div className="shrink-0 pl-1.5" onPointerDown={(event) => event.stopPropagation()}>{panelLeadingActions}</div>
-                        <ChevronRight size={14} className="-ml-1 shrink-0 text-faint" aria-hidden="true" />
+                        <div className="shrink-0 pl-1" onPointerDown={(event) => event.stopPropagation()}>{panelLeadingActions}</div>
+                        <ChevronRight size={13} className="-ml-1 shrink-0 text-faint" aria-hidden="true" />
                       </>
                     ) : null}
-                    <button type="button" onClick={() => onFocus(panelId)} className="inline-flex min-w-0 items-center gap-2 text-left">
-                      <Icon size={16} className="shrink-0 text-subtle" /><span className="truncate text-sm font-semibold text-strong">{meta.label}</span>
+                    <button type="button" onClick={() => onFocus(panelId)} className="inline-flex min-w-0 items-center gap-1.5 text-left">
+                      <Icon size={14} className="shrink-0 text-subtle" /><span className="truncate text-xs font-semibold text-subtle">{meta.label}</span>
                     </button>
                   </div>
                   <div className="ml-auto flex min-w-0 flex-1 items-center" onPointerDown={(event) => event.stopPropagation()}>

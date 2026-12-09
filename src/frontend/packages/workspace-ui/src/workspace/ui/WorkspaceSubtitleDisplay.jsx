@@ -78,7 +78,7 @@ export function WorkspaceSubtitleDisplay({ videoRef, subtitleTrackRef, subtitleS
           top: `${style.position}%`,
           color: style.color,
           backgroundColor: style.backgroundColor,
-          fontSize: `${containerHeight * ((style.fontScale ?? 4.2) / 100)}px`,
+          fontSize: `${Math.max(11, containerHeight * ((style.fontScale ?? 4.2) / 100))}px`,
           whiteSpace: "pre-wrap",
         }}
       >

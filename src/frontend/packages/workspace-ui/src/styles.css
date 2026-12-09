@@ -726,7 +726,7 @@
 
 .workspace-mosaic .workspace-mosaic-window .mosaic-window-toolbar {
   height: auto;
-  min-height: 42px;
+  min-height: 30px;
   background: var(--workspace-panel-bg);
   box-shadow: none;
 }
@@ -810,4 +810,12 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .workspace-progress-indeterminate { animation: none; width: 100%; opacity: 0.5; }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

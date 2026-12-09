@@ -6,7 +6,25 @@ import { useNativeFullscreenSubtitles } from "../useNativeFullscreenSubtitles";
 export function WorkspacePreviewView({ previewSource, previewSubtitleSource = null, previewSeekRequest }) {
   const previewVideoRef = useRef(null);
   const subtitleTrackRef = useRef(null);
-  const [subtitlesEnabled, setSubtitlesEnabled] = useState(Boolean(previewSubtitleSource));
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem("video-include.player-subtitles-enabled");
+      if (saved === "false") return false;
+      if (saved === "true") return true;
+    } catch {
+      // Ignore storage access failures.
+    }
+    return Boolean(previewSubtitleSource);
+  });
+  const updateSubtitlesEnabled = (next) => {
+    const resolved = Boolean(next);
+    setSubtitlesEnabled(resolved);
+    try {
+      window.localStorage.setItem("video-include.player-subtitles-enabled", String(resolved));
+    } catch {
+      // Ignore storage access failures.
+    }
+  };
   const [subtitleStyle, setSubtitleStyle] = useState(DEFAULT_SUBTITLE_STYLE);
   const updateSubtitleStyle = (next) => setSubtitleStyle((current) => ({ ...current, ...next }));
   const nativeFullscreen = useNativeFullscreenSubtitles({
@@ -15,10 +33,6 @@ export function WorkspacePreviewView({ previewSource, previewSubtitleSource = nu
     subtitleSource: previewSubtitleSource,
     subtitlesEnabled,
   });
-
-  useEffect(() => {
-    setSubtitlesEnabled(Boolean(previewSubtitleSource));
-  }, [previewSource, previewSubtitleSource]);
 
   useEffect(() => {
     if (!previewSeekRequest || !previewVideoRef.current) {
@@ -55,7 +69,7 @@ export function WorkspacePreviewView({ previewSource, previewSubtitleSource = nu
         <div className="flex justify-end">
             <WorkspaceNativeSubtitleSettings
               subtitlesEnabled={subtitlesEnabled}
-              onSubtitlesEnabledChange={setSubtitlesEnabled}
+              onSubtitlesEnabledChange={updateSubtitlesEnabled}
               style={subtitleStyle}
               onStyleChange={setSubtitleStyle}
             />
@@ -67,7 +81,7 @@ export function WorkspacePreviewView({ previewSource, previewSubtitleSource = nu
           ref={previewVideoRef}
           className="h-full w-full max-h-[72dvh] bg-black"
           controls
-          controlsList="nodownload noplaybackrate noremoteplayback"
+          controlsList="nodownload noremoteplayback"
           disablePictureInPicture
           preload="metadata"
         >

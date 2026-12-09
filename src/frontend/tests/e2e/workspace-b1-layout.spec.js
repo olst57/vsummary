@@ -1,0 +1,626 @@
+import { test, expect } from "@playwright/test";
+
+function makeVideosPayload() {
+  return {
+    workspace: { id: "workspace-demo", title: "VSummary" },
+    series: [
+      {
+        id: "series-bilibili-inbox",
+        title: "B站导入",
+        kind: "bilibili_inbox",
+        is_linked: true,
+        is_agent_managed: true,
+        source_url: "",
+        videos: [
+          {
+            id: "video-1",
+            title: "14 分钟学会 Git 常用命令",
+            source_name: "video-1.mp4",
+            source_type: "video",
+            processed: true,
+            has_transcript: true,
+            status: "ready",
+            is_linked: false,
+            source_id: "BV1test1",
+            item_index: 1,
+            source_url: "https://www.bilibili.com/video/BV1test1",
+            provider: "bilibili",
+            cover_url: "",
+            duration_seconds: 788,
+            updated_at: "2026-12-08T00:00:00Z",
+          },
+          {
+            id: "video-2",
+            title: "11 分钟学会 Docker 常用命令",
+            source_name: "video-2.mp4",
+            source_type: "video",
+            processed: true,
+            has_transcript: true,
+            status: "ready",
+            is_linked: false,
+            source_id: "BV1test2",
+            item_index: 2,
+            source_url: "https://www.bilibili.com/video/BV1test2",
+            provider: "bilibili",
+            cover_url: "",
+            duration_seconds: 623,
+            updated_at: "2026-12-08T00:00:00Z",
+          },
+        ],
+      },
+    ],
+  };
+}
+
+async function setupMockApi(page) {
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (!pathname.startsWith("/api/")) return route.continue();
+    const json = (payload, status = 200) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(payload) });
+
+    if (pathname === "/api/health") return json({ status: "ok" });
+    if (pathname === "/api/videos") return json(makeVideosPayload());
+    if (pathname === "/api/settings") return json({ theme: "light" });
+    if (pathname === "/api/preferences") return json({});
+    if (pathname === "/api/application-update") {
+      return json({
+        installation_kind: "source",
+        current_version: "v.Source",
+        update_available: false,
+        can_apply: false,
+        requires_full_package: false,
+        message: "源码版",
+      });
+    }
+    if (pathname === "/api/provider-settings") {
+      return json({
+        llm_provider: "openai",
+        openai_base_url: "",
+        openai_model: "gpt-5",
+        has_openai_api_key: false,
+        openai_api_key_masked: "",
+        hf_endpoint: "",
+      });
+    }
+    if (pathname === "/api/provider-settings/usage") {
+      return json({ range: "7d", total: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }, by_category: [], by_provider: [], recent: [], timeline: [] });
+    }
+    if (pathname === "/api/workspace/index/status") {
+      return json({ index_state: "ready", status: "idle", requested_revision: 1, sequence: 1 });
+    }
+    if (pathname.endsWith("/mindmap")) return json({ detail: "not found" }, 404);
+    if (pathname.endsWith("/notes")) {
+      return json({
+        series_id: "series-bilibili-inbox",
+        video_id: "video-1",
+        title: "我的笔记",
+        notes: [
+          {
+            id: "note-1",
+            title: "Git 工作区笔记",
+            content: "暂存区与提交规范要点",
+            source: "manual",
+            created_at: "2026-12-08T10:00:00Z",
+            updated_at: "2026-12-08T10:00:00Z",
+          },
+        ],
+      });
+    }
+    if (pathname.endsWith("/ai-summary")) {
+      return json({
+        series_id: "series-bilibili-inbox",
+        video_id: "video-1",
+        title: "Git 常用命令 AI 概括",
+        content: "## 一、版本控制\n\n通过 Git 管理历史版本。\n\n## 二、三区模型\n\n工作区、暂存区与本地仓库。",
+        created_at: "2026-12-08T10:00:00Z",
+        updated_at: "2026-12-08T10:00:00Z",
+        citations: [],
+      });
+    }
+    if (pathname === "/api/mock-subtitles.vtt") {
+      return route.fulfill({
+        status: 200,
+        contentType: "text/vtt; charset=utf-8",
+        body: "WEBVTT\n\n00:00.000 --> 00:05.000\n示例字幕\n",
+      });
+    }
+    if (pathname.endsWith("/tools")) {
+      const videoId = pathname.includes("/video-2/") ? "video-2" : "video-1";
+      return json({
+        series_id: "series-bilibili-inbox",
+        video_id: videoId,
+        preview: {
+          id: "preview",
+          title: "视频预览",
+          available: true,
+          generated: true,
+          status: "ready",
+          preview_url: null,
+          subtitle_url: "/api/mock-subtitles.vtt",
+        },
+        overview: { id: "overview", title: "逐字稿", available: true, generated: true, status: "ready" },
+        ai_summary: { id: "ai-summary", title: "AI 概括", available: true, generated: true, status: "ready" },
+        mindmap: { id: "mindmap", title: "思维导图", available: true, generated: false, status: "idle" },
+        knowledge_cards: { id: "knowledge-cards", title: "知识卡片", available: true, generated: false, status: "idle" },
+        notes: { id: "notes", title: "我的笔记", available: true, generated: true, status: "ready" },
+        study_plan: { id: "study-plan", title: "学习计划", available: false, generated: false, status: "blocked" },
+        courseware: { id: "courseware", title: "视频课件", available: true, generated: false, status: "idle" },
+      });
+    }
+    if (pathname.endsWith("/summary")) {
+      return json({
+        title: "14 分钟学会 Git 常用命令",
+        core_problem: "掌握 Git 日常高频工作流",
+        one_sentence_summary: "一句话概括",
+        chapters: [
+          {
+            id: "ch-1",
+            title: "开场：为什么每个开发者都要会 Git",
+            start_seconds: 0,
+            end_seconds: 72,
+            summary: "版本控制的重要性",
+            key_points: ["历史回溯", "多人协作"],
+            transcript_segments: [
+              { start_seconds: 0, end_seconds: 30, text: "欢迎来到 Git 常用命令课程。" },
+            ],
+          },
+          {
+            id: "ch-2",
+            title: "安装与首次配置 user.name",
+            start_seconds: 72,
+            end_seconds: 220,
+            summary: "全局用户信息配置",
+            key_points: ["git config --global"],
+            transcript_segments: [],
+          },
+          {
+            id: "ch-3",
+            title: "三区模型：工作区 / 暂存区 / 仓库",
+            start_seconds: 220,
+            end_seconds: 322,
+            summary: "理解 Git 核心数据模型",
+            key_points: ["工作区", "暂存区", "本地仓库"],
+            transcript_segments: [
+              { start_seconds: 220, end_seconds: 260, text: "Git 核心分为工作区、暂存区和仓库。" },
+            ],
+          },
+          {
+            id: "ch-4",
+            title: "add 与 commit 的正确姿势",
+            start_seconds: 322,
+            end_seconds: 788,
+            summary: "原子化提交",
+            key_points: ["git add -p", "git commit -m"],
+            transcript_segments: [],
+          },
+        ],
+      });
+    }
+    if (pathname.endsWith("/generate/status")) {
+      return json({ task_id: "t1", job_id: null, snapshot: { status: "idle", stage: "idle", progress: 0 } });
+    }
+    if (pathname === "/api/agent/session/recover") return json({ messages: [], sessions: [] });
+    if (pathname === "/api/agent/context/usage") {
+      return json({
+        session_id: "session-1",
+        scope_type: "video",
+        memory_key: "series-bilibili-inbox/video-1",
+        estimated_total_tokens: 0,
+        window_tokens: 128000,
+        reserved_output_tokens: 4096,
+        warning_threshold_tokens: 90000,
+        compact_threshold_tokens: 100000,
+        blocking_threshold_tokens: 120000,
+        remaining_tokens: 128000,
+        usage_percent: 0,
+        level: "ok",
+        sources: [],
+      });
+    }
+    if (pathname.startsWith("/api/asr/") || pathname === "/api/rag/models" || pathname === "/api/jobs") return json([]);
+    return json({});
+  });
+}
+
+async function openSeries(page) {
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开B站导入" }).click();
+  await expect(page.locator("main")).toBeVisible();
+  await page.getByRole("button", { name: /14 分钟学会 Git 常用命令/ }).first().click();
+  await expect(page.locator('[data-b1-split="true"]')).toBeVisible();
+}
+
+test("B1 dual-pane geometry across 1440, 1280, 1024, and 768 breakpoints", async ({ page }) => {
+  await setupMockApi(page);
+
+  // 1440x900 expanded
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSeries(page);
+
+  const metrics1440 = await page.evaluate(() => {
+    const playerPane = document.querySelector('[data-b1-pane="player"]');
+    const contentPane = document.querySelector('[data-b1-pane="content"]');
+    const tablist = document.querySelector('[role="tablist"][aria-label="内容工具切换"]');
+    const listRect = tablist.getBoundingClientRect();
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const clippedTabCount = tabs.filter((tab) => tab.getBoundingClientRect().right > listRect.right + 1).length;
+    return {
+      playerWidth: Math.round(playerPane.getBoundingClientRect().width),
+      contentWidth: Math.round(contentPane.getBoundingClientRect().width),
+      mosaicCount: document.querySelectorAll(".workspace-mosaic").length,
+      tablistHeight: Math.round(tablist.parentElement.getBoundingClientRect().height),
+      tabCount: tabs.length,
+      clippedTabCount,
+      docScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  });
+  expect(metrics1440.playerWidth).toBe(514);
+  expect(metrics1440.contentWidth).toBe(580);
+  expect(metrics1440.mosaicCount).toBe(0);
+  expect(metrics1440.tablistHeight).toBe(42);
+  expect(metrics1440.tabCount).toBe(6);
+  expect(metrics1440.clippedTabCount).toBe(0);
+  expect(metrics1440.docScrollWidth).toBeLessThanOrEqual(metrics1440.innerWidth);
+
+  // Collapse sidebar at 1440 -> divider centers near 47% (665 + 749)
+  await page.getByRole("button", { name: "收起视频列表" }).click();
+  await page.waitForTimeout(350);
+  const collapsed1440 = await page.evaluate(() => ({
+    playerWidth: Math.round(document.querySelector('[data-b1-pane="player"]').getBoundingClientRect().width),
+    contentWidth: Math.round(document.querySelector('[data-b1-pane="content"]').getBoundingClientRect().width),
+  }));
+  expect(collapsed1440.playerWidth).toBe(665);
+  expect(collapsed1440.contentWidth).toBe(749);
+
+  // Re-expand sidebar and resize to 1280x800 (desktop default)
+  await page.getByRole("button", { name: "展开视频列表" }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(350);
+
+  const metrics1280 = await page.evaluate(() => {
+    const playerPane = document.querySelector('[data-b1-pane="player"]');
+    const contentPane = document.querySelector('[data-b1-pane="content"]');
+    const tablist = document.querySelector('[role="tablist"][aria-label="内容工具切换"]');
+    const listRect = tablist.getBoundingClientRect();
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    const tabTops = new Set(tabs.map((el) => Math.round(el.getBoundingClientRect().top)));
+    const clippedTabCount = tabs.filter((tab) => tab.getBoundingClientRect().right > listRect.right + 1).length;
+    return {
+      playerWidth: Math.round(playerPane.getBoundingClientRect().width),
+      contentWidth: Math.round(contentPane.getBoundingClientRect().width),
+      tabCount: tabs.length,
+      rowCount: tabTops.size,
+      clippedTabCount,
+      docScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  });
+  expect(metrics1280.playerWidth).toBe(439);
+  expect(metrics1280.contentWidth).toBe(495);
+  expect(metrics1280.tabCount).toBeGreaterThanOrEqual(4);
+  expect(metrics1280.rowCount).toBe(1);
+  expect(metrics1280.clippedTabCount).toBe(0);
+  expect(metrics1280.docScrollWidth).toBeLessThanOrEqual(metrics1280.innerWidth);
+
+  // Resize below 1080 -> 1024x768 auto-collapses sidebar and keeps B1 dual pane (469 + 529)
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.waitForTimeout(350);
+  const collapsed1024 = await page.evaluate(() => ({
+    playerWidth: Math.round(document.querySelector('[data-b1-pane="player"]').getBoundingClientRect().width),
+    contentWidth: Math.round(document.querySelector('[data-b1-pane="content"]').getBoundingClientRect().width),
+    docScrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  expect(collapsed1024.playerWidth).toBe(469);
+  expect(collapsed1024.contentWidth).toBe(529);
+  expect(collapsed1024.docScrollWidth).toBeLessThanOrEqual(collapsed1024.innerWidth);
+
+  // Manually expand sidebar at 1024x768 (main = 678 < 760) -> single-pane tab mode with 视频 tab
+  await page.getByRole("button", { name: "展开视频列表" }).click();
+  await page.waitForTimeout(350);
+  await expect(page.locator('[data-b1-single-pane="true"]')).toBeVisible();
+  await expect(page.getByRole("tab", { name: "视频", exact: true })).toBeVisible();
+  const singlePaneClip = await page.evaluate(() => {
+    const tablist = document.querySelector('[role="tablist"][aria-label="内容工具切换"]');
+    const listRect = tablist.getBoundingClientRect();
+    return Array.from(tablist.querySelectorAll('[role="tab"]')).filter(
+      (tab) => tab.getBoundingClientRect().right > listRect.right + 1,
+    ).length;
+  });
+  expect(singlePaneClip).toBe(0);
+
+  // Ctrl+K switches to 视频预览 and back to 逐字稿 even in single-pane mode
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox").fill("切换至 视频预览");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "视频", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox").fill("切换至 逐字稿");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "逐字稿" })).toHaveAttribute("aria-selected", "true");
+
+  // Collapse again -> restores dual pane
+  await page.getByRole("button", { name: "收起视频列表" }).click();
+  await page.waitForTimeout(350);
+  await expect(page.locator('[data-b1-pane="player"]')).toBeVisible();
+
+  // 768x900 -> single-pane mode, zero horizontal overflow
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.waitForTimeout(250);
+  await expect(page.locator('[data-b1-single-pane="true"]')).toBeVisible();
+  const overflow768 = await page.evaluate(() => ({
+    docScrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  expect(overflow768.docScrollWidth).toBeLessThanOrEqual(overflow768.innerWidth);
+});
+
+test("tool bar switching, D3 follow-playback sync, chapter seek, separator resize, and B1<->Mosaic round-trip", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setupMockApi(page);
+  await openSeries(page);
+
+  // D3: On AI 概括 with overview generated, click "跟随逐字稿" -> switches to 逐字稿 & enables 跟随播放
+  await page.getByRole("button", { name: "跟随逐字稿" }).click();
+  await expect(page.getByRole("tab", { name: "逐字稿" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "跟随播放" })).toHaveAttribute("aria-pressed", "true");
+
+  // Switch to 我的笔记 and verify persistence across reload
+  await page.getByRole("tab", { name: "我的笔记" }).click();
+  await expect(page.getByRole("tab", { name: "我的笔记" })).toHaveAttribute("aria-selected", "true");
+  await page.reload();
+  await page.getByRole("button", { name: "打开B站导入" }).click();
+  await page.getByRole("button", { name: /14 分钟学会 Git 常用命令/ }).first().click();
+  await expect(page.getByRole("tab", { name: "我的笔记" })).toHaveAttribute("aria-selected", "true");
+
+  // Chapter seek highlights clicked chapter
+  const chapterBtn = page.locator('nav[aria-label="视频章节"] button', { hasText: "三区模型" });
+  await chapterBtn.click();
+  await expect(chapterBtn).toHaveAttribute("aria-current", "time");
+
+  // B1 separator keyboard resize + double-click reset + mouse drag past 560px
+  const separator = page.locator('[role="separator"][aria-label="调整播放列宽度"]');
+  const separatorHit = separator.locator("div").first();
+  await separator.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(separator).toHaveAttribute("aria-valuenow", "530");
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(separator).toHaveAttribute("aria-valuenow", "594");
+  await separatorHit.dblclick();
+  await expect(separator).toHaveAttribute("aria-valuenow", "514");
+
+  const sepBox = await separatorHit.boundingBox();
+  await page.mouse.move(sepBox.x + sepBox.width / 2, sepBox.y + sepBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sepBox.x + sepBox.width / 2 + 80, sepBox.y + sepBox.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect(separator).toHaveAttribute("aria-valuenow", "594");
+
+  // Collapse sidebar at 1440 -> drag divider past middle (e.g. +160px to 754px) and persist
+  await page.getByRole("button", { name: "收起视频列表" }).click();
+  await page.waitForTimeout(300);
+  const sepBoxWide = await separatorHit.boundingBox();
+  await page.mouse.move(sepBoxWide.x + sepBoxWide.width / 2, sepBoxWide.y + sepBoxWide.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sepBoxWide.x + sepBoxWide.width / 2 + 160, sepBoxWide.y + sepBoxWide.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(separator).toHaveAttribute("aria-valuenow", "754");
+  await page.getByRole("button", { name: "展开视频列表" }).click();
+  await page.waitForTimeout(250);
+
+  // B1 -> split right (keeps left player mounted without reloading <video>) -> close 3rd pane -> returns to B1 dual-pane
+  const taggedBeforeSplit = await page.evaluate(() => {
+    const video = document.querySelector('[data-b1-pane="player"] video');
+    if (!video) return false;
+    video.__b1KeepAliveToken = "player-persisted";
+    return true;
+  });
+  expect(taggedBeforeSplit).toBe(true);
+
+  await page.getByRole("button", { name: "更多工具与面板操作" }).click();
+  await page.getByRole("menuitem", { name: "在右侧拆分面板" }).click();
+  await expect(page.locator(".workspace-mosaic")).toBeVisible();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-b1-mode", "anchored-mosaic");
+  const tokenAfterSplit = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
+  expect(tokenAfterSplit).toBe("player-persisted");
+
+  await page.getByRole("button", { name: "关闭全部工具" }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-b1-mode", "dual-pane");
+  await expect(page.locator(".workspace-mosaic")).toHaveCount(0);
+  const tokenAfterClose = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
+  expect(tokenAfterClose).toBe("player-persisted");
+});
+
+test("migrates v2 layout with custom splitPercentages to v3 B1 dual-pane", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setupMockApi(page);
+  await page.addInitScript(() => {
+    const key = "vsummary:local-installation:video-include.workspace-layout:video";
+    if (!window.localStorage.getItem(key)) {
+      window.localStorage.setItem(key, JSON.stringify({
+        version: 2,
+        sidebarWidth: 320,
+        studioLayout: {
+          type: "split",
+          direction: "row",
+          children: ["preview::default", "studio::default"],
+          splitPercentages: [35, 65],
+        },
+        panelTools: {},
+        chatDrawerWidth: 480,
+      }));
+    }
+  });
+
+  await openSeries(page);
+  await expect(page.getByRole("tab", { name: "AI 概括" })).toHaveAttribute("aria-selected", "true");
+  const playerWidth = await page.evaluate(() => (
+    Math.round(document.querySelector('[data-b1-pane="player"]').getBoundingClientRect().width)
+  ));
+  // 1094 * 0.35 = 383px (custom ratio preserved, not reset to 424)
+  expect(playerWidth).toBeGreaterThanOrEqual(380);
+  expect(playerWidth).toBeLessThanOrEqual(386);
+});
+
+test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts, and 26px status bar", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setupMockApi(page);
+  await openSeries(page);
+
+  // 26px status bar spans full card width on desktop and health badge deduplicated
+  const statusBar = page.getByTestId("local-status-bar");
+  await expect(statusBar).toBeVisible();
+  await expect(statusBar).toContainText("B站导入 · 2 个视频 · 已生成 2");
+  await expect(statusBar.getByRole("button", { name: /命令面板/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "打开命令面板" })).toBeVisible();
+  const statusBox = await statusBar.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const cardRect = document.querySelector("aside").parentElement.getBoundingClientRect();
+    return {
+      height: Math.round(rect.height),
+      width: Math.round(rect.width),
+      cardInnerWidth: Math.round(cardRect.width - 2),
+    };
+  });
+  expect(statusBox.height).toBe(26);
+  expect(statusBox.width).toBe(statusBox.cardInnerWidth);
+  const visibleHealthBadges = await page.locator("button", { hasText: "待配置 (3)" }).evaluateAll(
+    (nodes) => nodes.filter((node) => node.offsetParent !== null).length,
+  );
+  expect(visibleHealthBadges).toBe(1);
+
+  // Player shortcut hint bar and ArrowDown/ArrowUp chapter navigation (ignored in inputs)
+  await expect(page.getByText("Space 播放/暂停")).toBeVisible();
+  const ch1 = page.locator('nav[aria-label="视频章节"] button', { hasText: "开场" });
+  const ch2 = page.locator('nav[aria-label="视频章节"] button', { hasText: "安装与首次配置" });
+
+  // Focus search input in sidebar -> ArrowDown must NOT switch chapters
+  const sidebarSearch = page.getByRole("textbox", { name: "搜索视频" });
+  await sidebarSearch.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(ch1).not.toHaveAttribute("aria-current", "time");
+
+  // Clicking inside reading pane body -> bare ArrowDown must NOT hijack reading scroll
+  await page.locator('[data-b1-pane="content"]').click({ position: { x: 200, y: 200 } });
+  await page.keyboard.press("ArrowDown");
+  await expect(ch1).not.toHaveAttribute("aria-current", "time");
+  await page.evaluate(() => document.activeElement?.blur?.());
+
+  // Outside input -> ArrowDown selects chapter 1 then chapter 2, ArrowUp returns to chapter 1
+  await page.keyboard.press("ArrowDown");
+  await expect(ch1).toHaveAttribute("aria-current", "time");
+  await page.keyboard.press("ArrowDown");
+  await expect(ch2).toHaveAttribute("aria-current", "time");
+  await page.keyboard.press("ArrowUp");
+  await expect(ch1).toHaveAttribute("aria-current", "time");
+
+  // Ctrl+K opens command palette, sets underlying workspace inert, protects IME composition
+  const triggerBtn = page.getByRole("button", { name: "打开命令面板" });
+  await triggerBtn.focus();
+  await page.keyboard.press("Control+k");
+
+  const dialog = page.getByRole("dialog", { name: "命令面板" });
+  await expect(dialog).toBeVisible();
+  const isWorkspaceInert = await page.evaluate(() => Boolean(document.querySelector('[inert]')));
+  expect(isWorkspaceInert).toBe(true);
+
+  const combobox = dialog.getByRole("combobox");
+  await expect(combobox).toBeFocused();
+  await combobox.fill("笔记");
+  await expect(dialog.getByRole("option", { name: /Git 工作区笔记/ })).toBeVisible();
+
+  // Simulated IME composition Enter must NOT close or execute
+  await combobox.evaluate((el) => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: true, bubbles: true }));
+  });
+  await expect(dialog).toBeVisible();
+
+  // Escape closes and restores focus to trigger button
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(triggerBtn).toBeFocused();
+
+  // Re-open via Ctrl+K, search chapter, ArrowDown + Enter executes chapter seek
+  await page.keyboard.press("Control+k");
+  await expect(dialog).toBeVisible();
+  await combobox.fill("三区模型");
+  await expect(dialog.getByRole("option", { name: /三区模型/ })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  const ch3 = page.locator('nav[aria-label="视频章节"] button', { hasText: "三区模型" });
+  await expect(ch3).toHaveAttribute("aria-current", "time");
+
+  // Playback speed slider sets video.playbackRate and persists across video switches & reload
+  const speedBtn = page.getByRole("button", { name: "播放倍速" });
+  await expect(speedBtn).toHaveText("1x");
+  await speedBtn.click();
+  await expect(page.getByTestId("playback-rate-readout")).toHaveText("1x 正常");
+  const speedSlider = page.getByRole("slider", { name: "播放倍速滑条" });
+  await expect(speedSlider).toHaveAttribute("min", "0.5");
+  await expect(speedSlider).toHaveAttribute("max", "3");
+  await expect(speedSlider).toHaveValue("1");
+  await speedSlider.fill("1.5");
+  await expect(page.getByTestId("playback-rate-readout")).toHaveText("1.5x");
+  await expect(speedBtn).toHaveText("1.5x");
+  await page.keyboard.press("Escape");
+  const rateBeforeSwitch = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.playbackRate);
+  expect(rateBeforeSwitch).toBe(1.5);
+
+  // Subtitle settings popover stays compact and within viewport bounds (both sliders visible & operable)
+  await page.getByRole("button", { name: "字幕设置" }).click();
+  const subDialog = page.getByRole("dialog", { name: "字幕外观" });
+  await expect(subDialog).toBeVisible();
+  const subBounds = await subDialog.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const posInput = el.querySelector('input[aria-label="字幕位置"]');
+    const posRect = posInput?.getBoundingClientRect();
+    return {
+      width: Math.round(r.width),
+      top: Math.round(r.top),
+      bottom: Math.round(r.bottom),
+      innerHeight: window.innerHeight,
+      posBottom: posRect ? Math.round(posRect.bottom) : null,
+    };
+  });
+  expect(subBounds.width).toBeLessThanOrEqual(270);
+  expect(subBounds.top).toBeGreaterThanOrEqual(0);
+  expect(subBounds.bottom).toBeLessThanOrEqual(subBounds.innerHeight);
+  expect(subBounds.posBottom).not.toBeNull();
+  expect(subBounds.posBottom).toBeLessThanOrEqual(subBounds.innerHeight);
+
+  const subSwitch = page.getByRole("button", { name: "显示或隐藏字幕" });
+  await expect(subSwitch).toHaveAttribute("aria-pressed", "true");
+  await subSwitch.click();
+  await expect(subSwitch).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+
+  // Switch to video-2 -> both 1.5x playbackRate and subtitles=OFF must stay persisted
+  await page.getByRole("button", { name: /11 分钟学会 Docker 常用命令/ }).first().click();
+  await page.waitForTimeout(200);
+  await expect(speedBtn).toHaveText("1.5x");
+  const rateOnVideo2 = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.playbackRate);
+  expect(rateOnVideo2).toBe(1.5);
+  await page.getByRole("button", { name: "字幕设置" }).click();
+  await expect(page.getByRole("button", { name: "显示或隐藏字幕" })).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+
+  // Reload -> both preferences remain persisted
+  await page.reload();
+  await openSeries(page);
+  await expect(page.getByRole("button", { name: "播放倍速" })).toHaveText("1.5x");
+  await page.getByRole("button", { name: "字幕设置" }).click();
+  await expect(page.getByRole("button", { name: "显示或隐藏字幕" })).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+
+  // Starting video playback auto-collapses the sidebar; user can still re-open manually while playing
+  await expect(page.getByRole("button", { name: "收起视频列表" })).toBeVisible();
+  await page.evaluate(() => {
+    document.querySelector('[data-b1-pane="player"] video')?.dispatchEvent(new Event("play"));
+  });
+  await expect(page.getByRole("button", { name: "展开视频列表" })).toBeVisible();
+  await page.getByRole("button", { name: "展开视频列表" }).click();
+  await expect(page.getByRole("button", { name: "收起视频列表" })).toBeVisible();
+});

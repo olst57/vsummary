@@ -10,6 +10,17 @@ export function WorkspaceVideoScopePane({
   panelToolId = "studio",
   onPanelSelectTool = null,
   embeddedInStudioPanel = false,
+  showPanelToolBar = embeddedInStudioPanel,
+  mediaPreviewEnabled = true,
+  previewPlaying = false,
+  onFollowInOverview = null,
+  narrow = false,
+  onSplitPanel = null,
+  onResetLayout = null,
+  canResetLayout = false,
+  compactSinglePane = false,
+  activePane = "content",
+  onSwitchPane = null,
   onOpenSeriesStudyPlan = null,
   onOpenVideoTool = null,
 }) {
@@ -74,6 +85,17 @@ export function WorkspaceVideoScopePane({
       }}
       toolId={panelToolId}
       embeddedInStudioPanel={embeddedInStudioPanel}
+      showPanelToolBar={showPanelToolBar}
+      mediaPreviewEnabled={mediaPreviewEnabled}
+      previewPlaying={previewPlaying}
+      onFollowInOverview={onFollowInOverview}
+      narrow={narrow}
+      onSplitPanel={onSplitPanel}
+      onResetLayout={onResetLayout}
+      canResetLayout={canResetLayout}
+      compactSinglePane={compactSinglePane}
+      activePane={activePane}
+      onSwitchPane={onSwitchPane}
       selectedChapterId={shell.state.selectedChapterId}
       summaryLoading={shell.state.summaryLoading}
       mindmapLoading={shell.state.mindmapLoading}

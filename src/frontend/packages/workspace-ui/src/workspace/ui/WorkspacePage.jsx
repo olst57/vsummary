@@ -8,6 +8,9 @@ import { WorkspaceToolbar } from "./WorkspaceToolbar";
 import { WorkspaceScopeBar } from "./WorkspaceScopeBar";
 import { WorkspaceFinishedToast } from "./WorkspaceFinishedToast";
 import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
+import { WorkspacePlayerColumn } from "./WorkspacePlayerColumn";
+import { WorkspaceB1SplitView } from "./WorkspaceB1SplitView";
+import { WorkspaceCommandPalette } from "./WorkspaceCommandPalette";
 import { WorkspaceChatPanel, WorkspaceChatSessionManager } from "./WorkspaceChatPanel";
 import { WorkspaceStudioPanels } from "./WorkspaceStudioPanels";
 import { ChatDrawer } from "./ChatDrawer";
@@ -15,15 +18,53 @@ import { ChatDrawer } from "./ChatDrawer";
 import { WorkspaceConfirmDialog } from "./shared/WorkspaceConfirmDialog";
 import { WorkspaceRenameDialog } from "./shared/WorkspaceRenameDialog";
 import { motion, AnimatePresence } from "framer-motion";
+import { useElementWidth } from "../../shared/lib/useElementWidth";
 import { useFocusTrap } from "../../shared/lib/useFocusTrap";
 import { matchesNarrowViewport, useNarrowViewport } from "../../shared/lib/useNarrowViewport";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceBackButton } from "./shared/WorkspaceBackButton";
+import { WorkspacePanelToolBar } from "./shared/WorkspacePanelToolBar";
 import { WorkspaceExportMenu } from "./shared/WorkspaceToolHeader";
 import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
-import { clampChatDrawerWidth, clampSidebarWidth, createPanelId, getPanelType, getStudioPanelIds, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
+import { clampChatDrawerWidth, clampPlayerWidth, clampSidebarWidth, createB1DefaultLayout, createPanelId, getB1AnchoredParts, getPanelType, getStudioPanelIds, isB1DualPaneLayout, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, resolveEffectivePlayerWidth, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
 import { isPlaygroundSeries } from "../model/workspaceControllerConstants";
+
+const PLAYER_SUBTITLES_ENABLED_KEY = "video-include.player-subtitles-enabled";
+const PLAYER_PLAYBACK_RATE_KEY = "video-include.player-playback-rate";
+
+function readPreferenceValue(storage, key) {
+  const target = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  try {
+    return target?.getItem?.(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writePreferenceValue(storage, key, value) {
+  const target = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  try {
+    target?.setItem?.(key, String(value));
+  } catch {
+    // Ignore storage quota or restricted-mode errors.
+  }
+}
+
+function loadSavedSubtitlesEnabled(storage) {
+  const raw = readPreferenceValue(storage, PLAYER_SUBTITLES_ENABLED_KEY);
+  if (raw === "false") return false;
+  if (raw === "true") return true;
+  return true;
+}
+
+function loadSavedPlaybackRate(storage) {
+  const raw = Number(readPreferenceValue(storage, PLAYER_PLAYBACK_RATE_KEY));
+  if (Number.isFinite(raw) && raw >= 0.25 && raw <= 4) {
+    return raw;
+  }
+  return 1;
+}
 
 const WorkspaceLibraryHomePane = lazy(() =>
   import("./WorkspaceLibraryHomePane").then((module) => ({
@@ -38,7 +79,7 @@ const WorkspaceGenerationOverlay = lazy(() =>
   })),
 );
 
-export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbarTrailing = null, toolbarButtons, brand, sidebarHeader = null, sidebarFooter = null, onboardingExtra: hostOnboardingExtra = null }) {
+export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbarTrailing = null, toolbarButtons, brand, sidebarHeader = null, sidebarFooter = null, onboardingExtra: hostOnboardingExtra = null, statusBar = null }) {
   const {Settings: SettingsPanel, Usage: UsagePanel, Import: ImportPanel} = panels;
   const {api,host}=useWorkspaceRuntime();
   const mediaPreviewEnabled = host.features?.mediaPreview !== false;
@@ -71,9 +112,28 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     selectedContextType,
   } = shell;
   const isNarrow = useNarrowViewport();
-  // Phones show one pane at a time: the main area first, the sidebar on demand, and picking a
-  // video hands the screen back to the main area.
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() => !matchesNarrowViewport());
+  // Phones show one pane at a time, and compact desktops (< 1080px) start collapsed so the
+  // player + content split has room; crossing 1080px downward collapses automatically without
+  // blocking manual expansion between 768px and 1079px.
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() => (
+    typeof window !== "undefined" ? window.innerWidth >= 1080 : !matchesNarrowViewport()
+  ));
+  const prevViewportWidthRef = useRef(typeof window !== "undefined" ? window.innerWidth : 1440);
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+    const handleResize = () => {
+      const nextWidth = window.innerWidth;
+      const prevWidth = prevViewportWidthRef.current;
+      prevViewportWidthRef.current = nextWidth;
+      if (prevWidth >= 1080 && nextWidth < 1080) {
+        setIsSidebarOpen(false);
+      }
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
   useEffect(() => {
     if (isNarrow && selectedVideo) setIsSidebarOpen(false);
   }, [isNarrow, selectedVideo?.id]);
@@ -113,17 +173,23 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const [deletePending, setDeletePending] = useState(false);
   const [pendingRename, setPendingRename] = useState(null);
   const [renamePending, setRenamePending] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [b1ActivePane, setB1ActivePane] = useState("content");
   const [playbackTime, setPlaybackTime] = useState(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
-  const [previewSubtitlesEnabled, setPreviewSubtitlesEnabled] = useState(false);
+  const prevPreviewPlayingRef = useRef(false);
+  const [previewPlaybackRate, setPreviewPlaybackRate] = useState(() => loadSavedPlaybackRate(state.preferenceStorage));
+  const [previewSubtitlesEnabled, setPreviewSubtitlesEnabled] = useState(() => loadSavedSubtitlesEnabled(state.preferenceStorage));
   const [previewSubtitleStyle, setPreviewSubtitleStyle] = useState(DEFAULT_SUBTITLE_STYLE);
   const [followOverviewPlayback, setFollowOverviewPlayback] = useState(false);
   const [chatDraft, setChatDraft] = useState("");
   const [resumePosition, setResumePosition] = useState({ videoKey: null, seconds: null });
   const playbackPositionsRef = useRef(new Map());
   const containerRef = useRef(null);
+  const mainAreaRef = useRef(null);
   const settingsModalRef = useRef(null);
   const usageModalRef = useRef(null);
+  const mainWidth = useElementWidth(mainAreaRef);
   // Engage focus trap on open modals so keyboard users stay inside
   // (WCAG 2.4.3 Focus Order) and focus returns to the trigger on close.
   // The Control Center is a tall, multi-tab panel, not a single text-entry
@@ -144,8 +210,59 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     || state.usagePageOpen
     || Boolean(importModalState)
     || pendingDelete != null
-    || pendingRename != null;
+    || pendingRename != null
+    || commandPaletteOpen;
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+    const handleGlobalKeyDown = (event) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        const otherModalOpen = state.settingsPanelOpen
+          || state.usagePageOpen
+          || Boolean(importModalState)
+          || pendingDelete != null
+          || pendingRename != null;
+        if (otherModalOpen) {
+          return;
+        }
+        event.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [state.settingsPanelOpen, state.usagePageOpen, importModalState, pendingDelete, pendingRename]);
   const isPlaygroundHome = isPlaygroundSeries(activeSeries) && !selectedVideo;
+  const b1Anchored = isPlaygroundHome
+    ? null
+    : getB1AnchoredParts(
+      layout.studioLayout,
+      layout.panelTools,
+      studioScope,
+      mediaPreviewEnabled,
+    );
+  const b1Active = Boolean(b1Anchored?.isDualPane);
+  const b1LeftPanelId = b1Anchored?.leftPanelId ?? null;
+  const b1RightPanelId = b1Anchored?.primaryRightPanelId ?? null;
+  const b1RightToolId = b1RightPanelId
+    ? (layout.panelTools[b1RightPanelId] ?? getPanelType(b1RightPanelId))
+    : null;
+  const b1InitialSplitRatio = (
+    b1Anchored
+    && Array.isArray(layout.studioLayout?.splitPercentages)
+    && layout.studioLayout.splitPercentages.length === 2
+  )
+    ? layout.studioLayout.splitPercentages[0] / 100
+    : null;
+  const canResetB1Layout = studioScope === "video" && mediaPreviewEnabled && (
+    !b1Active
+    || layout.playerWidthCustomized
+    || (b1RightToolId != null && b1RightToolId !== "ai-summary")
+  );
   const chatScopeActive = selectedContextType === "series" || selectedContextType === "video";
   const hasRightPane = Boolean(activeSeries);
   const sidebarMaxWidth = Math.max(
@@ -199,6 +316,14 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     : null;
 
   useEffect(() => {
+    const startedPlaying = previewPlaying && !prevPreviewPlayingRef.current;
+    prevPreviewPlayingRef.current = previewPlaying;
+    if (startedPlaying) {
+      setIsSidebarOpen(false);
+    }
+  }, [previewPlaying]);
+
+  useEffect(() => {
     setPlaybackTime(null);
     setPreviewPlaying(false);
     setFollowOverviewPlayback(false);
@@ -226,9 +351,20 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     }
   }, [playerSeekRequest, studioScope]);
 
-  useEffect(() => {
-    setPreviewSubtitlesEnabled(Boolean(tools?.preview?.subtitleUrl));
-  }, [selectedVideoKey, tools?.preview?.subtitleUrl]);
+  function updatePreviewSubtitlesEnabled(nextEnabled) {
+    const resolved = Boolean(nextEnabled);
+    setPreviewSubtitlesEnabled(resolved);
+    writePreferenceValue(state.preferenceStorage, PLAYER_SUBTITLES_ENABLED_KEY, resolved);
+  }
+
+  function updatePreviewPlaybackRate(nextRate) {
+    const numeric = Number(nextRate);
+    if (!Number.isFinite(numeric) || numeric < 0.25 || numeric > 4) {
+      return;
+    }
+    setPreviewPlaybackRate(numeric);
+    writePreferenceValue(state.preferenceStorage, PLAYER_PLAYBACK_RATE_KEY, numeric);
+  }
 
   function beginResize(startEvent) {
     startEvent.preventDefault();
@@ -310,11 +446,33 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     }
     const panelId = createPanelId(toolId);
     setLayout((current) => {
-      const resolvedTargetPanelId = targetPanelId ?? getStudioPanelIds(current.studioLayout)[0] ?? null;
+      // Keep the left player column anchored inside WorkspaceB1SplitView when splitting panels
+      // on the right so the <video> instance never unmounts or reloads during panel splits.
+      const anchored = getB1AnchoredParts(current.studioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
+      if (anchored && toolId !== "preview") {
+        const rightIds = getStudioPanelIds(anchored.rightSubtree);
+        const resolvedRightTarget = (targetPanelId && rightIds.includes(targetPanelId))
+          ? targetPanelId
+          : (rightIds[rightIds.length - 1] ?? null);
+        const nextRightSubtree = resolvedRightTarget
+          ? splitStudioPanel(anchored.rightSubtree, resolvedRightTarget, panelId, direction)
+          : panelId;
+        const { splitPercentages, ...restRoot } = current.studioLayout;
+        return {
+          ...current,
+          studioLayout: {
+            ...restRoot,
+            children: [anchored.leftPanelId, nextRightSubtree],
+          },
+          panelTools: { ...current.panelTools, [panelId]: toolId },
+        };
+      }
+      const baseStudioLayout = current.studioLayout;
+      const resolvedTargetPanelId = targetPanelId ?? getStudioPanelIds(baseStudioLayout)[0] ?? null;
       return {
         ...current,
-        studioLayout: current.studioLayout && resolvedTargetPanelId
-          ? splitStudioPanel(current.studioLayout, resolvedTargetPanelId, panelId, direction)
+        studioLayout: baseStudioLayout && resolvedTargetPanelId
+          ? splitStudioPanel(baseStudioLayout, resolvedTargetPanelId, panelId, direction)
           : panelId,
         panelTools: { ...current.panelTools, [panelId]: toolId },
       };
@@ -347,6 +505,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     const existing = getStudioPanelIds(layout.studioLayout).find((panelId) => (layout.panelTools[panelId] ?? getPanelType(panelId)) === pendingVideoTool.toolId);
     if (existing) {
       setFocusedPanel(existing);
+    } else if (isB1DualPaneLayout(layout.studioLayout, layout.panelTools, studioScope, mediaPreviewEnabled)) {
+      setPanelTool(layout.studioLayout.children[1], pendingVideoTool.toolId);
     } else {
       openStudioPanel(pendingVideoTool.toolId, "row", getStudioPanelIds(layout.studioLayout)[0] ?? null);
     }
@@ -365,17 +525,140 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     setFocusedPanel(panelId);
   }
 
+  function syncMosaicToB1(current, nextStudioLayout, nextPanelTools) {
+    const wasB1 = isB1DualPaneLayout(current.studioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
+    const nowB1 = isB1DualPaneLayout(nextStudioLayout, nextPanelTools, studioScope, mediaPreviewEnabled);
+    if (
+      !wasB1
+      && nowB1
+      && nextStudioLayout
+      && typeof nextStudioLayout === "object"
+      && Array.isArray(nextStudioLayout.splitPercentages)
+      && nextStudioLayout.splitPercentages.length === 2
+    ) {
+      const effectiveMain = mainWidth ?? 1094;
+      const syncedPlayerWidth = clampPlayerWidth({
+        proposedWidth: (effectiveMain * nextStudioLayout.splitPercentages[0]) / 100,
+        mainWidth: effectiveMain,
+      });
+      const { splitPercentages, ...cleanStudioLayout } = nextStudioLayout;
+      return {
+        playerWidth: syncedPlayerWidth,
+        playerWidthCustomized: true,
+        studioLayout: cleanStudioLayout,
+      };
+    }
+    return {
+      playerWidth: current.playerWidth,
+      playerWidthCustomized: current.playerWidthCustomized,
+      studioLayout: nextStudioLayout,
+    };
+  }
+
   function closeStudioPanel(panelId) {
     setLayout((current) => {
       const panelTools = { ...current.panelTools };
       delete panelTools[panelId];
+      const nextStudioLayout = removeStudioPanel(current.studioLayout, panelId, studioScope, panelTools);
+      const synced = syncMosaicToB1(current, nextStudioLayout, panelTools);
       return {
         ...current,
-        studioLayout: removeStudioPanel(current.studioLayout, panelId, studioScope, panelTools),
+        ...synced,
         panelTools,
       };
     });
     setFocusedPanel((current) => current === panelId ? null : current);
+  }
+
+  function handleMosaicLayoutChange(nextStudioLayout) {
+    setLayout((current) => {
+      const synced = syncMosaicToB1(current, nextStudioLayout, current.panelTools);
+      return {
+        ...current,
+        ...synced,
+      };
+    });
+  }
+
+  function handleB1RightMosaicLayoutChange(nextRightSubtree) {
+    if (!nextRightSubtree) {
+      return;
+    }
+    setLayout((current) => {
+      const anchored = getB1AnchoredParts(current.studioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
+      if (!anchored) {
+        return current;
+      }
+      return {
+        ...current,
+        studioLayout: {
+          type: "split",
+          direction: "row",
+          children: [anchored.leftPanelId, nextRightSubtree],
+        },
+      };
+    });
+  }
+
+  function updatePlayerWidth(nextWidth, liveMainWidth = null) {
+    setLayout((current) => {
+      const nextStudioLayout = (
+        current.studioLayout
+        && typeof current.studioLayout === "object"
+        && "splitPercentages" in current.studioLayout
+      )
+        ? (({ splitPercentages, ...rest }) => rest)(current.studioLayout)
+        : current.studioLayout;
+      const effectiveMainWidth = Number.isFinite(liveMainWidth) && liveMainWidth > 0
+        ? liveMainWidth
+        : (mainAreaRef.current?.getBoundingClientRect().width || mainWidth || 1094);
+      return {
+        ...current,
+        playerWidth: clampPlayerWidth({
+          proposedWidth: nextWidth,
+          mainWidth: effectiveMainWidth,
+        }),
+        playerWidthCustomized: true,
+        studioLayout: nextStudioLayout,
+      };
+    });
+  }
+
+  function adoptLegacySplitRatio(convertedWidth) {
+    setLayout((current) => {
+      const nextStudioLayout = (
+        current.studioLayout
+        && typeof current.studioLayout === "object"
+        && "splitPercentages" in current.studioLayout
+      )
+        ? (({ splitPercentages, ...rest }) => rest)(current.studioLayout)
+        : current.studioLayout;
+      return {
+        ...current,
+        playerWidth: convertedWidth,
+        playerWidthCustomized: true,
+        studioLayout: nextStudioLayout,
+      };
+    });
+  }
+
+  function resetPlayerWidth() {
+    setLayout((current) => ({
+      ...current,
+      playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
+      playerWidthCustomized: false,
+    }));
+  }
+
+  function resetToB1Layout() {
+    setLayout((current) => createB1DefaultLayout(current));
+    setFocusedPanel("preview::default");
+  }
+
+  function followInOverview(panelId) {
+    setPanelTool(panelId, "overview");
+    setFollowOverviewPlayback(true);
+    actions.focusOverviewAtTime(Number.isFinite(playbackTime) ? playbackTime : 0);
   }
 
   function updateChatDrawerWidth(proposedWidth) {
@@ -472,58 +755,204 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     );
   }
 
-  function renderStudioPanel(panelId, fallbackToolId) {
-    const toolId = layout.panelTools[panelId] ?? fallbackToolId;
-    if (toolId === "preview") {
-      return renderVideoPlayerPane(actions.focusOverviewAtTime);
-    }
-    if (toolId === "ai-chat") {
-      return <WorkspaceChatPanel {...chatPanelProps} />;
-    }
-    if (toolId === "series-overview" || toolId === "series-mindmap" || toolId === "series-notes" || toolId === "series-study-plan") {
-      return <WorkspaceVideoScopePane page={page} panelToolId={toolId} onPanelSelectTool={(nextTool) => setPanelTool(panelId, nextTool)} onOpenVideoTool={openVideoTool} embeddedInStudioPanel />;
-    }
-    return <WorkspaceVideoScopePane page={page} panelToolId={toolId} onPanelSelectTool={(nextTool) => setPanelTool(panelId, nextTool)} embeddedInStudioPanel onOpenSeriesStudyPlan={openSeriesStudyPlan} playbackTime={playbackTime} followOverviewPlayback={followOverviewPlayback} onFollowOverviewPlaybackChange={setFollowOverviewPlayback} />;
-  }
-
-  function renderPanelActions(panelId, toolId) {
-    if (toolId === "preview") {
-      const exportActions = buildWorkspaceToolExportActions({ resourceUrl:api.resourceUrl,allowedExports:host.exportOptions,
+  function renderB1PlayerPane(panelId, singlePaneExtra = null) {
+    const previewExportActions = selectedVideo
+      ? buildWorkspaceToolExportActions({
+        resourceUrl: api.resourceUrl,
+        allowedExports: host.exportOptions,
         activeSeries,
         notes,
         summary,
-        toolId,
+        toolId: "preview",
         selectedVideo,
         tools,
-      });
+      })
+      : [];
+    const rawPreviewSource = tools?.preview?.previewUrl ?? previewUrl;
+    const videoSource = rawPreviewSource ? api.resourceUrl(rawPreviewSource) : undefined;
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        {singlePaneExtra?.compactSinglePane ? (
+          <WorkspacePanelToolBar
+            scope={studioScope}
+            toolId={singlePaneExtra.rightToolId}
+            onSelectTool={(nextTool) => setPanelTool(singlePaneExtra.rightPanelId, nextTool)}
+            tools={tools}
+            activeSeries={activeSeries}
+            selectedVideo={selectedVideo}
+            mediaPreviewEnabled={mediaPreviewEnabled}
+            previewPlaying={previewPlaying}
+            followOverviewPlayback={followOverviewPlayback}
+            onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
+            onFollowInOverview={() => followInOverview(singlePaneExtra.rightPanelId)}
+            narrow={isNarrow}
+            onSplit={(direction) => openStudioPanel("studio", direction, singlePaneExtra.rightPanelId)}
+            onResetLayout={resetToB1Layout}
+            canResetLayout={canResetB1Layout}
+            compactSinglePane
+            activePane={singlePaneExtra.activePane}
+            onSwitchPane={singlePaneExtra.onSwitchPane}
+          />
+        ) : null}
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <WorkspacePlayerColumn
+            seriesId={state.selectedSeriesId}
+            videoId={state.selectedVideoId}
+            selectedVideo={selectedVideo}
+            videoSource={videoSource}
+            subtitleSource={tools?.preview?.subtitleUrl ?? null}
+            playerSeekRequest={playerSeekRequest}
+            resumeSeconds={resumePosition.videoKey === selectedVideoKey ? resumePosition.seconds : null}
+            playbackTime={playbackTime}
+            onTimeUpdate={(seconds) => {
+              setPlaybackTime(seconds);
+              if (selectedVideoKey && Number.isFinite(seconds) && seconds > 0) {
+                playbackPositionsRef.current.set(selectedVideoKey, seconds);
+              }
+            }}
+            onPlaybackEnded={() => {
+              if (selectedVideoKey) {
+                playbackPositionsRef.current.delete(selectedVideoKey);
+              }
+            }}
+            onPlaybackStateChange={setPreviewPlaying}
+            playbackRate={previewPlaybackRate}
+            onPlaybackRateChange={updatePreviewPlaybackRate}
+            subtitlesEnabled={previewSubtitlesEnabled}
+            onSubtitlesEnabledChange={updatePreviewSubtitlesEnabled}
+            subtitleStyle={previewSubtitleStyle}
+            onSubtitleStyleChange={setPreviewSubtitleStyle}
+            followOverviewPlayback={followOverviewPlayback}
+            onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
+            hostRenderVideoPlayer={typeof host.renderVideoPlayer === "function" ? host.renderVideoPlayer : null}
+            openUsagePage={actions.openUsagePage}
+            exportActions={previewExportActions}
+            summary={summary}
+            summaryLoading={state.summaryLoading}
+            onSeek={(request) => shell.player.seekToTime(request)}
+            canGenerateSummary={Boolean(selectedVideo && !(selectedVideo.isLinked || selectedVideo.status === "linked") && selectedVideo.status !== "source_missing")}
+            isGeneratingSummary={generation.isGeneratingSummary}
+            onGenerateSummary={() => actions.generateVideo?.()}
+            shortcutsEnabled={!anyModalOpen}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  function selectToolFromPalette(toolId) {
+    if (b1Active && b1RightPanelId) {
+      if (toolId === "preview") {
+        setB1ActivePane("player");
+        setFocusedPanel(b1LeftPanelId);
+      } else {
+        setPanelTool(b1RightPanelId, toolId);
+        setB1ActivePane("content");
+      }
+      return;
+    }
+    const existing = getStudioPanelIds(layout.studioLayout).find((id) => (
+      (layout.panelTools[id] ?? getPanelType(id)) === toolId
+    ));
+    if (existing) {
+      setFocusedPanel(existing);
+      return;
+    }
+    const targetId = getStudioPanelIds(layout.studioLayout).find((id) => (
+      (layout.panelTools[id] ?? getPanelType(id)) !== "preview"
+    )) ?? getStudioPanelIds(layout.studioLayout)[0] ?? null;
+    if (targetId && toolId !== "preview") {
+      setPanelTool(targetId, toolId);
+    } else {
+      openStudioPanel(toolId, "row", targetId);
+    }
+  }
+
+  function renderContentPane(panelId, fallbackToolId, singlePaneExtra = null) {
+    const toolId = layout.panelTools[panelId] ?? fallbackToolId;
+    if (toolId === "preview") {
+      return renderB1PlayerPane(panelId, singlePaneExtra);
+    }
+    const toolbarProps = {
+      mediaPreviewEnabled,
+      previewPlaying,
+      onFollowInOverview: () => followInOverview(panelId),
+      narrow: isNarrow,
+      onSplitPanel: (direction) => openStudioPanel("studio", direction, panelId),
+      onResetLayout: resetToB1Layout,
+      canResetLayout: canResetB1Layout,
+      compactSinglePane: Boolean(singlePaneExtra?.compactSinglePane),
+      activePane: singlePaneExtra?.activePane ?? "content",
+      onSwitchPane: singlePaneExtra?.onSwitchPane ?? null,
+    };
+    if (toolId === "ai-chat") {
+      const showChatToolBar = b1Active || Boolean(singlePaneExtra?.compactSinglePane);
+      if (!showChatToolBar) {
+        return <WorkspaceChatPanel {...chatPanelProps} />;
+      }
       return (
-        <>
-          {exportActions.length ? <WorkspaceExportMenu exportActions={exportActions} /> : null}
-          {tools?.preview?.subtitleUrl ? (
-            <WorkspaceNativeSubtitleSettings
-              subtitlesEnabled={previewSubtitlesEnabled}
-              onSubtitlesEnabledChange={setPreviewSubtitlesEnabled}
-              followOverviewPlayback={followOverviewPlayback}
-              onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
-              style={previewSubtitleStyle}
-              onStyleChange={setPreviewSubtitleStyle}
-            />
-          ) : null}
-        </>
+        <div className="flex h-full min-h-0 flex-col">
+          <WorkspacePanelToolBar
+            scope={studioScope}
+            toolId={toolId}
+            onSelectTool={(nextTool) => setPanelTool(panelId, nextTool)}
+            tools={tools}
+            activeSeries={activeSeries}
+            selectedVideo={selectedVideo}
+            mediaPreviewEnabled={mediaPreviewEnabled}
+            previewPlaying={previewPlaying}
+            followOverviewPlayback={followOverviewPlayback}
+            onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
+            onFollowInOverview={toolbarProps.onFollowInOverview}
+            narrow={isNarrow}
+            onSplit={toolbarProps.onSplitPanel}
+            onResetLayout={resetToB1Layout}
+            canResetLayout={canResetB1Layout}
+            compactSinglePane={toolbarProps.compactSinglePane}
+            activePane={toolbarProps.activePane}
+            onSwitchPane={toolbarProps.onSwitchPane}
+          />
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <WorkspaceChatPanel {...chatPanelProps} />
+          </div>
+        </div>
       );
     }
-    if (toolId === "studio" || toolId === "ai-chat") {
-      return null;
+    if (toolId === "series-overview" || toolId === "series-mindmap" || toolId === "series-notes" || toolId === "series-study-plan") {
+      return (
+        <WorkspaceVideoScopePane
+          page={page}
+          panelToolId={toolId}
+          onPanelSelectTool={(nextTool) => setPanelTool(panelId, nextTool)}
+          onOpenVideoTool={openVideoTool}
+          embeddedInStudioPanel
+          {...toolbarProps}
+        />
+      );
     }
-    const exportActions = buildWorkspaceToolExportActions({ resourceUrl:api.resourceUrl,allowedExports:host.exportOptions,
-      activeSeries,
-      notes,
-      summary,
-      toolId,
-      selectedVideo,
-      tools,
-    });
-    return exportActions.length ? <WorkspaceExportMenu exportActions={exportActions} /> : null;
+    return (
+      <WorkspaceVideoScopePane
+        page={page}
+        panelToolId={toolId}
+        onPanelSelectTool={(nextTool) => setPanelTool(panelId, nextTool)}
+        embeddedInStudioPanel
+        onOpenSeriesStudyPlan={openSeriesStudyPlan}
+        playbackTime={playbackTime}
+        followOverviewPlayback={followOverviewPlayback}
+        onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
+        {...toolbarProps}
+      />
+    );
+  }
+
+  function renderStudioPanel(panelId, fallbackToolId) {
+    return renderContentPane(panelId, fallbackToolId);
+  }
+
+  function renderPanelActions(panelId, toolId) {
+    // 播放列内置字幕设置与视频导出，内容工具面板内置 WorkspacePanelToolBar（含导出菜单），
+    // Mosaic 标题栏不再重复渲染这些操作。
+    return null;
   }
 
   function renderPanelTrailingActions(panelId, toolId) {
@@ -551,7 +980,16 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           >
             <button
               type="button"
-              onClick={() => actions.focusOverviewAtTime(Number.isFinite(playbackTime) ? playbackTime : 0)}
+              onClick={() => {
+                const contentPanel = getStudioPanelIds(layout.studioLayout).find((id) => (
+                  (layout.panelTools[id] ?? getPanelType(id)) !== "preview"
+                ));
+                if (contentPanel) {
+                  setPanelTool(contentPanel, "overview");
+                  setFollowOverviewPlayback(true);
+                }
+                actions.focusOverviewAtTime(Number.isFinite(playbackTime) ? playbackTime : 0);
+              }}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-accent transition-colors hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 dark:hover:bg-accent/15"
             >
               <Captions size={14} aria-hidden="true" />
@@ -564,10 +1002,10 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   }
 
   function renderPanelLeadingActions(panelId, toolId) {
-    if (toolId === "studio") {
+    if (toolId !== "ai-chat") {
       return null;
     }
-    // Desktop: a crumb in front of the panel title (全部工具 › AI 概括). Narrow: a chip right of the tabs.
+    // AI 对话面板未内嵌 WorkspacePanelToolBar，保留返回全部工具面包屑。
     return <WorkspaceBackButton onClick={() => setPanelTool(panelId, "studio")} variant={isNarrow ? "panel" : "crumb"} />;
   }
 
@@ -592,7 +1030,13 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   return (
     <div ref={containerRef} inert={anyModalOpen ? true : undefined} aria-hidden={anyModalOpen ? "true" : undefined} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-3 text-strong transition-colors">
       {/* Shared outer frame: full-bleed on narrow viewports, single split card from md up. */}
-      <div className="workspace-panel flex flex-1 min-w-0 min-h-0 overflow-hidden border-0 rounded-none md:rounded-4xl md:border">
+      <div className={`workspace-panel flex flex-1 min-w-0 min-h-0 overflow-hidden border-0 rounded-none md:rounded-4xl md:border ${
+        activeSeries
+          ? (!isNarrow && isSidebarOpen
+            ? "md:grid md:grid-cols-[auto_auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
+            : "md:grid md:grid-cols-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]")
+          : "md:grid md:grid-cols-[minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
+      }`}>
       {/* Left Sidebar: the open series' videos. The home page is a full-width grid of series instead. */}
       {activeSeries ? (<>
       <aside
@@ -604,13 +1048,14 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
         className={`shrink-0 min-h-0 flex flex-col border-0 overflow-hidden bg-surface md:bg-transparent ${
           isNarrow
             ? `absolute inset-0 z-40 w-full transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}`
-            : `relative z-10 transition-all duration-300 ease-in-out ${
+            : `relative z-10 transition-[opacity,border-color,background-color] duration-300 ease-in-out ${
                 isSidebarOpen
                   ? "opacity-100 md:border-r md:border-line dark:md:border-line-strong"
                   : "w-0 opacity-0 md:border-r-0 m-0"
               }`
         }`}
-        inert={isNarrow && !isSidebarOpen ? true : undefined}
+        inert={!isSidebarOpen ? true : undefined}
+        aria-hidden={!isSidebarOpen ? "true" : undefined}
       >
         {isNarrow ? (
           <button
@@ -751,6 +1196,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           onToggleSidebar={activeSeries ? () => setIsSidebarOpen(!isSidebarOpen) : null}
           onToggleChatDrawer={chatScopeActive ? chat.toggleDrawer : null}
           chatDrawerOpen={chatScopeActive && chat.drawerOpen}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         />
 
         {visibleError && !anyModalOpen && (
@@ -768,11 +1214,12 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           />
         ) : null}
 
-        <div className="flex-1 min-h-0 relative overflow-hidden bg-transparent">
+        <div ref={mainAreaRef} className="flex-1 min-h-0 relative overflow-hidden bg-transparent">
           {/* Floats over the content: as an in-flow bar it pushed the panels down every time indexing ran. */}
           <WorkspaceKnowledgeMemoryStatusBar
             snapshot={state.knowledgeMemorySnapshot}
             hasGeneratedContent={Boolean(library?.series?.some((series) => series.videos?.some((video) => video.processed)))}
+            alignRight={Boolean(b1Anchored)}
           />
           {!activeSeries ? (
             <AnimatePresence mode="wait">
@@ -808,6 +1255,41 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             </AnimatePresence>
           ) : isPlaygroundHome ? (
             <div className="flex h-full items-center justify-center p-8"><WorkspaceStateBlock title="选择一个视频开始分析" dashed /></div>
+          ) : b1Anchored ? (
+            <WorkspaceB1SplitView
+              leftPanelId={b1LeftPanelId}
+              rightPanelId={b1RightPanelId}
+              rightToolId={b1RightToolId}
+              playerWidth={layout.playerWidth}
+              playerWidthCustomized={layout.playerWidthCustomized}
+              initialSplitRatio={b1InitialSplitRatio}
+              onPlayerWidthChange={updatePlayerWidth}
+              onAdoptSplitRatio={adoptLegacySplitRatio}
+              onResetPlayerWidth={resetPlayerWidth}
+              renderPlayerPane={renderB1PlayerPane}
+              renderContentPane={renderContentPane}
+              renderCustomContentPane={b1Anchored.isDualPane ? null : () => (
+                <WorkspaceStudioPanels
+                  narrow={isNarrow}
+                  layout={b1Anchored.rightSubtree}
+                  panelTools={layout.panelTools}
+                  focusedPanel={focusedPanel}
+                  onFocus={setFocusedPanel}
+                  onClose={closeStudioPanel}
+                  onSplit={(panelId, direction) => openStudioPanel("studio", direction, panelId)}
+                  onAddPanel={() => openStudioPanel("studio", "row", null)}
+                  onLayoutChange={handleB1RightMosaicLayoutChange}
+                  renderPanel={renderStudioPanel}
+                  renderPanelActions={renderPanelActions}
+                  renderPanelLeadingActions={renderPanelLeadingActions}
+                  renderPanelTrailingActions={renderPanelTrailingActions}
+                />
+              )}
+              narrow={isNarrow}
+              revealSeekRequestKey={playerSeekRequest?.reveal ? (playerSeekRequest.requestId ?? String(playerSeekRequest.seconds)) : null}
+              activePane={b1ActivePane}
+              onActivePaneChange={setB1ActivePane}
+            />
           ) : (
             <WorkspaceStudioPanels
               narrow={isNarrow}
@@ -818,7 +1300,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               onClose={closeStudioPanel}
               onSplit={(panelId, direction) => openStudioPanel("studio", direction, panelId)}
               onAddPanel={() => openStudioPanel("studio", "row", null)}
-              onLayoutChange={(studioLayout) => setLayout((current) => ({ ...current, studioLayout }))}
+              onLayoutChange={handleMosaicLayoutChange}
               renderPanel={renderStudioPanel}
               renderPanelActions={renderPanelActions}
               renderPanelLeadingActions={renderPanelLeadingActions}
@@ -910,6 +1392,13 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           document.body,
         ) : null}
       </main>
+      {statusBar ? (
+        <div className="hidden shrink-0 md:col-span-full md:block">
+          {typeof statusBar === "function"
+            ? statusBar({ openCommandPalette: () => setCommandPaletteOpen(true) })
+            : statusBar}
+        </div>
+      ) : null}
       </div>
 
       {chatScopeActive ? <ChatDrawer
@@ -990,6 +1479,23 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           }
         }}
       />
+      <WorkspaceCommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        page={page}
+        studioScope={studioScope}
+        mediaPreviewEnabled={mediaPreviewEnabled}
+        isSidebarOpen={isSidebarOpen}
+        onToggleSidebar={activeSeries ? () => setIsSidebarOpen((open) => !open) : null}
+        onSelectTool={selectToolFromPalette}
+        onSeekChapter={(chapter) => shell.player.seekToTime({
+          seconds: chapter.start_seconds,
+          endSeconds: chapter.end_seconds,
+          chapterTitle: chapter.title,
+          reveal: true,
+        })}
+        onResetB1Layout={resetToB1Layout}
+      />
     </div>
   );
 }
@@ -1020,7 +1526,7 @@ function WorkspaceErrorBanner({ message, onDismiss = null, floating = false }) {
   );
 }
 
-function WorkspaceKnowledgeMemoryStatusBar({ snapshot, hasGeneratedContent }) {
+function WorkspaceKnowledgeMemoryStatusBar({ snapshot, hasGeneratedContent, alignRight = false }) {
   const { api } = useWorkspaceRuntime();
   const [dismissedSnapshotKey, setDismissedSnapshotKey] = useState(null);
   const [rebuildPending, setRebuildPending] = useState(false);
@@ -1059,7 +1565,7 @@ function WorkspaceKnowledgeMemoryStatusBar({ snapshot, hasGeneratedContent }) {
   };
 
   return (
-    <div role="status" className={`absolute bottom-4 left-4 z-30 flex max-w-[min(32rem,calc(100%-2rem))] items-center gap-2.5 rounded-xl border px-3 py-2 text-xs shadow-lg ${isFailed ? "border-danger/40 bg-danger-subtle text-danger" : "border-line bg-surface text-subtle"}`}>
+    <div role="status" className={`absolute bottom-4 ${alignRight ? "right-4" : "left-4"} z-30 flex max-w-[min(32rem,calc(100%-2rem))] items-center gap-2.5 rounded-xl border px-3 py-2 text-xs shadow-lg ${isFailed ? "border-danger/40 bg-danger-subtle text-danger" : "border-line bg-surface text-subtle"}`}>
       {isRunning ? (
         <LoaderCircle size={14} className="shrink-0 animate-spin text-accent" />
       ) : (

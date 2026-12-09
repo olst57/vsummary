@@ -782,7 +782,6 @@ export function WorkspaceLibraryPanel({
   // One video: the series scope adds nothing, so the sidebar does not offer it (selecting opens the video).
   const showSeriesScope = !isPlayground && (isBilibiliInbox || videos.length !== 1);
   // Hosts without source paths (Cloud) keep uploads, not a folder on disk.
-  const seriesKindLabel = isPlayground ? "单个视频" : isBilibiliInbox ? "B站导入" : isLinkedSeries ? "链接系列" : host.features?.sourcePaths === false ? "上传的视频" : "本地文件夹";
   const [filterText, setFilterText] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedVideoIds, setSelectedVideoIds] = useState([]);
@@ -834,7 +833,7 @@ export function WorkspaceLibraryPanel({
 
       {/* Sidebar Header */}
       <div className="p-5 pb-4 border-b border-line/80 flex-shrink-0">
-        <div className="mb-3 flex items-center justify-between gap-2 pr-10 md:pr-0">
+        <div className="mb-3 flex items-center pr-10 md:pr-0">
           <button
             type="button"
             className="-ml-2 inline-flex h-8 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-subtle transition-colors hover:bg-soft hover:text-strong"
@@ -843,9 +842,6 @@ export function WorkspaceLibraryPanel({
             <ArrowLeft size={16} />
             首页
           </button>
-          <span className="truncate text-xs font-medium text-faint">
-            {seriesKindLabel}
-          </span>
         </div>
         <div className="mb-4 flex items-center gap-3">
           {!isPlayground && !isBilibiliInbox ? (

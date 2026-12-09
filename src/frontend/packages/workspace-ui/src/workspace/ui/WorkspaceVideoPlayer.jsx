@@ -11,6 +11,7 @@ export function WorkspaceVideoPlayer({
   playerSeekRequest,
   videoSourceType = "video",
   onTimeUpdate,
+  onDurationChange = null,
   resumeSeconds = null,
   onPlaybackEnded,
   subtitlesEnabled = Boolean(subtitleSource),
@@ -18,6 +19,9 @@ export function WorkspaceVideoPlayer({
   subtitleStyle = DEFAULT_SUBTITLE_STYLE,
   onSubtitleStyleChange = () => {},
   onPlaybackStateChange = () => {},
+  playbackRate = 1,
+  onPlaybackRateChange = null,
+  compactStage = false,
 }) {
   const videoRef = useRef(null);
   const subtitleTrackRef = useRef(null);
@@ -32,7 +36,19 @@ export function WorkspaceVideoPlayer({
 
   useEffect(() => {
     onPlaybackStateChange(false);
+    onDurationChange?.(null);
   }, [videoSource]);
+
+  useLayoutEffect(() => {
+    const video = videoRef.current;
+    if (isAudioSource || !video || !Number.isFinite(playbackRate) || playbackRate <= 0) {
+      return;
+    }
+    video.defaultPlaybackRate = playbackRate;
+    if (Math.abs(video.playbackRate - playbackRate) > 0.001) {
+      video.playbackRate = playbackRate;
+    }
+  }, [isAudioSource, playbackRate, videoSource]);
 
   useLayoutEffect(() => () => {
     videoRef.current?.pause();
@@ -98,6 +114,104 @@ export function WorkspaceVideoPlayer({
     return () => video.removeEventListener("loadedmetadata", resume);
   }, [isAudioSource, resumeSeconds, videoSource]);
 
+  const videoElement = videoSource ? (
+    <>
+      <video
+        key={videoSource}
+        ref={videoRef}
+        className="h-full w-full object-contain"
+        controls
+        controlsList="nodownload noremoteplayback"
+        disablePictureInPicture
+        preload="metadata"
+        onPlay={() => onPlaybackStateChange(true)}
+        onPause={() => onPlaybackStateChange(false)}
+        onEnded={() => {
+          onPlaybackStateChange(false);
+          onPlaybackEnded?.();
+        }}
+        onLoadedMetadata={(event) => {
+          const video = event.currentTarget;
+          if (Number.isFinite(playbackRate) && playbackRate > 0) {
+            video.defaultPlaybackRate = playbackRate;
+            if (Math.abs(video.playbackRate - playbackRate) > 0.001) {
+              video.playbackRate = playbackRate;
+            }
+          }
+          const nextDuration = video.duration;
+          if (Number.isFinite(nextDuration) && nextDuration > 0) {
+            onDurationChange?.(nextDuration);
+          }
+        }}
+        onRateChange={(event) => {
+          const video = event.currentTarget;
+          if (video.readyState < 1) {
+            return;
+          }
+          const nextRate = video.playbackRate;
+          if (Number.isFinite(nextRate) && nextRate > 0 && Math.abs(nextRate - playbackRate) > 0.001) {
+            onPlaybackRateChange?.(nextRate);
+          }
+        }}
+        onDurationChange={(event) => {
+          const nextDuration = event.currentTarget.duration;
+          if (Number.isFinite(nextDuration) && nextDuration > 0) {
+            onDurationChange?.(nextDuration);
+          }
+        }}
+        onTimeUpdate={(event) => onTimeUpdate?.(event.currentTarget.currentTime)}
+      >
+        <source src={videoSource} />
+        {subtitleSource ? (
+          <track
+            ref={subtitleTrackRef}
+            kind="subtitles"
+            src={subtitleSource}
+            srcLang="zh-CN"
+            label="中文字幕"
+          />
+        ) : null}
+      </video>
+      {!nativeFullscreen ? (
+        <WorkspaceSubtitleDisplay
+          videoRef={videoRef}
+          subtitleTrackRef={subtitleTrackRef}
+          subtitleSource={subtitleSource}
+          enabled={subtitlesEnabled}
+          style={{ ...subtitleStyle, onPositionChange: (position) => onSubtitleStyleChange({ ...subtitleStyle, position }) }}
+        />
+      ) : null}
+    </>
+  ) : null;
+
+  if (compactStage) {
+    if (isAudioSource) {
+      return (
+        <div className="flex aspect-video w-full flex-col items-center justify-center rounded-xl border border-line bg-muted/60 p-4 text-center text-xs font-semibold text-subtle">
+          音频文件暂不支持预览
+        </div>
+      );
+    }
+    if (!videoSource) {
+      return (
+        <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-xl border border-line-strong bg-inverse px-4 text-center shadow-sm">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-faint">
+            <Download size={18} aria-hidden="true" />
+          </span>
+          <p className="text-xs font-semibold text-on-inverse">视频尚未下载</p>
+          <p className="max-w-xs text-[11px] leading-relaxed text-faint">
+            在左侧来源列表点击「下载视频」，完成后即可在这里预览。
+          </p>
+        </div>
+      );
+    }
+    return (
+      <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-line bg-black shadow-sm">
+        {videoElement}
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       {isAudioSource ? (
@@ -107,42 +221,7 @@ export function WorkspaceVideoPlayer({
       ) : videoSource ? (
         <div className="workspace-video-stage flex min-h-0 flex-1 items-center justify-center overflow-hidden">
           <div className="workspace-video-frame relative overflow-hidden rounded-3xl border border-line bg-soft shadow-sm">
-            <video
-              key={videoSource}
-              ref={videoRef}
-              className="h-full w-full object-contain"
-              controls
-              controlsList="nodownload noplaybackrate noremoteplayback"
-              disablePictureInPicture
-              preload="metadata"
-              onPlay={() => onPlaybackStateChange(true)}
-              onPause={() => onPlaybackStateChange(false)}
-              onEnded={() => {
-                onPlaybackStateChange(false);
-                onPlaybackEnded?.();
-              }}
-              onTimeUpdate={(event) => onTimeUpdate?.(event.currentTarget.currentTime)}
-            >
-              <source src={videoSource} />
-              {subtitleSource ? (
-                <track
-                  ref={subtitleTrackRef}
-                  kind="subtitles"
-                  src={subtitleSource}
-                  srcLang="zh-CN"
-                  label="中文字幕"
-                />
-              ) : null}
-            </video>
-            {!nativeFullscreen ? (
-              <WorkspaceSubtitleDisplay
-                videoRef={videoRef}
-                subtitleTrackRef={subtitleTrackRef}
-                subtitleSource={subtitleSource}
-                enabled={subtitlesEnabled}
-                style={{ ...subtitleStyle, onPositionChange: (position) => onSubtitleStyleChange({ ...subtitleStyle, position }) }}
-              />
-            ) : null}
+            {videoElement}
           </div>
         </div>
       ) : (

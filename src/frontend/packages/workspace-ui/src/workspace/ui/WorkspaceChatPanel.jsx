@@ -248,7 +248,7 @@ export function WorkspaceChatPanel({
   }
 
   return (
-    <div className="@container h-full w-full flex flex-col bg-transparent">
+    <div className="@container flex h-full w-full flex-col bg-muted/45">
 
       {seriesIndexingLocked ? (
         <div className="border-b border-info-border/80 bg-info-subtle/90 px-6 py-3 text-sm text-info">
@@ -291,17 +291,17 @@ export function WorkspaceChatPanel({
         </div>
       ) : (
       <div className={`relative z-0 min-h-0 flex-1 transition ${lockedContentClass}`}>
-        <div ref={chatHistoryRef} className="h-full overflow-auto px-4 py-4 @[440px]:px-6 @[440px]:py-5 md:@[440px]:px-8">
-          <div ref={threadRef} className="mx-auto flex w-full max-w-4xl flex-col gap-4 @[440px]:gap-6">
+        <div ref={chatHistoryRef} className="h-full overflow-auto px-4 py-4">
+          <div ref={threadRef} className="mx-auto flex w-full max-w-4xl flex-col gap-4">
             {chatMessages.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center py-10 px-4 mt-8">
-            <div className="w-16 h-16 rounded-full bg-accent/10 flex items-center justify-center mb-6 border border-accent/20 shadow-sm">
-              <Sparkles size={28} className="text-accent" />
+              <div className="mt-6 flex flex-1 flex-col items-center justify-center px-2 py-8">
+            <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-accent/20 bg-accent/10 shadow-sm">
+              <Sparkles size={22} className="text-accent" />
             </div>
-            <h2 className="text-xl font-bold text-body mb-2">想问点什么？</h2>
-            <p className="text-sm text-subtle mb-10 max-w-md text-center">直接输入问题，或者点下面的快捷提问。</p>
+            <h2 className="mb-1.5 text-base font-bold text-strong">想问点什么？</h2>
+            <p className="mb-6 max-w-sm text-center text-xs leading-relaxed text-subtle">直接输入问题，或者点下面的快捷提问。</p>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full max-w-2xl">
+            <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 md:grid-cols-2">
               {suggestedPrompts.map((prompt, idx) => {
                 const Icon = prompt.icon;
                 return (
@@ -310,13 +310,13 @@ export function WorkspaceChatPanel({
                     type="button"
                     onClick={() => updateDraft(prompt.desc)}
                     disabled={summaryLocked || seriesRagLocked || seriesIndexingLocked}
-                    className="group flex flex-col items-start gap-2 rounded-2xl border border-line/80 bg-surface/60 p-4 text-left transition-all hover:border-accent/40 hover:bg-accent/5 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50 dark:hover:border-accent/30 dark:hover:bg-accent/10"
+                    className="group flex flex-col items-start gap-1.5 rounded-2xl border border-line bg-surface p-3.5 text-left shadow-sm transition-all hover:border-accent/40 hover:bg-accent/5 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:border-accent/30 dark:hover:bg-accent/10"
                   >
-                    <div className="flex items-center gap-2 text-sm font-bold text-body group-hover:text-accent transition-colors">
-                      <Icon size={16} />
+                    <div className="flex items-center gap-2 text-xs font-bold text-strong transition-colors group-hover:text-accent">
+                      <Icon size={14} />
                       {prompt.title}
                     </div>
-                    <div className="text-xs text-subtle font-medium leading-relaxed">
+                    <div className="text-xs leading-relaxed text-subtle">
                       {prompt.desc}
                     </div>
                   </button>
@@ -335,11 +335,11 @@ export function WorkspaceChatPanel({
             ))}
 
             {chatPending && chatMessages.every((message) => message.kind == null) ? (
-              <div className="flex items-start gap-4 max-w-2xl">
-                <div className="w-8 h-8 rounded-2xl bg-accent flex items-center justify-center shrink-0 shadow-sm mt-1">
-                  <LoaderCircle size={16} className="animate-spin text-on-accent" />
+              <div className="flex max-w-2xl items-start gap-2.5">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-accent shadow-sm">
+                  <LoaderCircle size={14} className="animate-spin text-on-accent" />
                 </div>
-                <div className="workspace-elevated-panel p-4 rounded-2xl rounded-tl-sm border text-subtle">
+                <div className="rounded-2xl rounded-tl-md border border-line bg-surface px-3.5 py-2.5 text-sm text-subtle shadow-sm">
                   正在思考…
                 </div>
               </div>
@@ -350,25 +350,19 @@ export function WorkspaceChatPanel({
       </div>
       )}
 
-      {/* Floating Composer Area.
-          Padding mirrors the header's asymmetry (`pt-3` / `pb-5`): the thread
-          scrolls directly above, so a tight top gap keeps the last message
-          visually attached to the composer, while the larger bottom gap gives
-          the card room to sit inside the panel's rounded corner instead of
-          hugging it. Header and composer now bracket the thread with the same
-          optical rhythm. */}
+      {/* Unified Footer Composer aligned with the drawer's px-4 horizontal rail. */}
       <div
-        className={`shrink-0 p-3 @[440px]:p-4 md:@[440px]:px-6 md:@[440px]:pb-5 md:@[440px]:pt-3 bg-transparent transition-all ${lockedContentClass}`}
+        className={`shrink-0 border-t border-line bg-surface px-4 pb-2.5 pt-3 transition-all ${lockedContentClass}`}
       >
-        <div className="max-w-4xl mx-auto relative flex items-end rounded-3xl bg-surface/90 backdrop-blur-xl border border-line/80 shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.2)] focus-within:border-accent/50 focus-within:ring-4 focus-within:ring-accent/10 transition-all group overflow-hidden">
+        <div className="group relative mx-auto flex max-w-4xl items-end gap-2 overflow-hidden rounded-2xl border border-line bg-muted/60 px-3 py-1.5 shadow-sm transition-all focus-within:border-accent/55 focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/15">
           <textarea
             ref={composerRef}
             placeholder={lockState?.placeholder ?? (seriesIndexingLocked ? "知识库构建完成后可提问" : "向 AI 助手提问或下达指令...")}
             /* `overflow-y-auto` draws a permanent scrollbar track in some
                browsers even at one line, so the box scrolls only once it is
-               actually capped by `max-h-40`. */
-            className="block max-h-40 min-h-[44px] w-full resize-none overflow-y-hidden bg-transparent px-4 py-3 text-base leading-relaxed text-body outline-none placeholder:text-ghost @[440px]:px-5"
-          rows={1}
+               actually capped by `max-h-32`. */
+            className="block max-h-32 min-h-[32px] flex-1 resize-none overflow-y-hidden bg-transparent px-1 py-1.5 text-sm leading-5 text-body outline-none placeholder:text-ghost"
+            rows={1}
             value={currentDraft}
             onChange={(event) => updateDraft(event.target.value)}
             onKeyDown={(event) => {
@@ -379,34 +373,28 @@ export function WorkspaceChatPanel({
             }}
             disabled={interactionDisabled}
           />
-          {/* In-flow rather than absolute: `items-end` keeps the button aligned
-              to the last line as the box grows, and it can no longer overlap
-              the text or collide with the composer edge. */}
-          <div className="p-2 pr-2.5">
-            <button
-              type="button"
-              onClick={chatPending ? onCancelChat : handleSubmit}
-              disabled={chatPending ? false : interactionDisabled || !currentDraft.trim()}
-              aria-label={chatPending ? "中断对话" : "发送消息"}
-              title={chatPending ? "中断对话" : "发送消息"}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-inverse text-on-accent shadow-sm transition-all hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-accent dark:hover:text-strong group-focus-within:bg-accent group-focus-within:text-on-accent"
-            >
-              {chatPending ? <Square size={15} fill="currentColor" /> : <ArrowUp size={18} strokeWidth={2.5} />}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={chatPending ? onCancelChat : handleSubmit}
+            disabled={chatPending ? false : interactionDisabled || !currentDraft.trim()}
+            aria-label={chatPending ? "中断对话" : "发送消息"}
+            title={chatPending ? "中断对话" : "发送消息"}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
+              chatPending || (!interactionDisabled && currentDraft.trim())
+                ? "bg-accent text-on-accent shadow-sm hover:bg-accent/90"
+                : "cursor-not-allowed bg-soft text-faint"
+            }`}
+          >
+            {chatPending ? <Square size={12} fill="currentColor" /> : <ArrowUp size={16} strokeWidth={2.4} />}
+          </button>
         </div>
-        {/* The idle hint ("AI 已接入当前工作区上下文…") was removed: it cost a
-            full 28px row of chat height while carrying no actionable info. The
-            locked-state messages stay, because those do explain why the composer
-            is unusable and how to recover. */}
         {composerHint ? (
-          <div className="mt-3 flex items-center justify-center gap-2 opacity-70">
-            <Sparkles size={12} className="text-faint" />
-            <p className="text-xs font-medium text-faint">{composerHint}</p>
+          <div className="mt-2 flex items-center justify-center gap-1.5 opacity-75">
+            <Sparkles size={11} className="text-faint" />
+            <p className="text-[11px] font-medium text-faint">{composerHint}</p>
           </div>
         ) : (
-          // One short line marks answers as AI-generated (required labelling); kept small for chat height.
-          <p className="mt-2 text-center text-xs text-faint">回答由 AI 生成，可能有误</p>
+          <p className="mt-1.5 text-center text-[11px] text-faint">回答由 AI 生成，可能有误</p>
         )}
       </div>
     </div>
@@ -428,14 +416,14 @@ function ConversationMessage({ message, renderMessageContent }) {
   return (
     <div
       id={`chat-message-${message.id}`}
-      className={`flex items-start gap-3 max-w-2xl @[440px]:gap-4 ${isAssistant ? "" : "self-end justify-end"}`}
+      className={`flex max-w-2xl items-start gap-2.5 ${isAssistant ? "" : "self-end justify-end"}`}
     >
       {isAssistant ? (
-        <div className="w-8 h-8 rounded-2xl bg-accent flex items-center justify-center shrink-0 shadow-sm mt-1">
-          <Sparkles size={16} className="text-on-accent" />
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-accent shadow-sm">
+          <Sparkles size={14} className="text-on-accent" aria-hidden="true" />
         </div>
       ) : null}
-      <div className={`flex flex-col gap-2 ${isAssistant ? "" : "items-end"}`}>
+      <div className={`min-w-0 flex flex-col gap-1.5 ${isAssistant ? "" : "items-end"}`}>
         <div
           className={
             message.kind === "thought-trace"
@@ -443,8 +431,8 @@ function ConversationMessage({ message, renderMessageContent }) {
               || message.kind === "seek-reference"
               ? "w-full"
               : isAssistant
-                ? "workspace-elevated-panel markdown-body p-4 rounded-2xl rounded-tl-sm border text-body leading-relaxed"
-                : "px-4 py-3 rounded-2xl rounded-tr-sm bg-accent border border-accent/80 text-on-accent shadow-sm @[440px]:px-5"
+                ? "markdown-body rounded-2xl rounded-tl-md border border-line bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-body shadow-sm"
+                : "rounded-2xl rounded-tr-md border border-accent/80 bg-accent px-3.5 py-2.5 text-sm leading-relaxed text-on-accent shadow-sm"
           }
         >
           {renderMessageContent(message, isAssistant)}
@@ -452,13 +440,13 @@ function ConversationMessage({ message, renderMessageContent }) {
         {/* 窄面板下这一行会被压到宽度不足，`复制` 按钮里的两个字被折成竖排
             （复 / 制 各占一行），而 meta 文本也折成两行。两者都禁止换行：
             文本允许截断，按钮整体不参与收缩。 */}
-        <div className={`flex items-center gap-2 text-xs text-faint ${isAssistant ? "ml-1" : ""}`}>
+        <div className={`flex items-center gap-2 text-[11px] text-faint ${isAssistant ? "ml-0.5" : ""}`}>
           <span className="min-w-0 truncate">{message.meta}</span>
           {canCopy ? (
             <CopyToClipboardButton
               text={message.content}
-              iconSize={12}
-              className="shrink-0 whitespace-nowrap gap-1 rounded-full bg-transparent px-2 py-0.5 font-medium text-faint hover:bg-soft hover:text-body dark:bg-transparent"
+              iconSize={11}
+              className="shrink-0 whitespace-nowrap gap-1 rounded-md bg-transparent px-1.5 py-0.5 font-medium text-faint hover:bg-soft hover:text-strong dark:bg-transparent"
             />
           ) : null}
         </div>
