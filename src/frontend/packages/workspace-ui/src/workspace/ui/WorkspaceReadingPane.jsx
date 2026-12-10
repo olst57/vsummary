@@ -1,6 +1,8 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useRef } from "react";
+import { motion } from "framer-motion";
 
+import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceToolGrid } from "./shared/WorkspaceToolGrid";
 import { WorkspaceToolHeader } from "./shared/WorkspaceToolHeader";
@@ -202,6 +204,15 @@ export function WorkspaceReadingPane({
     });
   }
 
+  const lastContentKeyRef = useRef(null);
+  const contentKey = activeSeries ? `${selectedContextType}:${toolId}:${selectedVideo?.id ?? activeSeries.id}` : null;
+  const shouldAnimateContent = Boolean(
+    contentKey && lastContentKeyRef.current !== null && lastContentKeyRef.current !== contentKey,
+  );
+  if (contentKey) {
+    lastContentKeyRef.current = contentKey;
+  }
+
   return (
     <section className="@container relative flex h-full w-full flex-col bg-transparent">
       {toolBarActive ? (
@@ -236,7 +247,13 @@ export function WorkspaceReadingPane({
             dashed
           />
         ) : (
-          <div key={`${selectedContextType}:${toolId}:${selectedVideo?.id ?? activeSeries.id}`} className={`motion-fade-scale flex flex-col ${isMindmapTool ? "min-h-0 flex-1" : ""}`}>
+          <motion.div
+            key={contentKey}
+            initial={shouldAnimateContent ? { opacity: 0, y: 4 } : false}
+            animate={{ opacity: 1, y: 0 }}
+            transition={MOTION_TRANSITIONS.contentEnter}
+            className={`flex flex-col ${isMindmapTool ? "min-h-0 flex-1" : ""}`}
+          >
             {!embeddedInStudioPanel && !(isStudioHome && onPanelSelectTool) ? (
               <header className="mb-3 flex shrink-0 flex-col gap-3 border-b border-line/80 pb-3 @[480px]:mb-5 @[480px]:gap-5 @[480px]:pb-5">
               {isStudioHome ? (
@@ -507,7 +524,7 @@ export function WorkspaceReadingPane({
                   ) : null}
               </Suspense>
             </div>
-          </div>
+          </motion.div>
         )}
       </div>
     </section>

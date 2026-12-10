@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { popScaleVariant, blurVariant } from "@alpha03123/vsummary-workspace-ui";
-import { Settings2, Cpu, Key, FileText, X, LoaderCircle, Download, Check, RefreshCw, HeartPulse, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
+import { Settings2, SlidersHorizontal, Cpu, Key, FileText, X, LoaderCircle, Download, Check, RefreshCw, HeartPulse, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
 import {
   WorkspaceProviderSelect,
   WorkspaceAdvancedSettings,
@@ -11,11 +11,33 @@ import {
   WorkspaceSettingRow,
   WorkspaceTextInput,
   WorkspaceToggleSwitch,
+  readGpuMotionPreference,
+  writeGpuMotionPreference,
   useFocusTrap,
 } from "@alpha03123/vsummary-workspace-ui";
 import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "../model/modelDownloadMessages";
 import { evaluateLocalSetupHealth, allowsEmptyLlmApiKey } from "../model/localSetupHealth";
+import { desktopBridge } from "../../desktop/desktopBridge";
 import { WorkspaceLegacyMigrationPanel } from "./WorkspaceLegacyMigrationPanel";
+
+const CLOSE_BEHAVIOR_STORAGE_KEY = "video-include.desktop-close-behavior";
+
+function readFallbackCloseBehavior() {
+  try {
+    const raw = window.localStorage?.getItem?.(CLOSE_BEHAVIOR_STORAGE_KEY);
+    return raw === "quit" ? "quit" : "tray";
+  } catch {
+    return "tray";
+  }
+}
+
+function writeFallbackCloseBehavior(value) {
+  try {
+    window.localStorage?.setItem?.(CLOSE_BEHAVIOR_STORAGE_KEY, value);
+  } catch {
+    // Ignore restricted storage.
+  }
+}
 
 const OUTPUT_LANGUAGE_OPTIONS = [
   { id: "auto", label: "跟随视频" },
@@ -72,6 +94,43 @@ export function WorkspaceSettingsPanel({
     fasterWhisperModelsLoading,
     ragModelsLoading,
   });
+  const [gpuMotionEnabled, setGpuMotionEnabled] = useState(() => readGpuMotionPreference());
+  const isDesktopRuntime = desktopBridge.isDesktop();
+  const [closeBehavior, setCloseBehavior] = useState(() => readFallbackCloseBehavior());
+  const [closeBehaviorSaving, setCloseBehaviorSaving] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    if (!isDesktopRuntime) {
+      return undefined;
+    }
+    desktopBridge.getCloseBehavior().then((behavior) => {
+      if (!cancelled && (behavior === "tray" || behavior === "quit")) {
+        setCloseBehavior(behavior);
+        writeFallbackCloseBehavior(behavior);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDesktopRuntime]);
+  const handleChangeCloseBehavior = async (nextValue) => {
+    const normalized = nextValue === "quit" ? "quit" : "tray";
+    setCloseBehavior(normalized);
+    writeFallbackCloseBehavior(normalized);
+    if (!isDesktopRuntime) {
+      return;
+    }
+    setCloseBehaviorSaving(true);
+    try {
+      const saved = await desktopBridge.setCloseBehavior(normalized);
+      if (saved === "tray" || saved === "quit") {
+        setCloseBehavior(saved);
+        writeFallbackCloseBehavior(saved);
+      }
+    } finally {
+      setCloseBehaviorSaving(false);
+    }
+  };
   const [activeTab, setActiveTab] = useState(
     initialTab === "general" && setupHealth.missingRequiredCount > 0 ? "setup" : initialTab,
   );
@@ -356,6 +415,7 @@ export function WorkspaceSettingsPanel({
     { id: "keys", label: "模型供应商", icon: Key },
     { id: "network", label: "下载管理", icon: Download },
     { id: "update", label: "应用更新", icon: RefreshCw },
+    { id: "misc", label: "杂项", icon: SlidersHorizontal },
   ];
   // APG vertical tabs: one tab in the Tab order, arrows move + activate,
   // Home/End jump to the ends. Everything else keeps the native button click.
@@ -923,6 +983,20 @@ export function WorkspaceSettingsPanel({
                   <WorkspaceToggleSwitch
                     checked={ui.showTakeaways}
                     onChange={(value) => onChangeSetting("showTakeaways", value)}
+                  />
+                </WorkspaceSettingRow>
+
+                <WorkspaceSettingRow
+                  title="过渡动画 GPU 加速"
+                  description="仅对侧栏收展等易掉帧过渡启用 GPU 合成；关闭后立即回退为无位移轻量模式。"
+                >
+                  <WorkspaceToggleSwitch
+                    checked={gpuMotionEnabled}
+                    onChange={(value) => {
+                      const next = writeGpuMotionPreference(value);
+                      setGpuMotionEnabled(next);
+                    }}
+                    ariaLabel="过渡动画 GPU 加速"
                   />
                 </WorkspaceSettingRow>
 
@@ -1936,6 +2010,34 @@ export function WorkspaceSettingsPanel({
                   onLoadLatestRun={onLoadLatestLegacyMigrationRun}
                   onCancelRun={onCancelLegacyMigrationRun}
                 />
+              </>
+            )}
+
+            {activeTab === "misc" && (
+              <>
+                <div className="mb-2">
+                  <h3 className="text-2xl font-bold text-strong">杂项</h3>
+                  <p className="mt-2 text-[13px] text-subtle">窗口行为与其他杂项偏好设置。</p>
+                </div>
+
+                <WorkspaceSettingRow
+                  title="关闭窗口"
+                  description={
+                    isDesktopRuntime
+                      ? "选择点击主窗口右上角关闭按钮时的默认行为。"
+                      : "桌面端生效：点击主窗口关闭按钮时选择最小化到托盘或完全退出。"
+                  }
+                >
+                  <WorkspaceSegmentedControl
+                    value={closeBehavior}
+                    disabled={closeBehaviorSaving}
+                    options={[
+                      { id: "tray", label: "最小化到托盘" },
+                      { id: "quit", label: "完全退出" },
+                    ]}
+                    onChange={(nextValue) => void handleChangeCloseBehavior(nextValue)}
+                  />
+                </WorkspaceSettingRow>
               </>
             )}
 

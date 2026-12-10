@@ -11,6 +11,13 @@ export function createScopedStorage(namespace, storage = window.localStorage) {
 
 export function createBrowserTransport({ baseUrl = '', headers = () => ({}), resourceUrl = path => path } = {}) {
   let scope = new AbortController();
+  const handlePageHide = () => {
+    scope.abort();
+    scope = new AbortController();
+  };
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', handlePageHide);
+  }
   const address = path => `${baseUrl}${path}`;
   async function request(path, options = {}) {
     const merged = new Headers(await headers());
@@ -65,5 +72,17 @@ export function createBrowserTransport({ baseUrl = '', headers = () => ({}), res
     });
     return connection;
   }
-  return { fetch: request, subscribe, CLOSED: 2, resourceUrl: path => resourceUrl(address(path)), dispose: () => {scope.abort(); scope = new AbortController();} };
+  return {
+    fetch: request,
+    subscribe,
+    CLOSED: 2,
+    resourceUrl: path => resourceUrl(address(path)),
+    dispose: () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pagehide', handlePageHide);
+      }
+      scope.abort();
+      scope = new AbortController();
+    },
+  };
 }

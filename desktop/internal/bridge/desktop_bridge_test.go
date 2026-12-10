@@ -400,3 +400,28 @@ func TestPendingFileDropJSONNames(t *testing.T) {
 		t.Errorf("payload %s has %d fields, want exactly paths and source", data, len(decoded))
 	}
 }
+
+func TestCloseBehaviorBridge(t *testing.T) {
+	empty := &DesktopBridge{}
+	if got := empty.GetCloseBehavior(); got != "tray" {
+		t.Fatalf("default GetCloseBehavior = %q, want tray", got)
+	}
+	if _, err := empty.SetCloseBehavior("quit"); err == nil {
+		t.Fatal("expected error when SetCloseBehaviorFn is nil")
+	}
+
+	current := "tray"
+	b := &DesktopBridge{
+		GetCloseBehaviorFn: func() string { return current },
+		SetCloseBehaviorFn: func(next string) (string, error) {
+			current = next
+			return current, nil
+		},
+	}
+	if got, err := b.SetCloseBehavior("quit"); err != nil || got != "quit" {
+		t.Fatalf("SetCloseBehavior(quit) = (%q, %v), want (quit, nil)", got, err)
+	}
+	if got := b.GetCloseBehavior(); got != "quit" {
+		t.Fatalf("GetCloseBehavior = %q, want quit", got)
+	}
+}

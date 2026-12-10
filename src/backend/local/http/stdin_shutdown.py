@@ -14,7 +14,7 @@ import io
 import os
 import sys
 import threading
-from typing import IO, Any, Mapping, Optional
+from typing import IO, Any, Callable, Mapping, Optional
 
 #: Environment variable the desktop shell sets to enable the watcher.
 ENV_FLAG = "VSUMMARY_SHUTDOWN_ON_STDIN_EOF"
@@ -33,7 +33,7 @@ def _should_exit_on(line: str) -> bool:
     return line.strip() == SHUTDOWN_LINE
 
 
-def _watch(server: Any, stream: IO[str]) -> None:
+def _watch(server: Any, stream: IO[str], on_shutdown: Optional[Callable[[], None]] = None) -> None:
     while True:
         try:
             line = stream.readline()
@@ -41,6 +41,11 @@ def _watch(server: Any, stream: IO[str]) -> None:
             # Raised while the interpreter tears down: nothing to do.
             return
         if _should_exit_on(line):
+            if on_shutdown is not None:
+                try:
+                    on_shutdown()
+                except Exception:
+                    pass
             try:
                 server.should_exit = True
             except (AttributeError, OSError, ValueError):
@@ -81,6 +86,7 @@ def install_stdin_shutdown_watcher(
     *,
     stream: Optional[IO[str]] = None,
     env: Optional[Mapping[str, str]] = None,
+    on_shutdown: Optional[Callable[[], None]] = None,
 ) -> Optional[threading.Thread]:
     """Start the watcher thread when the shell asked for it.
 
@@ -97,7 +103,7 @@ def install_stdin_shutdown_watcher(
         stream = _detach_process_stdin(sys.stdin)
     thread = threading.Thread(
         target=_watch,
-        args=(server, stream),
+        args=(server, stream, on_shutdown),
         name="vsummary-stdin-shutdown",
         daemon=True,
     )

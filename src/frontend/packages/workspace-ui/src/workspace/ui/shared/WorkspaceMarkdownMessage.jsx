@@ -5,6 +5,7 @@ import rehypeKatex from "rehype-katex";
 import ReactMarkdown, {defaultUrlTransform} from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { CopyToClipboardButton } from "./CopyToClipboardButton";
 
 const CITATION_PREVIEW_TEXT_MAX_LENGTH = 300;
 const CITATION_PREVIEW_WIDTH = 360;
@@ -377,6 +378,50 @@ function MarkdownHeadingFour(props) {
   return <MarkdownHeading {...props} level={4} />;
 }
 
+function extractHastText(node) {
+  if (!node) return "";
+  if (node.type === "text" && typeof node.value === "string") {
+    return node.value;
+  }
+  if (Array.isArray(node.children)) {
+    return node.children.map(extractHastText).join("");
+  }
+  return "";
+}
+
+function extractReactText(children) {
+  if (typeof children === "string" || typeof children === "number") {
+    return String(children);
+  }
+  if (Array.isArray(children)) {
+    return children.map(extractReactText).join("");
+  }
+  if (children && typeof children === "object" && children.props) {
+    return extractReactText(children.props.children);
+  }
+  return "";
+}
+
+function MarkdownPre({ node, children, ...props }) {
+  const rawText = extractHastText(node) || extractReactText(children);
+  const codeText = rawText.replace(/\n$/, "");
+  const hasCopyableCode = Boolean(codeText.trim());
+  return (
+    <div className="markdown-code-block" data-has-copy={hasCopyableCode ? "true" : "false"}>
+      <pre {...props}>{children}</pre>
+      {hasCopyableCode ? (
+        <CopyToClipboardButton
+          text={codeText}
+          iconSize={14}
+          variant="surface"
+          iconOnly
+          className="absolute right-2.5 top-2.5 z-10 shrink-0"
+        />
+      ) : null}
+    </div>
+  );
+}
+
 const MARKDOWN_COMPONENTS = {
   a: MarkdownLink,
   img: MarkdownImage,
@@ -384,6 +429,7 @@ const MARKDOWN_COMPONENTS = {
   h2: MarkdownHeadingTwo,
   h3: MarkdownHeadingThree,
   h4: MarkdownHeadingFour,
+  pre: MarkdownPre,
 };
 
 function replaceNoteImageMarkers(content, noteImageContext) {

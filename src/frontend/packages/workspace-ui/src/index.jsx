@@ -41,3 +41,9 @@ export {WorkspaceMarkdownMessage} from './workspace/ui/shared/WorkspaceMarkdownM
 export {MindmapCanvas} from './workspace/ui/MindmapCanvas';
 
 export {WorkspaceVideoPlayer} from './workspace/ui/WorkspaceVideoPlayer';
+export {
+  GPU_MOTION_STORAGE_KEY,
+  GPU_MOTION_CHANGE_EVENT,
+  readGpuMotionPreference,
+  writeGpuMotionPreference,
+} from './workspace/ui/shared/motionTokens';

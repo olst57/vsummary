@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Film, ListVideo, Sparkles, Unlink } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { LayoutGroup, motion } from "framer-motion";
+import { Film, ListVideo, SkipBack, SkipForward, Sparkles, Unlink } from "lucide-react";
 
 import { formatTimestamp } from "../../shared/lib/time";
 import { WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
 import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
+import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { WorkspaceOverflowMenu } from "./shared/WorkspaceOverflowMenu";
 import { WorkspaceExportMenu } from "./shared/WorkspaceToolHeader";
 
@@ -42,6 +44,12 @@ function findActiveChapterId(chapters, playbackTime) {
   return null;
 }
 
+const PLAYER_SUB_TABS = [
+  { id: "chapters", label: "章节" },
+  { id: "knowledge-cards", label: "知识卡片" },
+  { id: "notes", label: "我的笔记" },
+];
+
 export function WorkspacePlayerColumn({
   seriesId = null,
   videoId = null,
@@ -56,6 +64,10 @@ export function WorkspacePlayerColumn({
   onPlaybackStateChange = null,
   playbackRate = 1,
   onPlaybackRateChange = null,
+  prevVideo = null,
+  nextVideo = null,
+  onSelectPrevVideo = null,
+  onSelectNextVideo = null,
   subtitlesEnabled = false,
   onSubtitlesEnabledChange = null,
   subtitleStyle = null,
@@ -71,12 +83,22 @@ export function WorkspacePlayerColumn({
   canGenerateSummary = false,
   isGeneratingSummary = false,
   onGenerateSummary = null,
+  renderKnowledgeCards = null,
+  renderNotes = null,
+  knowledgeCardCount = 0,
+  noteCount = 0,
   shortcutsEnabled = true,
 }) {
   const [mediaDuration, setMediaDuration] = useState(null);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [activeSubTab, setActiveSubTab] = useState("chapters");
   const stageRef = useRef(null);
+  const subTabRefs = useRef(new Map());
+  const columnId = useId();
+  const subTabIndicatorId = `player-subtab-${columnId}`;
+  const chapterIndicatorId = `player-chapter-${columnId}`;
   const isListHoveredRef = useRef(false);
+  const subTabSwitchedRef = useRef(false);
   const chapterButtonRefs = useRef(new Map());
 
   const chapters = useMemo(
@@ -170,6 +192,19 @@ export function WorkspacePlayerColumn({
         }
       }
 
+      if (event.shiftKey && !event.altKey) {
+        if ((event.key === "P" || event.key === "p") && prevVideo && onSelectPrevVideo) {
+          event.preventDefault();
+          onSelectPrevVideo();
+          return;
+        }
+        if ((event.key === "N" || event.key === "n") && nextVideo && onSelectNextVideo) {
+          event.preventDefault();
+          onSelectNextVideo();
+          return;
+        }
+      }
+
       if (event.key === " " || event.code === "Space") {
         const videoEl = stageRef.current?.querySelector("video");
         if (!videoEl) {
@@ -205,7 +240,7 @@ export function WorkspacePlayerColumn({
       }
 
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-        if (!chapters.length) {
+        if (!chapters.length || (!isAltChapterKey && activeSubTab !== "chapters")) {
           return;
         }
         event.preventDefault();
@@ -227,7 +262,41 @@ export function WorkspacePlayerColumn({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [shortcutsEnabled, chapters, activeChapterId, totalDuration, safeTime, onSeek]);
+  }, [shortcutsEnabled, chapters, activeChapterId, activeSubTab, totalDuration, safeTime, onSeek, prevVideo, nextVideo, onSelectPrevVideo, onSelectNextVideo]);
+
+  const availableSubTabs = useMemo(() => (
+    PLAYER_SUB_TABS.filter((tab) => (
+      tab.id === "chapters"
+      || (tab.id === "knowledge-cards" && typeof renderKnowledgeCards === "function")
+      || (tab.id === "notes" && typeof renderNotes === "function")
+    ))
+  ), [renderKnowledgeCards, renderNotes]);
+
+  const effectiveSubTab = availableSubTabs.some((tab) => tab.id === activeSubTab)
+    ? activeSubTab
+    : "chapters";
+
+  const activeSubTabBadge = effectiveSubTab === "chapters"
+    ? `${chapters.length} 个`
+    : effectiveSubTab === "knowledge-cards"
+      ? (knowledgeCardCount > 0 ? `${knowledgeCardCount} 张` : null)
+      : (noteCount > 0 ? `${noteCount} 条` : null);
+
+  function handleSubTabKeyDown(event) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    if (!availableSubTabs.length) return;
+    const currentIndex = Math.max(0, availableSubTabs.findIndex((tab) => tab.id === effectiveSubTab));
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % availableSubTabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + availableSubTabs.length) % availableSubTabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = availableSubTabs.length - 1;
+    event.preventDefault();
+    const nextTab = availableSubTabs[nextIndex];
+    setActiveSubTab(nextTab.id);
+    subTabRefs.current.get(nextTab.id)?.focus?.();
+  }
 
   function renderStage() {
     if (!selectedVideo) {
@@ -299,22 +368,59 @@ export function WorkspacePlayerColumn({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-surface">
+    <div className="@container flex h-full min-h-0 flex-col bg-surface">
       <div ref={stageRef} className="shrink-0 p-3 pb-2">
         {renderStage()}
       </div>
 
       <div className="flex shrink-0 flex-col px-3 pb-2">
         <div className="flex min-h-[28px] items-center justify-between gap-2">
-          {totalDuration > 0 ? (
-            <span className="font-mono text-xs tabular-nums text-subtle">
-              当前播放 {formatTimestamp(safeTime)} / {formatTimestamp(totalDuration)}
-            </span>
-          ) : (
-            <span className="text-xs text-faint">
-              {selectedVideo ? "等待播放时长" : "未选择视频"}
-            </span>
-          )}
+          <div className="flex min-w-0 items-center gap-2">
+            {totalDuration > 0 ? (
+              <span className="truncate font-mono text-xs tabular-nums text-subtle">
+                <span className="hidden @[390px]:inline">当前播放 </span>
+                {formatTimestamp(safeTime)} / {formatTimestamp(totalDuration)}
+              </span>
+            ) : (
+              <span className="truncate text-xs text-faint">
+                {selectedVideo ? "等待播放时长" : "未选择视频"}
+              </span>
+            )}
+            {prevVideo || nextVideo ? (
+              <div className="flex shrink-0 items-center gap-0.5 border-l border-line/80 pl-2">
+                <button
+                  type="button"
+                  disabled={!prevVideo}
+                  data-testid="player-prev-video"
+                  aria-label={prevVideo ? `上一个视频：${prevVideo.title}` : "已是第一个视频"}
+                  title={prevVideo ? `上一个视频：${prevVideo.title} (Shift+P)` : "已是第一个视频"}
+                  onClick={() => prevVideo && onSelectPrevVideo?.()}
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
+                    prevVideo
+                      ? "text-subtle hover:bg-soft hover:text-strong active:scale-95"
+                      : "cursor-not-allowed text-faint/50"
+                  }`}
+                >
+                  <SkipBack size={14} strokeWidth={2.2} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!nextVideo}
+                  data-testid="player-next-video"
+                  aria-label={nextVideo ? `下一个视频：${nextVideo.title}` : "已是最后一个视频"}
+                  title={nextVideo ? `下一个视频：${nextVideo.title} (Shift+N)` : "已是最后一个视频"}
+                  onClick={() => nextVideo && onSelectNextVideo?.()}
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
+                    nextVideo
+                      ? "text-subtle hover:bg-soft hover:text-strong active:scale-95"
+                      : "cursor-not-allowed text-faint/50"
+                  }`}
+                >
+                  <SkipForward size={14} strokeWidth={2.2} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+          </div>
           <div className="flex shrink-0 items-center gap-1">
             {videoSource && selectedVideo?.sourceType !== "audio" ? (
               <WorkspaceOverflowMenu
@@ -418,89 +524,156 @@ export function WorkspacePlayerColumn({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center justify-between border-y border-line bg-muted/60 px-3 py-2">
-        <span className="text-xs font-semibold text-strong">章节</span>
-        <span className="rounded bg-soft px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-subtle">
-          {chapters.length} 个
-        </span>
-      </div>
-
-      <nav
-        aria-label="视频章节"
-        onMouseEnter={() => {
-          isListHoveredRef.current = true;
-        }}
-        onMouseLeave={() => {
-          isListHoveredRef.current = false;
-        }}
-        className="min-h-0 flex-1 divide-y divide-line-soft overflow-y-auto"
-      >
-        {summaryLoading && !chapters.length ? (
-          <div className="space-y-2.5 p-3">
-            {[0, 1, 2].map((index) => (
-              <div key={index} className="motion-shimmer h-9 rounded-lg bg-soft" />
-            ))}
-          </div>
-        ) : chapters.length > 0 ? (
-          chapters.map((chapter) => {
-            const isActive = chapter.id === activeChapterId;
-            return (
-              <button
-                key={chapter.id}
-                ref={(node) => {
-                  if (node) chapterButtonRefs.current.set(chapter.id, node);
-                  else chapterButtonRefs.current.delete(chapter.id);
-                }}
-                type="button"
-                aria-current={isActive ? "time" : undefined}
-                onClick={() => onSeek?.({
-                  seconds: chapter.start_seconds,
-                  endSeconds: chapter.end_seconds,
-                  chapterTitle: chapter.title,
-                })}
-                className={`flex w-full items-start gap-2.5 border-l-2 px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40 ${
-                  isActive
-                    ? "border-accent bg-accent/10 font-semibold text-strong"
-                    : "border-transparent text-body hover:bg-soft/70"
-                }`}
-              >
-                <span
-                  className={`shrink-0 pt-0.5 font-mono text-xs tabular-nums ${
-                    isActive ? "text-accent" : "text-faint"
+      <div className="flex shrink-0 items-center justify-between gap-2 border-y border-line bg-muted/50 px-3 py-1.5">
+        <LayoutGroup id={subTabIndicatorId}>
+          <div
+            role="tablist"
+            aria-label="播放区下方工具切换"
+            onKeyDown={handleSubTabKeyDown}
+            className="flex min-w-0 items-center gap-1"
+          >
+            {availableSubTabs.map((tab) => {
+              const active = effectiveSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(node) => {
+                    if (node) subTabRefs.current.set(tab.id, node);
+                    else subTabRefs.current.delete(tab.id);
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => {
+                    subTabSwitchedRef.current = true;
+                    setActiveSubTab(tab.id);
+                  }}
+                  className={`relative inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-transparent px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
+                    active
+                      ? "font-semibold text-accent"
+                      : "text-subtle hover:bg-soft hover:text-strong"
                   }`}
                 >
-                  {formatTimestamp(chapter.start_seconds)}
-                </span>
-                <span className="line-clamp-2 min-w-0 flex-1 text-[13px] leading-snug">
-                  {chapter.title}
-                </span>
-              </button>
-            );
-          })
-        ) : (
-          <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-2 p-4 text-center">
-            <ListVideo size={18} className="text-faint" aria-hidden="true" />
-            <p className="text-xs font-medium text-subtle">尚未生成章节</p>
-            {canGenerateSummary && typeof onGenerateSummary === "function" ? (
-              <button
-                type="button"
-                disabled={isGeneratingSummary}
-                onClick={() => onGenerateSummary()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 disabled:opacity-50"
-              >
-                <Sparkles size={12} aria-hidden="true" />
-                {isGeneratingSummary ? "正在生成..." : "生成 AI 概括"}
-              </button>
-            ) : null}
+                  {active ? (
+                    <motion.span
+                      layoutId={subTabIndicatorId}
+                      transition={MOTION_TRANSITIONS.tabIndicator}
+                      className="pointer-events-none absolute inset-0 rounded-lg border border-accent/25 bg-accent/10"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <span className="relative z-10">{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
-        )}
-      </nav>
-
-      <div className="flex shrink-0 items-center justify-between border-t border-line bg-muted/40 px-3 py-1.5 text-[11px] text-faint">
-        <span>Space 播放/暂停</span>
-        <span>← → 5s</span>
-        <span>↑ ↓ 章节</span>
+        </LayoutGroup>
+        {activeSubTabBadge ? (
+          <span className="shrink-0 rounded bg-soft px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-subtle">
+            {activeSubTabBadge}
+          </span>
+        ) : null}
       </div>
+
+      {effectiveSubTab === "chapters" ? (
+        <LayoutGroup id={chapterIndicatorId}>
+          <motion.nav
+            key="player-subpanel-chapters"
+            aria-label="视频章节"
+            initial={subTabSwitchedRef.current ? { opacity: 0, y: 4 } : false}
+            animate={{ opacity: 1, y: 0 }}
+            transition={MOTION_TRANSITIONS.contentEnter}
+            onMouseEnter={() => {
+              isListHoveredRef.current = true;
+            }}
+            onMouseLeave={() => {
+              isListHoveredRef.current = false;
+            }}
+            className="min-h-0 flex-1 divide-y divide-line-soft overflow-y-auto"
+          >
+            {summaryLoading && !chapters.length ? (
+              <div className="space-y-2.5 p-3">
+                {[0, 1, 2].map((index) => (
+                  <div key={index} className="motion-shimmer h-9 rounded-lg bg-soft" />
+                ))}
+              </div>
+            ) : chapters.length > 0 ? (
+              chapters.map((chapter) => {
+                const isActive = chapter.id === activeChapterId;
+                return (
+                  <button
+                    key={chapter.id}
+                    ref={(node) => {
+                      if (node) chapterButtonRefs.current.set(chapter.id, node);
+                      else chapterButtonRefs.current.delete(chapter.id);
+                    }}
+                    type="button"
+                    aria-current={isActive ? "time" : undefined}
+                    onClick={() => onSeek?.({
+                      seconds: chapter.start_seconds,
+                      endSeconds: chapter.end_seconds,
+                      chapterTitle: chapter.title,
+                    })}
+                    className={`relative flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40 ${
+                      isActive
+                        ? "font-semibold text-strong"
+                        : "text-body hover:bg-soft/70"
+                    }`}
+                  >
+                    {isActive ? (
+                      <motion.span
+                        layoutId={chapterIndicatorId}
+                        transition={MOTION_TRANSITIONS.chapterIndicator}
+                        className="pointer-events-none absolute inset-0 border-l-2 border-accent bg-accent/10"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span
+                      className={`relative z-10 shrink-0 pt-0.5 font-mono text-xs tabular-nums ${
+                        isActive ? "text-accent" : "text-faint"
+                      }`}
+                    >
+                      {formatTimestamp(chapter.start_seconds)}
+                    </span>
+                    <span className="relative z-10 line-clamp-2 min-w-0 flex-1 text-[13px] leading-snug">
+                      {chapter.title}
+                    </span>
+                  </button>
+                );
+              })
+            ) : (
+              <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-2 p-4 text-center">
+                <ListVideo size={18} className="text-faint" aria-hidden="true" />
+                <p className="text-xs font-medium text-subtle">尚未生成章节</p>
+                {canGenerateSummary && typeof onGenerateSummary === "function" ? (
+                  <button
+                    type="button"
+                    disabled={isGeneratingSummary}
+                    onClick={() => onGenerateSummary()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1.5 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 disabled:opacity-50"
+                  >
+                    <Sparkles size={12} aria-hidden="true" />
+                    {isGeneratingSummary ? "正在生成..." : "生成 AI 概括"}
+                  </button>
+                ) : null}
+              </div>
+            )}
+          </motion.nav>
+        </LayoutGroup>
+      ) : (
+        <motion.div
+          key={`player-subpanel-${effectiveSubTab}`}
+          role="tabpanel"
+          aria-label={effectiveSubTab === "knowledge-cards" ? "知识卡片" : "我的笔记"}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={MOTION_TRANSITIONS.contentEnter}
+          className="min-h-0 flex-1 overflow-hidden"
+        >
+          {effectiveSubTab === "knowledge-cards" ? renderKnowledgeCards?.() : renderNotes?.()}
+        </motion.div>
+      )}
     </div>
   );
 }

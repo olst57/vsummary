@@ -10,9 +10,23 @@ from pathlib import Path
 
 import uvicorn
 
+from backend.core.workspace_events import WORKSPACE_EVENTS
 from backend.local.composition import build_local_container
 from backend.local.http.app import create_app
 from backend.local.persistence.managed_mysql import ManagedLocalMySqlPathError
+
+#: Bound how long Uvicorn waits for open HTTP/SSE connections on exit so the
+#: Go desktop shell's 10s grace budget always leaves plenty of time for
+#: ``managed_mysql.stop()`` to flush and stop MySQL cleanly.
+GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = 3
+
+
+class _LocalUvicornServer(uvicorn.Server):
+    """Uvicorn server that immediately wakes SSE streams when exit begins."""
+
+    def handle_exit(self, sig, frame) -> None:
+        WORKSPACE_EVENTS.begin_shutdown()
+        super().handle_exit(sig, frame)
 
 
 def configure_event_loop_policy() -> None:
@@ -52,7 +66,7 @@ def main() -> None:
             # managed MySQL stops cleanly. No-op unless the shell set the flag.
             from backend.local.http.stdin_shutdown import install_stdin_shutdown_watcher
 
-            install_stdin_shutdown_watcher(server)
+            install_stdin_shutdown_watcher(server, on_shutdown=WORKSPACE_EVENTS.begin_shutdown)
             server.run()
     except ManagedLocalMySqlPathError as error:
         _exit_for_mysql_path_error(error)
@@ -102,8 +116,17 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
             workspace_id=workspace_id,
         )
         container = build_local_container(root_dir, workspace=workspace)
-        yield uvicorn.Server(uvicorn.Config(create_app(container, frontend_root=repository_root), host=host, port=port))
+        WORKSPACE_EVENTS.reset_shutdown()
+        yield _LocalUvicornServer(
+            uvicorn.Config(
+                create_app(container, frontend_root=repository_root),
+                host=host,
+                port=port,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS,
+            )
+        )
     finally:
+        WORKSPACE_EVENTS.begin_shutdown()
         if sessions is not None:
             sessions.kw["bind"].dispose()
         managed_mysql.stop()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from backend.api.dependencies import JobRepositoryDep, WorkspaceServicesDep, get_workspace_context
@@ -20,6 +20,7 @@ router = APIRouter()
 
 @router.get("/api/workspace/events")
 async def stream_workspace_events(
+    request: Request,
     job_repository: JobRepositoryDep,
     context: WorkspaceContext = Depends(get_workspace_context),
     max_events: int | None = None,
@@ -34,13 +35,17 @@ async def stream_workspace_events(
         last_keepalive = loop.time()
         emitted = 0
         with WORKSPACE_EVENTS.subscribe(context.workspace_id) as wakeup:
-            while True:
+            while not WORKSPACE_EVENTS.is_shutting_down:
+                if await request.is_disconnected():
+                    return
                 wakeup.clear()
                 snapshot = await asyncio.to_thread(
                     job_repository.workspace_watch_snapshot,
                     workspace_id=context.workspace_id,
                     actor_id=context.actor_id,
                 )
+                if WORKSPACE_EVENTS.is_shutting_down or await request.is_disconnected():
+                    return
                 if snapshot != last_snapshot:
                     last_snapshot = snapshot
                     yield f"event: workspace\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n"

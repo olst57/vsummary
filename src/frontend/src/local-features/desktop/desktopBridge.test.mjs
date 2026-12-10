@@ -388,3 +388,27 @@ test("requestUpdateExit returns false when the shell refuses or throws", async (
   const garbage = createFakeWindow({ callImpl: () => "unexpected" });
   assert.equal(await createDesktopBridge(garbage.win).requestUpdateExit(3), true);
 });
+
+test("getCloseBehavior and setCloseBehavior degrade safely outside the desktop shell", async () => {
+  assert.equal(await createDesktopBridge(undefined).getCloseBehavior(), null);
+  assert.equal(await createDesktopBridge({}).setCloseBehavior("quit"), null);
+  assert.equal(await desktopBridge.getCloseBehavior(), null);
+  assert.equal(await desktopBridge.setCloseBehavior("tray"), null);
+});
+
+test("getCloseBehavior and setCloseBehavior forward valid modes and ignore invalid input", async () => {
+  const { win, calls } = createFakeWindow({
+    callImpl: (method, arg) => (method === "DesktopBridge.GetCloseBehavior" ? "quit" : arg),
+  });
+  const bridge = createDesktopBridge(win);
+
+  assert.equal(await bridge.getCloseBehavior(), "quit");
+  assert.equal(await bridge.setCloseBehavior("quit"), "quit");
+  assert.equal(await bridge.setCloseBehavior("tray"), "tray");
+  assert.equal(await bridge.setCloseBehavior("bogus"), null);
+  assert.deepEqual(calls, [
+    { method: "DesktopBridge.GetCloseBehavior", args: [] },
+    { method: "DesktopBridge.SetCloseBehavior", args: ["quit"] },
+    { method: "DesktopBridge.SetCloseBehavior", args: ["tray"] },
+  ]);
+});

@@ -6,8 +6,8 @@ import { evaluateLocalSetupHealth } from "../model/localSetupHealth";
  * All four states share the same `h-7` capsule rhythm so the toolbar never jumps
  * when a model download flips the badge from "待配置" to "模型下载中".
  */
-const BADGE_STANDARD_CLASS = "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2";
-const BADGE_COMPACT_CLASS = "inline-flex h-[20px] items-center gap-1 rounded-full px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2";
+const BADGE_STANDARD_CLASS = "inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 sm:h-7 sm:gap-1.5 sm:px-2.5 sm:text-[11px]";
+const BADGE_COMPACT_CLASS = "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2";
 
 export function LocalHealthBadge({ state, onOpenSetup, compact = false }) {
   const badgeBaseClass = compact ? BADGE_COMPACT_CLASS : BADGE_STANDARD_CLASS;

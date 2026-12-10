@@ -35,6 +35,9 @@ type DesktopBridge struct {
 	ConsumePendingDrop func() *PendingFileDrop
 	// RequestUpdateExitFn is wired by main.go to shell.App.QuitForUpdate.
 	RequestUpdateExitFn func(delay time.Duration) error
+	// GetCloseBehaviorFn / SetCloseBehaviorFn are wired by main.go to shell.App.
+	GetCloseBehaviorFn func() string
+	SetCloseBehaviorFn func(behavior string) (string, error)
 }
 
 // RuntimeInfo is the read-only runtime description exposed to the page.
@@ -227,6 +230,26 @@ func (b *DesktopBridge) RequestUpdateExit(delaySeconds int) error {
 		return errors.New("request update exit is not configured")
 	}
 	return b.RequestUpdateExitFn(time.Duration(delaySeconds) * time.Second)
+}
+
+// GetCloseBehavior returns the active window-close behavior ("tray" or "quit").
+func (b *DesktopBridge) GetCloseBehavior() string {
+	if b.GetCloseBehaviorFn == nil {
+		return "tray"
+	}
+	behavior := strings.ToLower(strings.TrimSpace(b.GetCloseBehaviorFn()))
+	if behavior == "quit" {
+		return "quit"
+	}
+	return "tray"
+}
+
+// SetCloseBehavior updates and persists the window-close behavior ("tray" or "quit").
+func (b *DesktopBridge) SetCloseBehavior(behavior string) (string, error) {
+	if b.SetCloseBehaviorFn == nil {
+		return "", errors.New("set close behavior is not configured")
+	}
+	return b.SetCloseBehaviorFn(behavior)
 }
 
 // OpenLogsDir shows <DataRoot>\logs in Explorer, creating it first so the

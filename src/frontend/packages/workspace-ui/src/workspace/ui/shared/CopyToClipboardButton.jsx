@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { Check, Copy } from "lucide-react";
 
 import { copyText } from "./clipboard";
+import { MOTION_TRANSITIONS } from "./motionTokens";
 
 const REVERT_DELAY_MS = 1600;
 
@@ -10,6 +12,8 @@ export function CopyToClipboardButton({
   label = "复制",
   copiedLabel = "已复制",
   iconSize = 14,
+  variant = "soft",
+  iconOnly = false,
   className = "",
 }) {
   const [copied, setCopied] = useState(false);
@@ -35,6 +39,12 @@ export function CopyToClipboardButton({
 
   const Icon = copied ? Check : Copy;
   const displayLabel = copied ? copiedLabel : label;
+  const idleClass = variant === "surface"
+    ? "border border-line/80 bg-surface/95 text-subtle shadow-xs hover:border-line-strong hover:bg-surface hover:text-strong"
+    : "bg-soft text-subtle hover:bg-softer";
+  const layoutClass = iconOnly
+    ? "h-7 w-7 justify-center rounded-lg p-0"
+    : "gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold";
 
   return (
     <button
@@ -42,14 +52,25 @@ export function CopyToClipboardButton({
       onClick={handleClick}
       aria-label={displayLabel}
       title={displayLabel}
-      className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
+      className={`inline-flex items-center transition active:scale-95 ${layoutClass} ${
         copied
-          ? "bg-success-subtle text-success"
-          : "bg-soft text-subtle hover:bg-softer"
+          ? "border border-transparent bg-success-subtle text-success"
+          : idleClass
       } ${className}`}
     >
-      <Icon size={iconSize} strokeWidth={2.2} aria-hidden="true" />
-      <span aria-live="polite">{displayLabel}</span>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.span
+          key={copied ? "copied" : "copy"}
+          initial={{ opacity: 0, scale: 0.72 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.72 }}
+          transition={MOTION_TRANSITIONS.micro}
+          className="inline-flex shrink-0 items-center justify-center"
+        >
+          <Icon size={iconSize} strokeWidth={2.2} aria-hidden="true" />
+        </motion.span>
+      </AnimatePresence>
+      <span className={iconOnly ? "sr-only" : undefined} aria-live="polite">{displayLabel}</span>
     </button>
   );
 }

@@ -181,6 +181,31 @@ class StdinShutdownWatcherTests(unittest.TestCase):
             if proc.stdout is not None:
                 proc.stdout.close()
 
+    def test_on_shutdown_callback_runs_before_should_exit(self) -> None:
+        order: list[str] = []
+
+        class RecordingServer:
+            @property
+            def should_exit(self) -> bool:
+                return "should_exit" in order
+
+            @should_exit.setter
+            def should_exit(self, value: bool) -> None:
+                if value:
+                    order.append("should_exit")
+
+        server = RecordingServer()
+        stream = io.StringIO("shutdown\n")
+        thread = install_stdin_shutdown_watcher(
+            server,
+            stream=stream,
+            env={ENV_FLAG: "1"},
+            on_shutdown=lambda: order.append("on_shutdown"),
+        )
+        assert thread is not None
+        thread.join(timeout=5)
+        self.assertEqual(order, ["on_shutdown", "should_exit"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,6 @@ import {defaultLocalUiSettings} from './model/localUiSettings';
 import {LocalSettingsPanel,LocalUsagePanel,LocalImportPanel} from './ui/LocalPanels';
 import {LocalVersionBadge} from './ui/LocalVersionBadge';
 import {LocalHealthBadge} from './ui/LocalHealthBadge';
-import {LocalStatusBar} from './ui/LocalStatusBar';
 import {LocalSetupBanner} from './ui/LocalSetupBanner';
 import {ExampleCards} from '../examples/ExampleCards';
 
@@ -42,17 +41,11 @@ export function createLocalHost() {
     },
     renderToolbar(controller){return (
       <div className="flex items-center gap-1.5 sm:gap-2">
-        {/* Desktop (>= md) renders LocalHealthBadge inside LocalStatusBar to avoid duplication. */}
-        <span className="md:hidden">
-          <LocalHealthBadge compact state={controller.state} onOpenSetup={()=>controller.onOpenSettingsPanel('setup')}/>
-        </span>
+        <LocalHealthBadge state={controller.state} onOpenSetup={()=>controller.onOpenSettingsPanel('setup')}/>
         <span className="hidden sm:inline-flex">
           <LocalVersionBadge api={api} onOpenUpdate={()=>controller.onOpenSettingsPanel('update')}/>
         </span>
       </div>
     );},
-    renderStatusBar(controller){
-      return <LocalStatusBar controller={controller}/>;
-    },
   };
 }

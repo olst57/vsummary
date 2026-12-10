@@ -1,11 +1,10 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Captions, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
 import { WorkspaceVideoScopePane } from "./WorkspaceVideoScopePane";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
-import { WorkspaceScopeBar } from "./WorkspaceScopeBar";
 import { WorkspaceFinishedToast } from "./WorkspaceFinishedToast";
 import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
 import { WorkspacePlayerColumn } from "./WorkspacePlayerColumn";
@@ -17,13 +16,19 @@ import { ChatDrawer } from "./ChatDrawer";
 
 import { WorkspaceConfirmDialog } from "./shared/WorkspaceConfirmDialog";
 import { WorkspaceRenameDialog } from "./shared/WorkspaceRenameDialog";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, MotionConfig } from "framer-motion";
 import { useElementWidth } from "../../shared/lib/useElementWidth";
 import { useFocusTrap } from "../../shared/lib/useFocusTrap";
 import { matchesNarrowViewport, useNarrowViewport } from "../../shared/lib/useNarrowViewport";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceBackButton } from "./shared/WorkspaceBackButton";
 import { WorkspacePanelToolBar } from "./shared/WorkspacePanelToolBar";
+import {
+  GPU_MOTION_CHANGE_EVENT,
+  GPU_MOTION_STORAGE_KEY,
+  readGpuMotionPreference,
+  shouldUseGpuMotion,
+} from "./shared/motionTokens";
 import { WorkspaceExportMenu } from "./shared/WorkspaceToolHeader";
 import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
 import { clampChatDrawerWidth, clampPlayerWidth, clampSidebarWidth, createB1DefaultLayout, createPanelId, getB1AnchoredParts, getPanelType, getStudioPanelIds, isB1DualPaneLayout, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, resolveEffectivePlayerWidth, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
@@ -118,6 +123,54 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const [isSidebarOpen, setIsSidebarOpen] = useState(() => (
     typeof window !== "undefined" ? window.innerWidth >= 1080 : !matchesNarrowViewport()
   ));
+  const [gpuMotionEnabled, setGpuMotionEnabled] = useState(() => (
+    readGpuMotionPreference(state.preferenceStorage)
+  ));
+  useEffect(() => {
+    setGpuMotionEnabled(readGpuMotionPreference(state.preferenceStorage));
+  }, [state.preferenceStorage]);
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+    const handleCustomChange = (event) => {
+      if (typeof event?.detail?.enabled === "boolean") {
+        setGpuMotionEnabled(event.detail.enabled);
+      } else {
+        setGpuMotionEnabled(readGpuMotionPreference(state.preferenceStorage));
+      }
+    };
+    const handleStorageChange = (event) => {
+      if (!event?.key || event.key === GPU_MOTION_STORAGE_KEY) {
+        setGpuMotionEnabled(readGpuMotionPreference(state.preferenceStorage));
+      }
+    };
+    window.addEventListener(GPU_MOTION_CHANGE_EVENT, handleCustomChange);
+    window.addEventListener("storage", handleStorageChange);
+    return () => {
+      window.removeEventListener(GPU_MOTION_CHANGE_EVENT, handleCustomChange);
+      window.removeEventListener("storage", handleStorageChange);
+    };
+  }, [state.preferenceStorage]);
+  const useGpuMotion = shouldUseGpuMotion({ enabled: gpuMotionEnabled });
+  const [sidebarTransitionPhase, setSidebarTransitionPhase] = useState("idle");
+  const prevDesktopSidebarOpenRef = useRef(isSidebarOpen);
+  useLayoutEffect(() => {
+    if (isNarrow || !activeSeries || !useGpuMotion) {
+      prevDesktopSidebarOpenRef.current = isSidebarOpen;
+      setSidebarTransitionPhase("idle");
+      return undefined;
+    }
+    if (prevDesktopSidebarOpenRef.current === isSidebarOpen) {
+      return undefined;
+    }
+    prevDesktopSidebarOpenRef.current = isSidebarOpen;
+    setSidebarTransitionPhase(isSidebarOpen ? "opening" : "closing");
+    const timer = window.setTimeout(() => {
+      setSidebarTransitionPhase("idle");
+    }, 190);
+    return () => window.clearTimeout(timer);
+  }, [isSidebarOpen, isNarrow, activeSeries, useGpuMotion]);
   const prevViewportWidthRef = useRef(typeof window !== "undefined" ? window.innerWidth : 1440);
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -770,6 +823,14 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       : [];
     const rawPreviewSource = tools?.preview?.previewUrl ?? previewUrl;
     const videoSource = rawPreviewSource ? api.resourceUrl(rawPreviewSource) : undefined;
+    const seriesVideos = Array.isArray(activeSeries?.videos) ? activeSeries.videos : [];
+    const activeVideoIndex = selectedVideo
+      ? seriesVideos.findIndex((video) => video.id === selectedVideo.id)
+      : -1;
+    const prevSeriesVideo = activeVideoIndex > 0 ? seriesVideos[activeVideoIndex - 1] : null;
+    const nextSeriesVideo = activeVideoIndex >= 0 && activeVideoIndex < seriesVideos.length - 1
+      ? seriesVideos[activeVideoIndex + 1]
+      : null;
     return (
       <div className="flex h-full min-h-0 flex-col">
         {singlePaneExtra?.compactSinglePane ? (
@@ -818,6 +879,10 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             onPlaybackStateChange={setPreviewPlaying}
             playbackRate={previewPlaybackRate}
             onPlaybackRateChange={updatePreviewPlaybackRate}
+            prevVideo={prevSeriesVideo}
+            nextVideo={nextSeriesVideo}
+            onSelectPrevVideo={prevSeriesVideo && activeSeries ? () => actions.selectVideo(activeSeries.id, prevSeriesVideo.id) : null}
+            onSelectNextVideo={nextSeriesVideo && activeSeries ? () => actions.selectVideo(activeSeries.id, nextSeriesVideo.id) : null}
             subtitlesEnabled={previewSubtitlesEnabled}
             onSubtitlesEnabledChange={updatePreviewSubtitlesEnabled}
             subtitleStyle={previewSubtitleStyle}
@@ -833,6 +898,30 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             canGenerateSummary={Boolean(selectedVideo && !(selectedVideo.isLinked || selectedVideo.status === "linked") && selectedVideo.status !== "source_missing")}
             isGeneratingSummary={generation.isGeneratingSummary}
             onGenerateSummary={() => actions.generateVideo?.()}
+            knowledgeCardCount={Array.isArray(shell.knowledgeCards?.cards) ? shell.knowledgeCards.cards.length : 0}
+            noteCount={Array.isArray(shell.notes?.notes) ? shell.notes.notes.length : 0}
+            renderKnowledgeCards={() => (
+              <WorkspaceVideoScopePane
+                page={page}
+                panelToolId="knowledge-cards"
+                embeddedInStudioPanel
+                showPanelToolBar={false}
+                playbackTime={playbackTime}
+                followOverviewPlayback={followOverviewPlayback}
+                onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
+              />
+            )}
+            renderNotes={() => (
+              <WorkspaceVideoScopePane
+                page={page}
+                panelToolId="notes"
+                embeddedInStudioPanel
+                showPanelToolBar={false}
+                playbackTime={playbackTime}
+                followOverviewPlayback={followOverviewPlayback}
+                onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
+              />
+            )}
             shortcutsEnabled={!anyModalOpen}
           />
         </div>
@@ -1028,35 +1117,45 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   }
 
   return (
-    <div ref={containerRef} inert={anyModalOpen ? true : undefined} aria-hidden={anyModalOpen ? "true" : undefined} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-3 text-strong transition-colors">
+    <MotionConfig reducedMotion={useGpuMotion ? "user" : "always"}>
+    <div ref={containerRef} data-gpu-motion={useGpuMotion ? "on" : "off"} inert={anyModalOpen ? true : undefined} aria-hidden={anyModalOpen ? "true" : undefined} className="relative flex h-dvh w-full overflow-hidden gap-0 md:p-3 text-strong transition-colors">
       {/* Shared outer frame: full-bleed on narrow viewports, single split card from md up. */}
-      <div className={`workspace-panel flex flex-1 min-w-0 min-h-0 overflow-hidden border-0 rounded-none md:rounded-4xl md:border ${
+      <div className={`workspace-panel relative flex flex-1 min-w-0 min-h-0 overflow-hidden border-0 rounded-none md:rounded-4xl md:border ${
         activeSeries
           ? (!isNarrow && isSidebarOpen
             ? "md:grid md:grid-cols-[auto_auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
-            : "md:grid md:grid-cols-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]")
+            : (!isNarrow && sidebarTransitionPhase === "closing"
+              ? "md:grid md:grid-cols-[minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
+              : "md:grid md:grid-cols-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"))
           : "md:grid md:grid-cols-[minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
       }`}>
       {/* Left Sidebar: the open series' videos. The home page is a full-width grid of series instead. */}
       {activeSeries ? (<>
       <aside
+        data-sidebar-phase={sidebarTransitionPhase}
         style={
-          isSidebarOpen && !isNarrow
-            ? { width: `${layout.sidebarWidth}px` }
+          !isNarrow
+            ? { width: (isSidebarOpen || sidebarTransitionPhase === "closing") ? `${layout.sidebarWidth}px` : "0px" }
             : undefined
         }
-        className={`shrink-0 min-h-0 flex flex-col border-0 overflow-hidden bg-surface md:bg-transparent ${
+        className={`shrink-0 min-h-0 flex flex-col border-0 overflow-hidden bg-surface ${
           isNarrow
-            ? `absolute inset-0 z-40 w-full transition-transform duration-300 ease-in-out ${isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}`
-            : `relative z-10 transition-[opacity,border-color,background-color] duration-300 ease-in-out ${
-                isSidebarOpen
-                  ? "opacity-100 md:border-r md:border-line dark:md:border-line-strong"
-                  : "w-0 opacity-0 md:border-r-0 m-0"
-              }`
+            ? `absolute inset-0 z-40 w-full transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${isSidebarOpen ? "translate-x-0" : "-translate-x-full pointer-events-none"}`
+            : sidebarTransitionPhase === "closing"
+              ? "pointer-events-none absolute inset-y-0 left-0 z-30 md:bg-surface shadow-xl md:border-r md:border-line dark:md:border-line-strong workspace-sidebar-closing"
+              : `relative z-10 md:bg-transparent transition-[border-color,background-color] duration-200 ${
+                  isSidebarOpen
+                    ? `opacity-100 md:border-r md:border-line dark:md:border-line-strong ${sidebarTransitionPhase === "opening" ? "workspace-sidebar-opening" : ""}`
+                    : "w-0 opacity-0 md:border-r-0 m-0"
+                }`
         }`}
         inert={!isSidebarOpen ? true : undefined}
         aria-hidden={!isSidebarOpen ? "true" : undefined}
       >
+        <div
+          style={!isNarrow ? { width: `${layout.sidebarWidth}px` } : undefined}
+          className="flex h-full min-h-0 w-full shrink-0 flex-col"
+        >
         {isNarrow ? (
           <button
             type="button"
@@ -1159,6 +1258,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           )}
         </div>
         {sidebarFooter && <div className="shrink-0 border-t border-line/70 px-4 py-3">{sidebarFooter}</div>}
+        </div>
       </aside>
       {!isNarrow && isSidebarOpen ? (
         <div
@@ -1180,7 +1280,13 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       </>) : null}
 
       {/* Main Studio Area */}
-      <main className="flex-1 min-w-0 min-h-0 flex flex-col relative border-0 overflow-hidden bg-transparent z-10">
+      <main className={`flex-1 min-w-0 min-h-0 flex flex-col relative border-0 overflow-hidden bg-transparent z-10 ${
+        !isNarrow && sidebarTransitionPhase === "closing"
+          ? "workspace-main-nudge-left"
+          : !isNarrow && sidebarTransitionPhase === "opening"
+            ? "workspace-main-nudge-right"
+            : ""
+      }`}>
         <WorkspaceToolbar
           brand={brand}
           toolbarExtras={toolbarExtras}
@@ -1188,6 +1294,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           toolbarButtons={toolbarButtons}
           settingsOpen={state.settingsPanelOpen}
           activeSeries={activeSeries}
+          activeVideo={selectedContextType === "video" ? selectedVideo : null}
+          showScopeSummary={Boolean(activeSeries && !isPlaygroundHome && !isSidebarOpen)}
           onEnterLibraryHome={actions.enterLibraryHome}
           onToggleSettingsPanel={SettingsPanel ? actions.toggleSettingsPanel : null}
           onOpenUsagePage={UsagePanel ? actions.openUsagePage : null}
@@ -1205,14 +1313,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             onDismiss={typeof actions.clearError === "function" ? actions.clearError : null}
           />
         )}
-
-        {activeSeries && !isPlaygroundHome && (isNarrow || !isSidebarOpen) ? (
-          <WorkspaceScopeBar
-            series={activeSeries}
-            video={selectedContextType === "video" ? selectedVideo : null}
-            onOpenList={() => setIsSidebarOpen(true)}
-          />
-        ) : null}
 
         <div ref={mainAreaRef} className="flex-1 min-h-0 relative overflow-hidden bg-transparent">
           {/* Floats over the content: as an in-flow bar it pushed the panels down every time indexing ran. */}
@@ -1497,6 +1597,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
         onResetB1Layout={resetToB1Layout}
       />
     </div>
+    </MotionConfig>
   );
 }
 

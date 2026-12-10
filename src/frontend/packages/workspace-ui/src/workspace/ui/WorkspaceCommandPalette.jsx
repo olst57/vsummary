@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Clock,
   Command,
@@ -23,6 +24,7 @@ import { useWorkspaceRuntime } from "../../runtime/WorkspaceProvider";
 import { formatTimestamp } from "../../shared/lib/time";
 import { useFocusTrap } from "../../shared/lib/useFocusTrap";
 import { isSpecialSeries } from "../model/workspaceControllerConstants";
+import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { SERIES_STUDIO_TOOL_TILES, TOOL_TILES } from "./workspaceToolMeta";
 
 const LISTBOX_ID = "workspace-cmd-list";
@@ -69,13 +71,6 @@ export function WorkspaceCommandPalette({
   const [activeIndex, setActiveIndex] = useState(0);
 
   useFocusTrap(dialogRef, open, { focusFirstField: true });
-
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      setActiveIndex(0);
-    }
-  }, [open]);
 
   const { shell, chat, generation, actions } = page;
   const {
@@ -359,7 +354,7 @@ export function WorkspaceCommandPalette({
     optionRefs.current.get(current.id)?.scrollIntoView?.({ block: "nearest" });
   }, [activeIndex, flatItems]);
 
-  if (!open || typeof document === "undefined") {
+  if (typeof document === "undefined") {
     return null;
   }
 
@@ -405,22 +400,37 @@ export function WorkspaceCommandPalette({
   }
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[65] flex items-start justify-center bg-black/25 px-4 pt-[12vh] backdrop-blur-sm"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose?.();
-        }
+    <AnimatePresence
+      onExitComplete={() => {
+        setQuery("");
+        setActiveIndex(0);
       }}
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="命令面板"
-        onKeyDown={handleKeyDown}
-        className="workspace-elevated-panel flex w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl motion-fade-scale"
-      >
+      {open ? (
+        <motion.div
+          key="workspace-command-palette-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={MOTION_TRANSITIONS.backdrop}
+          className="fixed inset-0 z-[65] flex items-start justify-center bg-black/25 px-4 pt-[12vh] backdrop-blur-sm"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) {
+              onClose?.();
+            }
+          }}
+        >
+          <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="命令面板"
+            onKeyDown={handleKeyDown}
+            initial={{ opacity: 0, y: -8, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1, transition: MOTION_TRANSITIONS.dialogEnter }}
+            exit={{ opacity: 0, y: -4, scale: 0.98, transition: MOTION_TRANSITIONS.dialogExit }}
+            className="workspace-elevated-panel flex w-full max-w-xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
+          >
         <div className="flex items-center gap-2.5 border-b border-line px-3.5 py-2.5">
           <Search size={16} className="shrink-0 text-faint" aria-hidden="true" />
           <input
@@ -518,8 +528,10 @@ export function WorkspaceCommandPalette({
           <span aria-live="polite">{flatItems.length} 个结果</span>
           <span>↑ ↓ 选择 · Enter 执行 · Esc 关闭</span>
         </div>
-      </div>
-    </div>,
+          </motion.div>
+        </motion.div>
+      ) : null}
+    </AnimatePresence>,
     document.body,
   );
 }

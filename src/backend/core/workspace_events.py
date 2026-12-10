@@ -14,6 +14,29 @@ class WorkspaceChangeNotifier:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._subscribers: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+        self._shutting_down = False
+
+    @property
+    def is_shutting_down(self) -> bool:
+        with self._lock:
+            return self._shutting_down
+
+    def reset_shutdown(self) -> None:
+        """Clear shutdown state when a server lifecycle starts."""
+        with self._lock:
+            self._shutting_down = False
+
+    def begin_shutdown(self) -> None:
+        """Mark the process as shutting down and immediately wake all SSE streams."""
+        with self._lock:
+            self._shutting_down = True
+            targets = [entry for bucket in self._subscribers.values() for entry in bucket]
+        for loop, event in targets:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(event.set)
+                except RuntimeError:
+                    pass
 
     def notify(self, workspace_id: str | None) -> None:
         """Wake any active SSE streams watching ``workspace_id``."""

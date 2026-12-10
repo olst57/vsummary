@@ -91,6 +91,31 @@ async function setupMockApi(page) {
       return json({ index_state: "ready", status: "idle", requested_revision: 1, sequence: 1 });
     }
     if (pathname.endsWith("/mindmap")) return json({ detail: "not found" }, 404);
+    if (pathname.endsWith("/knowledge-cards")) {
+      return json({
+        series_id: "series-bilibili-inbox",
+        video_id: "video-1",
+        title: "知识卡片",
+        cards: [
+          {
+            id: "card-1",
+            kind: "CONCEPT",
+            title: "Git 三区模型",
+            summary: "区分工作区、暂存区与本地仓库。",
+            details: "理解三个区域的数据流向后，add、commit 与 restore 的职责会非常清晰。",
+            tags: ["Git", "核心概念"],
+          },
+          {
+            id: "card-2",
+            kind: "METHOD",
+            title: "常用提交参数",
+            summary: "使用 git add -p 与原子化 commit。",
+            details: "分块暂存避免把无关改动混入同一次提交，回溯与排查更轻松。",
+            tags: ["工作流", "提交规范"],
+          },
+        ],
+      });
+    }
     if (pathname.endsWith("/notes")) {
       return json({
         series_id: "series-bilibili-inbox",
@@ -113,7 +138,7 @@ async function setupMockApi(page) {
         series_id: "series-bilibili-inbox",
         video_id: "video-1",
         title: "Git 常用命令 AI 概括",
-        content: "## 一、版本控制\n\n通过 Git 管理历史版本。\n\n## 二、三区模型\n\n工作区、暂存区与本地仓库。",
+        content: "## 一、版本控制\n\n使用 `git init` 管理历史版本：\n\n```bash\ndocker pull nginx:alpine\n```\n\n## 二、三区模型\n\n工作区、暂存区与本地仓库：\n\n```bash\ndocker images nginx:alpine\ndocker ps\n```",
         created_at: "2026-12-08T10:00:00Z",
         updated_at: "2026-12-08T10:00:00Z",
         citations: [],
@@ -143,7 +168,7 @@ async function setupMockApi(page) {
         overview: { id: "overview", title: "逐字稿", available: true, generated: true, status: "ready" },
         ai_summary: { id: "ai-summary", title: "AI 概括", available: true, generated: true, status: "ready" },
         mindmap: { id: "mindmap", title: "思维导图", available: true, generated: false, status: "idle" },
-        knowledge_cards: { id: "knowledge-cards", title: "知识卡片", available: true, generated: false, status: "idle" },
+        knowledge_cards: { id: "knowledge-cards", title: "知识卡片", available: true, generated: true, status: "ready" },
         notes: { id: "notes", title: "我的笔记", available: true, generated: true, status: "ready" },
         study_plan: { id: "study-plan", title: "学习计划", available: false, generated: false, status: "blocked" },
         courseware: { id: "courseware", title: "视频课件", available: true, generated: false, status: "idle" },
@@ -238,6 +263,7 @@ test("B1 dual-pane geometry across 1440, 1280, 1024, and 768 breakpoints", async
   // 1440x900 expanded
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSeries(page);
+  await expect(page.locator('[role="tablist"][aria-label="内容工具切换"] [role="tab"]')).toHaveCount(6);
 
   const metrics1440 = await page.evaluate(() => {
     const playerPane = document.querySelector('[data-b1-pane="player"]');
@@ -308,19 +334,45 @@ test("B1 dual-pane geometry across 1440, 1280, 1024, and 768 breakpoints", async
   // Resize below 1080 -> 1024x768 auto-collapses sidebar and keeps B1 dual pane (469 + 529)
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.waitForTimeout(350);
-  const collapsed1024 = await page.evaluate(() => ({
-    playerWidth: Math.round(document.querySelector('[data-b1-pane="player"]').getBoundingClientRect().width),
-    contentWidth: Math.round(document.querySelector('[data-b1-pane="content"]').getBoundingClientRect().width),
-    docScrollWidth: document.documentElement.scrollWidth,
-    innerWidth: window.innerWidth,
-  }));
+  await expect(page.getByRole("button", { name: /打开视频列表/ })).toHaveCount(0);
+  await expect(page.getByTestId("toolbar-scope-summary")).toBeVisible();
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("14 分钟学会 Git 常用命令");
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("1 / 2");
+  const collapsed1024 = await page.evaluate(() => {
+    const header = document.querySelector("header");
+    const h1 = header.querySelector("h1");
+    const summary = header.querySelector('[data-testid="toolbar-scope-summary"]');
+    const rightGroup = header.lastElementChild;
+    const player = document.querySelector('[data-b1-pane="player"]');
+    const content = document.querySelector('[data-b1-pane="content"]');
+    const h1Rect = h1.getBoundingClientRect();
+    const summaryRect = summary.getBoundingClientRect();
+    const rightRect = rightGroup.getBoundingClientRect();
+    const headerRect = header.getBoundingClientRect();
+    const playerRect = player.getBoundingClientRect();
+    return {
+      playerWidth: Math.round(playerRect.width),
+      contentWidth: Math.round(content.getBoundingClientRect().width),
+      docScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      summaryRightOfTitle: summaryRect.left >= h1Rect.right - 1,
+      summaryLeftOfControls: summaryRect.right <= rightRect.left + 1,
+      summaryAlignedWithTitle: Math.abs((summaryRect.top + summaryRect.height / 2) - (h1Rect.top + h1Rect.height / 2)) <= 3,
+      playerGapBelowHeader: Math.round(playerRect.top - headerRect.bottom),
+    };
+  });
   expect(collapsed1024.playerWidth).toBe(469);
   expect(collapsed1024.contentWidth).toBe(529);
   expect(collapsed1024.docScrollWidth).toBeLessThanOrEqual(collapsed1024.innerWidth);
+  expect(collapsed1024.summaryRightOfTitle).toBe(true);
+  expect(collapsed1024.summaryLeftOfControls).toBe(true);
+  expect(collapsed1024.summaryAlignedWithTitle).toBe(true);
+  expect(collapsed1024.playerGapBelowHeader).toBeLessThanOrEqual(4);
 
   // Manually expand sidebar at 1024x768 (main = 678 < 760) -> single-pane tab mode with 视频 tab
   await page.getByRole("button", { name: "展开视频列表" }).click();
   await page.waitForTimeout(350);
+  await expect(page.getByTestId("toolbar-scope-summary")).toHaveCount(0);
   await expect(page.locator('[data-b1-single-pane="true"]')).toBeVisible();
   await expect(page.getByRole("tab", { name: "视频", exact: true })).toBeVisible();
   const singlePaneClip = await page.evaluate(() => {
@@ -368,13 +420,14 @@ test("tool bar switching, D3 follow-playback sync, chapter seek, separator resiz
   await expect(page.getByRole("tab", { name: "逐字稿" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: "跟随播放" })).toHaveAttribute("aria-pressed", "true");
 
-  // Switch to 我的笔记 and verify persistence across reload
-  await page.getByRole("tab", { name: "我的笔记" }).click();
-  await expect(page.getByRole("tab", { name: "我的笔记" })).toHaveAttribute("aria-selected", "true");
+  // Switch to 我的笔记 in the right content tab bar and verify persistence across reload
+  const contentTabs = page.locator('[role="tablist"][aria-label="内容工具切换"]');
+  await contentTabs.getByRole("tab", { name: "我的笔记" }).click();
+  await expect(contentTabs.getByRole("tab", { name: "我的笔记" })).toHaveAttribute("aria-selected", "true");
   await page.reload();
   await page.getByRole("button", { name: "打开B站导入" }).click();
   await page.getByRole("button", { name: /14 分钟学会 Git 常用命令/ }).first().click();
-  await expect(page.getByRole("tab", { name: "我的笔记" })).toHaveAttribute("aria-selected", "true");
+  await expect(contentTabs.getByRole("tab", { name: "我的笔记" })).toHaveAttribute("aria-selected", "true");
 
   // Chapter seek highlights clicked chapter
   const chapterBtn = page.locator('nav[aria-label="视频章节"] button', { hasText: "三区模型" });
@@ -470,30 +523,115 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await setupMockApi(page);
   await openSeries(page);
 
-  // 26px status bar spans full card width on desktop and health badge deduplicated
-  const statusBar = page.getByTestId("local-status-bar");
-  await expect(statusBar).toBeVisible();
-  await expect(statusBar).toContainText("B站导入 · 2 个视频 · 已生成 2");
-  await expect(statusBar.getByRole("button", { name: /命令面板/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "打开命令面板" })).toBeVisible();
-  const statusBox = await statusBar.evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    const cardRect = document.querySelector("aside").parentElement.getBoundingClientRect();
+  // Bottom status bar removed; health badge lives in top toolbar directly to the left of SOURCE
+  await expect(page.getByTestId("local-status-bar")).toHaveCount(0);
+  const cmdPaletteBtn = page.getByRole("button", { name: "打开命令面板" });
+  await expect(cmdPaletteBtn).toBeVisible();
+  await expect(cmdPaletteBtn).toHaveAttribute("title", "命令面板 (Ctrl+K)");
+  await expect(cmdPaletteBtn).toHaveText("");
+  const badgeOrder = await page.evaluate(() => {
+    const healthBtn = Array.from(document.querySelectorAll("button")).find((node) => node.textContent?.includes("待配置 (3)"));
+    const sourceBadge = Array.from(document.querySelectorAll("header *")).find((node) => node.textContent?.trim() === "Source");
+    const cmdBtn = document.querySelector('header button[aria-label="打开命令面板"]');
+    const chatBtn = document.querySelector('header button[aria-label="打开分析助手"]');
+    if (!healthBtn || !sourceBadge || !cmdBtn || !chatBtn) return null;
+    const h = healthBtn.getBoundingClientRect();
+    const s = sourceBadge.getBoundingClientRect();
+    const c = cmdBtn.getBoundingClientRect();
+    const ch = chatBtn.getBoundingClientRect();
     return {
-      height: Math.round(rect.height),
-      width: Math.round(rect.width),
-      cardInnerWidth: Math.round(cardRect.width - 2),
+      healthRight: Math.round(h.right),
+      sourceLeft: Math.round(s.left),
+      sourceRight: Math.round(s.right),
+      cmdLeft: Math.round(c.left),
+      cmdRight: Math.round(c.right),
+      chatLeft: Math.round(ch.left),
+      cmdSameSizeAsChat: Math.abs(c.width - ch.width) <= 1 && Math.abs(c.height - ch.height) <= 1,
+      sameRow: Math.abs(h.top - s.top) <= 6 && Math.abs((c.top + c.height / 2) - (ch.top + ch.height / 2)) <= 2,
     };
   });
-  expect(statusBox.height).toBe(26);
-  expect(statusBox.width).toBe(statusBox.cardInnerWidth);
+  expect(badgeOrder).not.toBeNull();
+  expect(badgeOrder.healthRight).toBeLessThanOrEqual(badgeOrder.sourceLeft);
+  expect(badgeOrder.sourceRight).toBeLessThanOrEqual(badgeOrder.cmdLeft);
+  expect(badgeOrder.cmdRight).toBeLessThanOrEqual(badgeOrder.chatLeft);
+  expect(badgeOrder.cmdSameSizeAsChat).toBe(true);
+  expect(badgeOrder.sameRow).toBe(true);
   const visibleHealthBadges = await page.locator("button", { hasText: "待配置 (3)" }).evaluateAll(
     (nodes) => nodes.filter((node) => node.offsetParent !== null).length,
   );
   expect(visibleHealthBadges).toBe(1);
 
-  // Player shortcut hint bar and ArrowDown/ArrowUp chapter navigation (ignored in inputs)
-  await expect(page.getByText("Space 播放/暂停")).toBeVisible();
+  // Fenced code blocks in AI summary have top-right copy buttons; inline code does not
+  await page.evaluate(() => {
+    window.__copiedTexts = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          window.__copiedTexts.push(text);
+        },
+      },
+    });
+  });
+  const codeBlocks = page.locator('[data-b1-pane="content"] .markdown-code-block');
+  await expect(codeBlocks).toHaveCount(2);
+  await expect(page.locator('[data-b1-pane="content"] .markdown-body button[aria-label="复制"]')).toHaveCount(2);
+  const firstCodeMetrics = await codeBlocks.first().evaluate((wrapper) => {
+    const pre = wrapper.querySelector("pre");
+    const code = pre.querySelector("code");
+    const btn = wrapper.querySelector("button");
+    const preRect = pre.getBoundingClientRect();
+    const codeRect = code.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    return {
+      insidePre: btnRect.top >= preRect.top && btnRect.right <= preRect.right && btnRect.bottom <= preRect.bottom,
+      noOverlapWithCode: btnRect.left >= codeRect.right + 4,
+      btnWidth: Math.round(btnRect.width),
+      btnHeight: Math.round(btnRect.height),
+    };
+  });
+  expect(firstCodeMetrics.insidePre).toBe(true);
+  expect(firstCodeMetrics.noOverlapWithCode).toBe(true);
+  expect(firstCodeMetrics.btnWidth).toBeLessThanOrEqual(32);
+  expect(firstCodeMetrics.btnHeight).toBeLessThanOrEqual(32);
+  expect(Math.abs(firstCodeMetrics.btnWidth - firstCodeMetrics.btnHeight)).toBeLessThanOrEqual(2);
+  await codeBlocks.first().getByRole("button", { name: "复制" }).click();
+  await expect(codeBlocks.first().getByRole("button", { name: "已复制" })).toBeVisible();
+  await codeBlocks.nth(1).getByRole("button", { name: "复制" }).click();
+  const copiedTexts = await page.evaluate(() => window.__copiedTexts);
+  expect(copiedTexts).toEqual([
+    "docker pull nginx:alpine",
+    "docker images nginx:alpine\ndocker ps",
+  ]);
+
+  // Bottom shortcut hint bar removed; player sub-tabs (章节 / 知识卡片 / 我的笔记) switch content in-place
+  await expect(page.getByText("Space 播放/暂停")).toHaveCount(0);
+  const playerSubTabs = page.locator('[role="tablist"][aria-label="播放区下方工具切换"]');
+  await expect(playerSubTabs.getByRole("tab", { name: "章节" })).toHaveAttribute("aria-selected", "true");
+  await playerSubTabs.getByRole("tab", { name: "我的笔记" }).click();
+  await expect(playerSubTabs.getByRole("tab", { name: "我的笔记" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-b1-pane="player"]').getByText("Git 工作区笔记")).toBeVisible();
+  await playerSubTabs.getByRole("tab", { name: "知识卡片" }).click();
+  await expect(playerSubTabs.getByRole("tab", { name: "知识卡片" })).toHaveAttribute("aria-selected", "true");
+  const leftCards = page.locator('[data-b1-pane="player"] [data-testid="knowledge-cards-list"] article');
+  await expect(leftCards).toHaveCount(2);
+  const leftCardsLayout = await leftCards.evaluateAll((nodes) => {
+    const parentW = nodes[0].parentElement.getBoundingClientRect().width;
+    const r0 = nodes[0].getBoundingClientRect();
+    const r1 = nodes[1].getBoundingClientRect();
+    return {
+      parentW: Math.round(parentW),
+      w0: Math.round(r0.width),
+      w1: Math.round(r1.width),
+      stackedVertically: r1.top >= r0.bottom - 1,
+    };
+  });
+  expect(leftCardsLayout.w0).toBeGreaterThanOrEqual(leftCardsLayout.parentW - 2);
+  expect(leftCardsLayout.w1).toBeGreaterThanOrEqual(leftCardsLayout.parentW - 2);
+  expect(leftCardsLayout.stackedVertically).toBe(true);
+  await playerSubTabs.getByRole("tab", { name: "章节" }).click();
+  await expect(playerSubTabs.getByRole("tab", { name: "章节" })).toHaveAttribute("aria-selected", "true");
+
   const ch1 = page.locator('nav[aria-label="视频章节"] button', { hasText: "开场" });
   const ch2 = page.locator('nav[aria-label="视频章节"] button', { hasText: "安装与首次配置" });
 
@@ -615,12 +753,82 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await expect(page.getByRole("button", { name: "显示或隐藏字幕" })).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Escape");
 
-  // Starting video playback auto-collapses the sidebar; user can still re-open manually while playing
+  // Starting video playback auto-collapses the sidebar using GPU transform (not per-frame width transition)
+  const asideTransitionProp = await page.evaluate(() => getComputedStyle(document.querySelector("aside")).transitionProperty);
+  expect(asideTransitionProp).not.toContain("width");
   await expect(page.getByRole("button", { name: "收起视频列表" })).toBeVisible();
   await page.evaluate(() => {
     document.querySelector('[data-b1-pane="player"] video')?.dispatchEvent(new Event("play"));
   });
   await expect(page.getByRole("button", { name: "展开视频列表" })).toBeVisible();
+  await expect(page.locator('aside[data-sidebar-phase="idle"]')).toHaveCount(1);
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("14 分钟学会 Git 常用命令");
+
+  // Prev / Next buttons live in the control bar below <video> (right of timestamp, left of 1x) & Shift+N / Shift+P work
+  const prevVideoBtn = page.getByTestId("player-prev-video");
+  const nextVideoBtn = page.getByTestId("player-next-video");
+  const navPlacement = await page.evaluate(() => {
+    const video = document.querySelector('[data-b1-pane="player"] video');
+    const prev = document.querySelector('[data-testid="player-prev-video"]');
+    const next = document.querySelector('[data-testid="player-next-video"]');
+    const speed = document.querySelector('[data-b1-pane="player"] button[aria-label="播放倍速"]');
+    const vRect = video.getBoundingClientRect();
+    const pRect = prev.getBoundingClientRect();
+    const nRect = next.getBoundingClientRect();
+    const sRect = speed.getBoundingClientRect();
+    return {
+      belowVideo: pRect.top >= vRect.bottom - 1 && nRect.top >= vRect.bottom - 1,
+      leftOfSpeed: nRect.right <= sRect.left + 1,
+      sameRow: Math.abs((pRect.top + pRect.height / 2) - (sRect.top + sRect.height / 2)) <= 3,
+    };
+  });
+  expect(navPlacement.belowVideo).toBe(true);
+  expect(navPlacement.leftOfSpeed).toBe(true);
+  expect(navPlacement.sameRow).toBe(true);
+  await expect(prevVideoBtn).toBeDisabled();
+  await expect(nextVideoBtn).toBeEnabled();
+  await nextVideoBtn.click();
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("11 分钟学会 Docker 常用命令");
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("2 / 2");
+  await expect(prevVideoBtn).toBeEnabled();
+  await expect(nextVideoBtn).toBeDisabled();
+  await prevVideoBtn.click();
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("14 分钟学会 Git 常用命令");
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("1 / 2");
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("Shift+N");
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("11 分钟学会 Docker 常用命令");
+  await page.keyboard.press("Shift+P");
+  await expect(page.getByTestId("toolbar-scope-summary")).toContainText("14 分钟学会 Git 常用命令");
+
   await page.getByRole("button", { name: "展开视频列表" }).click();
   await expect(page.getByRole("button", { name: "收起视频列表" })).toBeVisible();
+
+  // GPU motion is enabled by default and cleanly falls back when disabled in Settings -> 常规与显示
+  await expect(page.locator('[data-gpu-motion="on"]')).toHaveCount(1);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("tab", { name: "常规与显示" }).click();
+  const gpuSwitch = page.getByRole("button", { name: "过渡动画 GPU 加速" });
+  await expect(gpuSwitch).toHaveAttribute("aria-pressed", "true");
+  await gpuSwitch.click();
+  await expect(gpuSwitch).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator('[data-gpu-motion="off"]')).toHaveCount(1);
+  await gpuSwitch.click();
+  await expect(gpuSwitch).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('[data-gpu-motion="on"]')).toHaveCount(1);
+
+  // Settings -> 杂项 tab exposes close-window behavior (最小化到托盘 / 完全退出)
+  await page.getByRole("tab", { name: "杂项" }).click();
+  const trayOpt = page.getByRole("button", { name: "最小化到托盘" });
+  const quitOpt = page.getByRole("button", { name: "完全退出" });
+  await expect(trayOpt).toBeVisible();
+  await expect(quitOpt).toBeVisible();
+  await expect(trayOpt).toHaveClass(/bg-surface/);
+  await quitOpt.click();
+  await expect(quitOpt).toHaveClass(/bg-surface/);
+  expect(await page.evaluate(() => window.localStorage.getItem("video-include.desktop-close-behavior"))).toBe("quit");
+  await trayOpt.click();
+  await expect(trayOpt).toHaveClass(/bg-surface/);
+  expect(await page.evaluate(() => window.localStorage.getItem("video-include.desktop-close-behavior"))).toBe("tray");
+  await page.keyboard.press("Escape");
 });

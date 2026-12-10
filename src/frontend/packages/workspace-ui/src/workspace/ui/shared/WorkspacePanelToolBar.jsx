@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { LayoutGroup, motion } from "framer-motion";
 import { Captions, LayoutGrid, PanelBottom, PanelRight, PlaySquare, Plus, RotateCcw } from "lucide-react";
 
 import { useElementWidth } from "../../../shared/lib/useElementWidth";
@@ -9,6 +10,7 @@ import {
   describeToolState,
   getToolState,
 } from "../workspaceToolMeta";
+import { MOTION_TRANSITIONS } from "./motionTokens";
 import { WorkspaceOverflowMenu } from "./WorkspaceOverflowMenu";
 import { WorkspaceExportMenu } from "./WorkspaceToolHeader";
 
@@ -53,6 +55,8 @@ export function WorkspacePanelToolBar({
   activePane = "content",
   onSwitchPane = null,
 }) {
+  const toolbarId = useId();
+  const tabIndicatorId = `panel-tool-tab-${toolbarId}`;
   const toolbarRef = useRef(null);
   const rightActionsRef = useRef(null);
   const tabRefs = useRef(new Map());
@@ -236,47 +240,59 @@ export function WorkspacePanelToolBar({
         panelWidth < 620 ? "px-2.5" : "px-3"
       }`}
     >
-      <div
-        role="tablist"
-        aria-label="内容工具切换"
-        onKeyDown={handleTabListKeyDown}
-        className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden"
-      >
-        {tabItems.map((item) => {
-          const Icon = item.icon;
-          const active = item.active;
-          return (
-            <button
-              key={item.key}
-              ref={(node) => {
-                if (node) tabRefs.current.set(item.key, node);
-                else tabRefs.current.delete(item.key);
-              }}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              tabIndex={active ? 0 : -1}
-              title={item.title}
-              onClick={() => activateTabItem(item)}
-              className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
-                isCompactTabs ? "gap-1 px-1.5 text-xs" : "gap-1.5 px-2.5 text-[13px]"
-              } ${
-                active
-                  ? "border border-accent/25 bg-accent/10 font-semibold text-accent"
-                  : item.muted
-                    ? "border border-transparent text-faint hover:bg-soft hover:text-subtle"
-                    : "border border-transparent text-subtle hover:bg-soft hover:text-strong"
-              }`}
-            >
-              {compactSinglePane && item.kind === "player" ? <Icon size={13} className="shrink-0" aria-hidden="true" /> : null}
-              <span>{item.label}</span>
-              {item.pendingDot && !active ? (
-                <span className="h-1 w-1 shrink-0 rounded-full bg-ghost" aria-hidden="true" />
-              ) : null}
-            </button>
-          );
-        })}
-      </div>
+      <LayoutGroup id={tabIndicatorId}>
+        <div
+          role="tablist"
+          aria-label="内容工具切换"
+          onKeyDown={handleTabListKeyDown}
+          className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden"
+        >
+          {tabItems.map((item) => {
+            const Icon = item.icon;
+            const active = item.active;
+            return (
+              <button
+                key={item.key}
+                ref={(node) => {
+                  if (node) tabRefs.current.set(item.key, node);
+                  else tabRefs.current.delete(item.key);
+                }}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                title={item.title}
+                onClick={() => activateTabItem(item)}
+                className={`relative inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-transparent font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
+                  isCompactTabs ? "gap-1 px-1.5 text-xs" : "gap-1.5 px-2.5 text-[13px]"
+                } ${
+                  active
+                    ? "font-semibold text-accent"
+                    : item.muted
+                      ? "text-faint hover:bg-soft hover:text-subtle"
+                      : "text-subtle hover:bg-soft hover:text-strong"
+                }`}
+              >
+                {active ? (
+                  <motion.span
+                    layoutId={tabIndicatorId}
+                    transition={MOTION_TRANSITIONS.tabIndicator}
+                    className="pointer-events-none absolute inset-0 rounded-lg border border-accent/25 bg-accent/10"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span className={`relative z-10 inline-flex items-center ${isCompactTabs ? "gap-1" : "gap-1.5"}`}>
+                  {compactSinglePane && item.kind === "player" ? <Icon size={13} className="shrink-0" aria-hidden="true" /> : null}
+                  <span>{item.label}</span>
+                  {item.pendingDot && !active ? (
+                    <span className="h-1 w-1 shrink-0 rounded-full bg-ghost" aria-hidden="true" />
+                  ) : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </LayoutGroup>
 
       <div ref={rightActionsRef} className="flex shrink-0 items-center gap-1">
         {showOverviewFollow ? (

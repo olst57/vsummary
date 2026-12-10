@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown, ChevronRight, Download, Sparkles } from "lucide-react";
 import { useOutsidePointerUp } from "../../../shared/lib/useOutsidePointerUp";
+import { MOTION_TRANSITIONS } from "./motionTokens";
 import { WorkspaceBackButton } from "./WorkspaceBackButton";
 
 export function WorkspaceToolHeader({ meta, onBack, backLabel = "全部工具", exportActions = [], badge = null, aiGenerated = false }) {
@@ -84,37 +86,46 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
       >
         <Download size={14} aria-hidden="true" />
         {buttonLabel}
-        <ChevronDown size={13} aria-hidden="true" className={`transition-transform ${open ? "rotate-180" : ""}`} />
+        <ChevronDown size={13} aria-hidden="true" className={`transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
       </button>
-      {open ? (
-        <div role="menu" className="workspace-elevated-panel absolute right-0 z-30 mt-2 w-44 overflow-hidden rounded-2xl border p-1 shadow-xl">
-          {exportActions.map((action) => action.enabled ? (
-            <a
-              key={action.href}
-              href={action.href}
-              download
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-body transition hover:bg-soft hover:text-strong"
-            >
-              <Download size={15} aria-hidden="true" />
-              {action.label ?? "导出 MD"}
-            </a>
-          ) : (
-            <button
-              key={action.href}
-              type="button"
-              disabled
-              role="menuitem"
-              title={action.disabledReason ?? "当前内容不可导出"}
-              className="flex w-full cursor-not-allowed items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-faint opacity-60"
-            >
-              <Download size={15} aria-hidden="true" />
-              {action.label ?? "导出 MD"}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      <AnimatePresence>
+        {open ? (
+          <motion.div
+            key="workspace-export-menu"
+            role="menu"
+            initial={{ opacity: 0, y: -6, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1, transition: MOTION_TRANSITIONS.popoverEnter }}
+            exit={{ opacity: 0, y: -4, scale: 0.97, transition: MOTION_TRANSITIONS.popoverExit }}
+            className="workspace-elevated-panel absolute right-0 z-30 mt-2 w-44 origin-top-right overflow-hidden rounded-2xl border p-1 shadow-xl"
+          >
+            {exportActions.map((action) => action.enabled ? (
+              <a
+                key={action.href}
+                href={action.href}
+                download
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-body transition hover:bg-soft hover:text-strong"
+              >
+                <Download size={15} aria-hidden="true" />
+                {action.label ?? "导出 MD"}
+              </a>
+            ) : (
+              <button
+                key={action.href}
+                type="button"
+                disabled
+                role="menuitem"
+                title={action.disabledReason ?? "当前内容不可导出"}
+                className="flex w-full cursor-not-allowed items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold text-faint opacity-60"
+              >
+                <Download size={15} aria-hidden="true" />
+                {action.label ?? "导出 MD"}
+              </button>
+            ))}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

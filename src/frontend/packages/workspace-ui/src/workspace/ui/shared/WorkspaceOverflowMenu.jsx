@@ -1,8 +1,10 @@
 import { createPortal } from "react-dom";
 import { useLayoutEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { MoreHorizontal } from "lucide-react";
 
 import { useOutsidePointerUp } from "../../../shared/lib/useOutsidePointerUp";
+import { MOTION_TRANSITIONS } from "./motionTokens";
 
 /** A shared overflow menu that escapes scroll containers through a portal. */
 export function WorkspaceOverflowMenu({
@@ -22,12 +24,13 @@ export function WorkspaceOverflowMenu({
 
   const updatePosition = () => {
     const bounds = triggerRef.current?.getBoundingClientRect();
-    if (!bounds) {
+    const menuBounds = menuRef.current?.getBoundingClientRect();
+    if (!bounds || !menuBounds) {
       return;
     }
     setPosition({
-      left: Math.max(16, Math.min(bounds.right - menuRef.current.getBoundingClientRect().width,
-        window.innerWidth - menuRef.current.getBoundingClientRect().width - 16)),
+      left: Math.max(16, Math.min(bounds.right - menuBounds.width,
+        window.innerWidth - menuBounds.width - 16)),
       vertical: placement === "top"
         ? { bottom: window.innerHeight - bounds.top + 8 }
         : { top: bounds.bottom + 8 },
@@ -49,6 +52,9 @@ export function WorkspaceOverflowMenu({
 
   useOutsidePointerUp(open, [triggerRef, menuRef], () => onOpenChange(false));
 
+  const yOffset = placement === "top" ? 6 : -6;
+  const originClass = placement === "top" ? "origin-bottom-right" : "origin-top-right";
+
   return (
     <>
       <button
@@ -63,15 +69,29 @@ export function WorkspaceOverflowMenu({
       >
         {triggerContent ?? <MoreHorizontal size={18} />}
       </button>
-      {open ? createPortal(
-        <div
-          ref={menuRef}
-          className={`fixed z-[70] ${menuClassName} rounded-2xl border border-line bg-surface p-1 shadow-xl motion-fade-scale`}
-          style={{ left: position?.left, ...position?.vertical, maxWidth: 'calc(100vw - 32px)',
-            visibility: position ? 'visible' : 'hidden' }}
-        >
-          {children}
-        </div>,
+      {typeof document !== "undefined" ? createPortal(
+        <AnimatePresence onExitComplete={() => setPosition(null)}>
+          {open ? (
+            <motion.div
+              key="workspace-overflow-menu"
+              ref={menuRef}
+              initial={{ opacity: 0, y: yOffset, scale: 0.96 }}
+              animate={position
+                ? { opacity: 1, y: 0, scale: 1, transition: MOTION_TRANSITIONS.popoverEnter }
+                : { opacity: 0, y: yOffset, scale: 0.96 }}
+              exit={{ opacity: 0, y: placement === "top" ? 4 : -4, scale: 0.97, transition: MOTION_TRANSITIONS.popoverExit }}
+              className={`fixed z-[70] ${originClass} ${menuClassName} rounded-2xl border border-line bg-surface p-1 shadow-xl`}
+              style={{
+                left: position?.left,
+                ...position?.vertical,
+                maxWidth: "calc(100vw - 32px)",
+                visibility: position ? "visible" : "hidden",
+              }}
+            >
+              {children}
+            </motion.div>
+          ) : null}
+        </AnimatePresence>,
         document.body,
       ) : null}
     </>

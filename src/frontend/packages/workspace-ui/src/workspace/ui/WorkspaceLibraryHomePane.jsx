@@ -319,7 +319,7 @@ function CardShell({ onClick, label, stacked = false, selectable = false, select
             <span aria-hidden className="absolute inset-x-[7%] -top-1 h-6 rounded-xl bg-softer/80 transition-transform duration-300 group-hover:-translate-y-0.5" />
           </>
         ) : null}
-        <div className={`relative aspect-video w-full overflow-hidden rounded-2xl border bg-soft shadow-sm transition-all duration-300 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_28px_rgba(28,25,23,0.12)] group-focus-visible:ring-4 group-focus-visible:ring-accent/25 dark:group-hover:shadow-[0_12px_28px_rgba(0,0,0,0.4)] ${selected ? "border-accent ring-2 ring-accent" : "border-line/80"}`}>
+        <div className={`relative aspect-video w-full overflow-hidden rounded-2xl border bg-soft shadow-sm transition-[transform,border-color,box-shadow] duration-200 group-hover:-translate-y-0.5 group-hover:shadow-[0_12px_28px_rgba(28,25,23,0.12)] group-focus-visible:ring-4 group-focus-visible:ring-accent/25 dark:group-hover:shadow-[0_12px_28px_rgba(0,0,0,0.4)] ${selected ? "border-accent ring-2 ring-accent" : "border-line/80"}`}>
           {cover}
           {selectable ? <SelectMark selected={selected} /> : null}
         </div>

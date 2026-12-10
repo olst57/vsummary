@@ -89,6 +89,8 @@ type App struct {
 	quitApp func()
 	// shutdown is a test seam for QuitForUpdate; nil means App.Shutdown.
 	shutdown func(time.Duration)
+	// detachPage is a test seam; nil hides the window and navigates WebView2 to blank HTML.
+	detachPage func()
 
 	// WebView2 guard seams: nil means the production implementation.
 	webViewAvailable  func() bool
@@ -132,11 +134,21 @@ type App struct {
 
 	supMu sync.Mutex
 	sup   *runtime.Supervisor
+
+	prefsMu       sync.RWMutex
+	closeBehavior string
 }
 
 // New returns a shell; call Register then mygo.App.Run.
 func New(opts Options) *App {
-	return &App{opts: opts, quitCh: make(chan struct{}), retryCh: make(chan struct{}, 1)}
+	app := &App{
+		opts:          opts,
+		quitCh:        make(chan struct{}),
+		retryCh:       make(chan struct{}, 1),
+		closeBehavior: CloseBehaviorTray,
+	}
+	app.loadPreferences()
+	return app
 }
 
 // Default initial window geometry, in DIPs. The work area is measured in DIPs
@@ -280,16 +292,7 @@ func (a *App) onReady() {
 
 	win.OnReadyToShow(func() { win.Show() })
 	win.OnClose(func(e *mygo.CloseEvent) {
-		if a.quitting.Load() {
-			return
-		}
-		if !a.trayReady.Load() {
-			a.opts.Log.Printf("main window close: no usable tray; exiting")
-			return
-		}
-		e.PreventDefault()
-		win.Hide()
-		a.opts.Log.Printf("main window hidden to tray")
+		a.handleMainWindowClose(e.PreventDefault, win.Hide)
 	})
 	win.OnFileDrop(func(e *mygo.FileDropEvent) {
 		if e == nil {
@@ -312,6 +315,7 @@ func (a *App) onReady() {
 		}
 	}
 	handler.Attach(page)
+	page.OnContextMenu(a.handleContextMenu)
 	page.LoadHTML(assets.SplashHTML, "")
 
 	if !a.opts.NoTray {
@@ -885,16 +889,79 @@ func (a *App) KillBackend() {
 	}
 }
 
-// QuitFromTray performs the tray's quit path.
+// handleMainWindowClose decides whether clicking the window close button hides
+// to the tray or performs a full graceful exit.
+func (a *App) handleMainWindowClose(preventDefault func(), hide func()) {
+	if a.quitting.Load() {
+		return
+	}
+	if !a.trayReady.Load() {
+		a.opts.Log.Printf("main window close: no usable tray; exiting")
+		return
+	}
+	if a.CloseBehavior() == CloseBehaviorQuit {
+		a.opts.Log.Printf("main window close: quitting completely")
+		if preventDefault != nil {
+			preventDefault()
+		}
+		if hide != nil {
+			hide()
+		}
+		a.startGracefulQuit()
+		return
+	}
+	if preventDefault != nil {
+		preventDefault()
+	}
+	if hide != nil {
+		hide()
+	}
+	a.opts.Log.Printf("main window hidden to tray")
+}
+
+// detachPageForQuit hides the main window and navigates WebView2 off the local
+// backend origin so paused <video> 206 streams and SSE connections close
+// immediately from the client side instead of blocking Uvicorn's flow.drain()
+// until timeout_graceful_shutdown.
+func (a *App) detachPageForQuit() {
+	if a.detachPage != nil {
+		a.detachPage()
+		return
+	}
+	win := a.windowSnapshot()
+	if win == nil || win.IsDestroyed() {
+		return
+	}
+	win.Hide()
+	if p := win.Page(); p != nil {
+		p.LoadHTML("<!doctype html><html></html>", "")
+	}
+}
+
+func (a *App) startGracefulQuit() {
+	a.quitting.Store(true)
+	owned := false
+	a.quitOnce.Do(func() {
+		close(a.quitCh)
+		owned = true
+	})
+	if !owned {
+		return
+	}
+	go func() {
+		a.detachPageForQuit()
+		// Give the backend its 10s grace window to stop MySQL cleanly.
+		a.shutdownBackend(10 * time.Second)
+		a.quitApplication()
+	}()
+}
+
+// QuitFromTray performs the tray's quit path. It is idempotent: once any quit
+// path has claimed quitOnce, repeated clicks wait on the in-flight shutdown
+// rather than starting a second goroutine that would call Quit() immediately.
 func (a *App) QuitFromTray() {
 	a.opts.Log.Printf("tray: quit requested")
-	a.quitting.Store(true)
-	a.quitOnce.Do(func() { close(a.quitCh) })
-	go func() {
-		// The contract's tray grace: give the backend its 10s to stop MySQL.
-		a.Shutdown(10 * time.Second)
-		mygo.App.Quit()
-	}()
+	a.startGracefulQuit()
 }
 
 // clampUpdateDelay keeps an updater-requested delay inside [0, 30s].
@@ -943,6 +1010,7 @@ func (a *App) QuitForUpdate(delay time.Duration) {
 				// A concurrent quit path owns the shutdown sequence.
 				return
 			}
+			a.detachPageForQuit()
 			a.shutdownBackend(10 * time.Second)
 			a.quitApplication()
 		}()

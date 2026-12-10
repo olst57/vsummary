@@ -880,6 +880,115 @@ func TestQuitForUpdateLogsRequest(t *testing.T) {
 	t.Fatalf("desktop log has no %q line: %v", want, ring.Last(20))
 }
 
+func TestQuitFromTrayShutsDownThenQuits(t *testing.T) {
+	app := New(Options{})
+	var (
+		mu        sync.Mutex
+		order     []string
+		graceSeen time.Duration
+	)
+	quitDone := make(chan struct{})
+	app.shutdown = func(grace time.Duration) {
+		mu.Lock()
+		order = append(order, "shutdown")
+		graceSeen = grace
+		mu.Unlock()
+	}
+	app.quitApp = func() {
+		mu.Lock()
+		order = append(order, "quit")
+		mu.Unlock()
+		close(quitDone)
+	}
+
+	app.QuitFromTray()
+	select {
+	case <-quitDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("QuitFromTray did not quit")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(order, ","); got != "shutdown,quit" {
+		t.Fatalf("order = %q, want shutdown,quit", got)
+	}
+	if graceSeen != 10*time.Second {
+		t.Errorf("shutdown grace = %s, want 10s", graceSeen)
+	}
+}
+
+func TestQuitFromTrayIsIdempotentWhileShutdownInFlight(t *testing.T) {
+	app := New(Options{})
+	shutdownStarted := make(chan struct{})
+	releaseShutdown := make(chan struct{})
+	var shutdownCalls atomic.Int32
+	quitCalls := make(chan struct{}, 4)
+
+	app.shutdown = func(time.Duration) {
+		if shutdownCalls.Add(1) == 1 {
+			close(shutdownStarted)
+			<-releaseShutdown
+		}
+	}
+	app.quitApp = func() { quitCalls <- struct{}{} }
+
+	app.QuitFromTray()
+	<-shutdownStarted
+
+	// Reproducing rapid / repeated tray Quit clicks while the first 10s
+	// shutdown is still in flight: must NOT call quitApp early or run a
+	// second shutdown.
+	app.QuitFromTray()
+	app.QuitFromTray()
+
+	select {
+	case <-quitCalls:
+		t.Fatal("second QuitFromTray called quitApp before first shutdown completed")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseShutdown)
+	select {
+	case <-quitCalls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first QuitFromTray never called quitApp after shutdown finished")
+	}
+	select {
+	case <-quitCalls:
+		t.Fatal("QuitFromTray called quitApp more than once")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if got := shutdownCalls.Load(); got != 1 {
+		t.Fatalf("shutdown calls = %d, want 1", got)
+	}
+}
+
+func TestQuitFromTrayIgnoredAfterQuitForUpdate(t *testing.T) {
+	app := New(Options{})
+	var shutdownCalls atomic.Int32
+	quitCalls := make(chan struct{}, 2)
+	app.shutdown = func(time.Duration) { shutdownCalls.Add(1) }
+	app.quitApp = func() { quitCalls <- struct{}{} }
+
+	app.QuitForUpdate(0)
+	select {
+	case <-quitCalls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("QuitForUpdate did not quit")
+	}
+
+	app.QuitFromTray()
+	select {
+	case <-quitCalls:
+		t.Fatal("QuitFromTray ran after QuitForUpdate already claimed quitOnce")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if got := shutdownCalls.Load(); got != 1 {
+		t.Fatalf("shutdown calls = %d, want 1", got)
+	}
+}
+
 func TestInitialWindowBounds(t *testing.T) {
 	tests := []struct {
 		name                               string

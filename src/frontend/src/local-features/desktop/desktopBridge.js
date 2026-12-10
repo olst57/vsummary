@@ -22,6 +22,17 @@ function trimmedString(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function normalizeCloseBehavior(value) {
+  const normalized = trimmedString(value).toLowerCase();
+  if (normalized === "quit") {
+    return "quit";
+  }
+  if (normalized === "tray") {
+    return "tray";
+  }
+  return null;
+}
+
 /**
  * Normalise a requested update-exit delay: finite numbers are truncated and
  * clamped to `[0, MAX_UPDATE_EXIT_DELAY_SECONDS]`, anything else means "now".
@@ -239,6 +250,27 @@ export function createDesktopBridge(win = typeof window !== "undefined" ? window
         return true;
       } catch {
         return false;
+      }
+    },
+    async getCloseBehavior() {
+      if (!isDesktop()) {
+        return null;
+      }
+      try {
+        return normalizeCloseBehavior(await call("DesktopBridge.GetCloseBehavior")) ?? "tray";
+      } catch {
+        return null;
+      }
+    },
+    async setCloseBehavior(behavior) {
+      const normalized = normalizeCloseBehavior(behavior);
+      if (!isDesktop() || !normalized) {
+        return null;
+      }
+      try {
+        return normalizeCloseBehavior(await call("DesktopBridge.SetCloseBehavior", normalized)) ?? normalized;
+      } catch {
+        return null;
       }
     },
     isWindowInactive() {

@@ -1,7 +1,9 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { Palette, RotateCcw, Settings2, Type } from "lucide-react";
 
+import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { WorkspaceToggleSwitch } from "./shared/WorkspaceSettingsControls";
 
 export const DEFAULT_SUBTITLE_STYLE = {
@@ -128,19 +130,25 @@ export function WorkspaceNativeSubtitleSettings({
       >
         <Settings2 size={17} aria-hidden="true" />
       </button>
-      {open && panelPosition ? createPortal(
-        <div
-          ref={panelRef}
-          role="dialog"
-          aria-label="字幕外观"
-          className="workspace-elevated-panel fixed z-[70] overflow-y-auto rounded-2xl border p-3 text-strong shadow-2xl motion-fade-scale"
-          style={{
-            left: panelPosition.left,
-            width: panelPosition.width,
-            maxHeight: panelPosition.maxHeight,
-            ...(panelPosition.bottom != null ? { bottom: panelPosition.bottom } : { top: panelPosition.top }),
-          }}
-        >
+      {typeof document !== "undefined" ? createPortal(
+        <AnimatePresence onExitComplete={() => setPanelPosition(null)}>
+          {open && panelPosition ? (
+            <motion.div
+              key="workspace-subtitle-settings"
+              ref={panelRef}
+              role="dialog"
+              aria-label="字幕外观"
+              initial={{ opacity: 0, y: panelPosition.bottom != null ? 6 : -6, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1, transition: MOTION_TRANSITIONS.popoverEnter }}
+              exit={{ opacity: 0, y: panelPosition.bottom != null ? 4 : -4, scale: 0.97, transition: MOTION_TRANSITIONS.popoverExit }}
+              className={`workspace-elevated-panel fixed z-[70] ${panelPosition.bottom != null ? "origin-bottom-right" : "origin-top-right"} overflow-y-auto rounded-2xl border p-3 text-strong shadow-2xl`}
+              style={{
+                left: panelPosition.left,
+                width: panelPosition.width,
+                maxHeight: panelPosition.maxHeight,
+                ...(panelPosition.bottom != null ? { bottom: panelPosition.bottom } : { top: panelPosition.top }),
+              }}
+            >
           <div className="mb-2.5 flex items-center justify-between border-b border-line/80 pb-2">
             <div>
               <p className="text-xs font-bold tracking-tight">字幕外观</p>
@@ -217,7 +225,9 @@ export function WorkspaceNativeSubtitleSettings({
               <input aria-label="字幕位置" type="range" min="8" max="92" value={style.position} onChange={(event) => updateStyle({ position: Number(event.target.value) })} className="block w-full cursor-pointer accent-accent" />
             </label>
           </section>
-        </div>,
+            </motion.div>
+          ) : null}
+        </AnimatePresence>,
         document.body,
       ) : null}
     </div>

@@ -244,6 +244,8 @@ func run() error {
 		app.QuitForUpdate(delay)
 		return nil
 	}
+	desktopBridge.GetCloseBehaviorFn = app.CloseBehavior
+	desktopBridge.SetCloseBehaviorFn = app.SetCloseBehavior
 	// The bridge type mirrors shell.FileDropPayload; convert at the seam so
 	// bridge does not depend on shell.
 	desktopBridge.ConsumePendingDrop = func() *bridge.PendingFileDrop {

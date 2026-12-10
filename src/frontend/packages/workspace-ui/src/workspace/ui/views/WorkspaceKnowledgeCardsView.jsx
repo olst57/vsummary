@@ -127,39 +127,47 @@ export function WorkspaceKnowledgeCardsView({
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-2.5">
       <WorkspaceFeedbackBanner feedback={knowledgeCardsFeedback} onDismiss={onClearKnowledgeCardsFeedback} />
       <div className="flex justify-end">
         <button
           type="button"
           onClick={onGenerateKnowledgeCards}
-          className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-subtle transition-colors hover:border-accent/30 hover:bg-accent/8 hover:text-accent"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-subtle transition-colors hover:border-accent/30 hover:bg-accent/8 hover:text-accent"
         >
-          <RefreshCw size={14} strokeWidth={2.2} />
+          <RefreshCw size={13} strokeWidth={2.2} />
           重新生成知识卡片
         </button>
       </div>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div data-testid="knowledge-cards-list" className="flex flex-col gap-2.5">
         {knowledgeCards.cards.map((card) => (
           <article
             key={card.id}
-            className="workspace-elevated-panel rounded-4xl border p-6 transition-all hover:-translate-y-0.5 hover:border-line-strong"
+            className="workspace-elevated-panel w-full rounded-2xl border px-4 py-3 transition-colors hover:border-line-strong"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-widest text-subtle">{card.kind}</p>
-                <h3 className="mt-2 text-lg font-bold text-strong">{card.title}</h3>
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                {card.kind ? (
+                  <span className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">
+                    {card.kind}
+                  </span>
+                ) : null}
+                <h3 className="min-w-0 text-sm font-bold leading-snug text-strong">{card.title}</h3>
               </div>
-              <CopyToClipboardButton text={buildCardMarkdown(card)} className="shrink-0" />
+              <CopyToClipboardButton text={buildCardMarkdown(card)} iconSize={12} className="shrink-0" />
             </div>
-            <p className="mt-4 text-sm leading-relaxed text-subtle">{card.summary}</p>
-            <p className="mt-3 text-sm leading-relaxed text-body">{card.details}</p>
+            {card.summary ? (
+              <p className="mt-1.5 text-[13px] leading-relaxed text-subtle">{card.summary}</p>
+            ) : null}
+            {card.details ? (
+              <p className="mt-1 text-[13px] leading-relaxed text-body">{card.details}</p>
+            ) : null}
             {card.tags?.length ? (
-              <div className="mt-4 flex flex-wrap gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {card.tags.map((tag) => (
                   <span
                     key={`${card.id}-${tag}`}
-                    className="rounded-full border border-line/70 bg-soft/80 px-3 py-1 text-xs font-semibold text-subtle"
+                    className="rounded-full border border-line/70 bg-soft/80 px-2 py-0.5 text-[11px] font-medium text-subtle"
                   >
                     {tag}
                   </span>
