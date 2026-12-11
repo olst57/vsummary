@@ -38,3 +38,70 @@ def test_rate_limit_is_a_retryable_job_error():
         with pytest.raises(ModelApiError) as error:
             model.get_text_embedding("a")
         assert error.value.retryable and error.value.retry_after == 12
+
+
+def test_embedding_omits_dimensions_when_provider_rejects_parameter_with_400():
+    from backend.video_summary.infrastructure.rag.agent_memory.api_models import _MODELS_OMITTING_DIMENSIONS
+
+    _MODELS_OMITTING_DIMENSIONS.clear()
+    seen_payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append(body)
+        if "dimensions" in body:
+            return httpx.Response(
+                400,
+                json={"code": 20015, "message": "The parameter is invalid. Please check again."},
+            )
+        return httpx.Response(
+            200,
+            json={"data": [{"index": i, "embedding": [0.1, 0.2]} for i in range(len(body["input"]))]},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = ApiEmbedding(
+            ModelApiSettings("https://api.siliconflow.cn/v1/embeddings", "BAAI/bge-m3", "key", dimensions=2),
+            batch_size=2,
+            client=client,
+        )
+        # First call sends dimensions -> gets 400 -> retries without dimensions -> succeeds.
+        assert model.get_text_embedding_batch(["a", "b"]) == [[0.1, 0.2], [0.1, 0.2]]
+        # A brand-new ApiEmbedding instance for the same (endpoint, model) reuses the
+        # process-level cache and omits dimensions immediately without triggering any 400.
+        model2 = ApiEmbedding(
+            ModelApiSettings("https://api.siliconflow.cn/v1/embeddings", "BAAI/bge-m3", "key", dimensions=2),
+            batch_size=2,
+            client=client,
+        )
+        assert model2.get_text_embedding("c") == [0.1, 0.2]
+
+    assert len(seen_payloads) == 3
+    assert "dimensions" in seen_payloads[0]
+    assert "dimensions" not in seen_payloads[1]
+    assert "dimensions" not in seen_payloads[2]
+
+
+def test_embedding_fallback_still_rejects_mismatched_native_dimensions():
+    from backend.video_summary.infrastructure.rag.agent_memory.api_models import _MODELS_OMITTING_DIMENSIONS
+
+    _MODELS_OMITTING_DIMENSIONS.clear()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+        body = json.loads(request.content.decode("utf-8"))
+        if "dimensions" in body:
+            return httpx.Response(400, json={"code": 20015, "message": "invalid parameter"})
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1, 0.2, 0.3, 0.4]}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = ApiEmbedding(
+            ModelApiSettings("https://api.siliconflow.cn/v1/embeddings", "BAAI/bge-m3", "key", dimensions=2),
+            batch_size=2,
+            client=client,
+        )
+        with pytest.raises(ModelApiError) as error:
+            model.get_text_embedding("a")
+        assert error.value.code == "provider_invalid_embedding"
+        assert not error.value.retryable

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // The desktop window and the browser-extension side panel are separate browser
 // processes, so neither BroadcastChannel nor storage events can reach across.
@@ -56,6 +56,7 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
   } = api;
 
   return function LocalWorkspaceEffects({ state, dispatch }) {
+    const [workspaceSettingsLoaded, setWorkspaceSettingsLoaded] = useState(false);
     const librarySignatureRef = useRef(null);
     if (librarySignatureRef.current === null) {
       librarySignatureRef.current = workspaceLibrarySignature(state.library);
@@ -303,13 +304,16 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
       };
     }, [dispatch, state.backendReady, state.settingsPanelOpen, state.downloadingRagModelKey]);
 
+    const fasterWhisperAvailable = state.ui.runtimeCapabilities?.fasterWhisperAvailable;
+
     useEffect(() => {
       if (
         !state.backendReady
+        || !workspaceSettingsLoaded
         || state.ui.asrProvider === "aliyun_bailian"
         || (
           state.ui.asrProvider === "faster_whisper"
-          && state.ui.runtimeCapabilities?.fasterWhisperAvailable === false
+          && fasterWhisperAvailable === false
         )
       ) {
         return;
@@ -347,10 +351,11 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
           window.clearTimeout(timeoutId);
         }
       };
-    }, [dispatch, state.backendReady, state.ui.asrProvider]);
+    }, [dispatch, state.backendReady, workspaceSettingsLoaded, state.ui.asrProvider, fasterWhisperAvailable]);
 
     useEffect(() => {
       if (!state.backendReady) {
+        setWorkspaceSettingsLoaded(false);
         return;
       }
 
@@ -360,6 +365,7 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
         .then((settings) => {
           if (!cancelled) {
             dispatch({ type: "workspace_settings_loaded", settings, preserveDrafts: true });
+            setWorkspaceSettingsLoaded(true);
           }
         })
         .catch((error) => {

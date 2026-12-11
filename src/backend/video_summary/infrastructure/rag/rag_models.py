@@ -69,7 +69,7 @@ def find_local_fastembed_model(root_dir: Path, model_name: str, model_kind: str)
     try:
         metadata = _fastembed_metadata(model_name, model_kind)
         model_file = _metadata_model_file(metadata)
-    except (RuntimeError, ValueError):
+    except (ImportError, RuntimeError, ValueError):
         return None
     for model_dir in _model_dirs(fastembed_model_roots(root_dir), model_name, metadata):
         load_dir = _find_model_load_dir(model_dir, model_file)
@@ -274,8 +274,11 @@ class RagModelManager:
     def is_downloaded(self, key: str) -> bool:
         """判断指定模型是否已在本地某个候选目录里具备 `model_file`。"""
         spec = self._get_spec(key)
-        metadata = self._get_fastembed_metadata(spec)
-        model_file = _metadata_model_file(metadata)
+        try:
+            metadata = self._get_fastembed_metadata(spec)
+            model_file = _metadata_model_file(metadata)
+        except (ImportError, RuntimeError, ValueError):
+            return False
         return any(
             _has_required_file(model_dir, model_file)
             for model_dir in self._candidate_model_dirs(spec, metadata)
@@ -287,8 +290,11 @@ class RagModelManager:
         若全部候选目录均无 `model_file`，回退到第一个候选目录（供 FastEmbed 写入）。
         """
         spec = self._get_spec(key)
-        metadata = self._get_fastembed_metadata(spec)
-        model_file = _metadata_model_file(metadata)
+        try:
+            metadata = self._get_fastembed_metadata(spec)
+            model_file = _metadata_model_file(metadata)
+        except (ImportError, RuntimeError, ValueError):
+            return self._models_root / spec.model_name.rstrip("/").split("/")[-1]
         candidates = self._candidate_model_dirs(spec, metadata)
         for model_dir in candidates:
             if _has_required_file(model_dir, model_file):
@@ -441,16 +447,21 @@ class RagModelManager:
 
 def _fastembed_metadata(model_name: str, model_kind: str) -> dict:
     """从 FastEmbed 的 `list_supported_models()` 中找出模型元数据。"""
-    if model_kind == "embedding":
-        from fastembed import TextEmbedding
+    try:
+        if model_kind == "embedding":
+            from fastembed import TextEmbedding
 
-        models = TextEmbedding.list_supported_models()
-    elif model_kind == "reranker":
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
+            models = TextEmbedding.list_supported_models()
+        elif model_kind == "reranker":
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-        models = TextCrossEncoder.list_supported_models()
-    else:
-        raise ValueError(f"unsupported RAG model kind '{model_kind}'")
+            models = TextCrossEncoder.list_supported_models()
+        else:
+            raise ValueError(f"unsupported RAG model kind '{model_kind}'")
+    except ImportError as error:
+        raise RuntimeError(
+            "本地 FastEmbed 运行时尚未安装；请安装本地 CPU/GPU 运行时扩展，或在设置中改用云端 Embedding API。"
+        ) from error
     for model in models:
         if str(model.get("model", "")).lower() == model_name.lower():
             return model

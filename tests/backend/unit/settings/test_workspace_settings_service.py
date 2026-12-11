@@ -709,6 +709,233 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
                     asr_api_key=None,
                 )
 
+    def test_cloud_rag_embedding_and_rerank_settings_persist_keys_only_in_dotenv(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("OPENAI_API_KEY=llm-secret-1234\n", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded=set()),
+            )
+
+            saved = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=False,
+                asr_provider="aliyun_bailian",
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_endpoint="https://api.siliconflow.cn/v1/embeddings",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_dimensions=1024,
+                rag_embedding_api_key="sk-embed-secret-9999",
+                rag_embedding_device="cpu",
+                rag_max_hits=6,
+                rag_rerank_enabled=True,
+                rag_rerank_provider="api",
+                rag_rerank_endpoint="https://api.siliconflow.cn/v1/rerank",
+                rag_rerank_model="BAAI/bge-reranker-v2-m3",
+                rag_rerank_api_key="sk-rerank-secret-8888",
+                window_tokens=1000000,
+                answer_detail_level="medium",
+                reasoning_effort="none",
+                video_generation_concurrency=3,
+                web_search_enabled=False,
+            )
+
+            self.assertEqual(saved.rag_embedding_provider, "openai_compatible")
+            self.assertEqual(saved.rag_embedding_endpoint, "https://api.siliconflow.cn/v1/embeddings")
+            self.assertEqual(saved.rag_embedding_model, "BAAI/bge-m3")
+            self.assertEqual(saved.rag_embedding_dimensions, 1024)
+            self.assertTrue(saved.has_rag_embedding_api_key)
+            self.assertTrue(saved.rag_embedding_api_key_masked.endswith("9999"))
+            self.assertTrue(saved.rag_rerank_enabled)
+            self.assertEqual(saved.rag_rerank_provider, "api")
+            self.assertTrue(saved.has_rag_rerank_api_key)
+            self.assertTrue(saved.rag_rerank_api_key_masked.endswith("8888"))
+
+            toml_text = config_path.read_text(encoding="utf-8")
+            self.assertNotIn("sk-embed-secret-9999", toml_text)
+            self.assertNotIn("sk-rerank-secret-8888", toml_text)
+            self.assertEqual(service.get_rag_embedding_api_key(), "sk-embed-secret-9999")
+            self.assertEqual(service.get_rag_rerank_api_key(), "sk-rerank-secret-8888")
+
+            # Re-reading must keep cloud rerank enabled even with zero local models.
+            reloaded = service.get_workspace_settings()
+            self.assertTrue(reloaded.rag_rerank_enabled)
+            self.assertEqual(reloaded.rag_embedding_provider, "openai_compatible")
+            self.assertEqual(reloaded.rag_embedding_dimensions, 1024)
+
+            # Updating LLM provider settings must preserve RAG keys in .env.
+            service.update_provider_settings(
+                llm_provider="openai",
+                openai_base_url="https://api.openai.com/v1",
+                openai_model="gpt-5.4",
+                openai_api_key=None,
+                hf_endpoint="https://hf-mirror.com",
+            )
+            self.assertEqual(service.get_rag_embedding_api_key(), "sk-embed-secret-9999")
+            self.assertEqual(service.get_rag_rerank_api_key(), "sk-rerank-secret-8888")
+
+    def test_cloud_rag_embedding_allows_optional_and_clearable_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+
+            # Saving without dimensions succeeds and omits embedding_dimensions from settings.toml.
+            saved = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=False,
+                asr_provider="aliyun_bailian",
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_endpoint="https://api.siliconflow.cn/v1/embeddings",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_dimensions=None,
+                rag_embedding_api_key="sk-embed-key",
+                rag_embedding_device="cpu",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1000000,
+                answer_detail_level="medium",
+                reasoning_effort="none",
+                video_generation_concurrency=2,
+                web_search_enabled=False,
+            )
+            self.assertIsNone(saved.rag_embedding_dimensions)
+            self.assertNotIn("embedding_dimensions", config_path.read_text(encoding="utf-8"))
+
+            # Setting a custom dimension and then clearing it back to None removes it cleanly.
+            with_dims = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=False,
+                asr_provider="aliyun_bailian",
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_endpoint="https://api.siliconflow.cn/v1/embeddings",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_dimensions=1024,
+                rag_embedding_device="cpu",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1000000,
+                answer_detail_level="medium",
+                reasoning_effort="none",
+                video_generation_concurrency=2,
+                web_search_enabled=False,
+            )
+            self.assertEqual(with_dims.rag_embedding_dimensions, 1024)
+
+            cleared = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=False,
+                asr_provider="aliyun_bailian",
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_endpoint="https://api.siliconflow.cn/v1/embeddings",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_dimensions=None,
+                rag_embedding_device="cpu",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1000000,
+                answer_detail_level="medium",
+                reasoning_effort="none",
+                video_generation_concurrency=2,
+                web_search_enabled=False,
+            )
+            self.assertIsNone(cleared.rag_embedding_dimensions)
+            self.assertNotIn("embedding_dimensions", config_path.read_text(encoding="utf-8"))
+
+            with self.assertRaisesRegex(SettingsValidationError, "接口地址"):
+                service.update_workspace_settings(
+                    theme="light",
+                    show_takeaways=True,
+                    transcript_enhancement_enabled=False,
+                    asr_provider="aliyun_bailian",
+                    asr_model_quality="large-v3-turbo",
+                    transcription_mode="accurate",
+                    rag_embedding_provider="openai_compatible",
+                    rag_embedding_endpoint="not-a-url",
+                    rag_embedding_model="BAAI/bge-m3",
+                    rag_embedding_dimensions=None,
+                    rag_embedding_device="cpu",
+                    rag_max_hits=5,
+                    rag_rerank_enabled=False,
+                    window_tokens=1000000,
+                    answer_detail_level="medium",
+                    reasoning_effort="none",
+                    video_generation_concurrency=2,
+                    web_search_enabled=False,
+                )
+
+    def test_rag_embedding_and_rerank_connection_tests_detect_dimensions_and_succeed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text(
+                "EMBEDDING_API_KEY=saved-embed-key\nRERANK_API_KEY=saved-rerank-key\n",
+                encoding="utf-8",
+            )
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(_sample_settings_toml(), encoding="utf-8")
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+
+            with patch(
+                "backend.video_summary.infrastructure.rag.agent_memory.api_models.ApiEmbedding._get_text_embedding",
+                autospec=True,
+                return_value=[0.1] * 1024,
+            ) as embed_mock:
+                message, dims = service.test_rag_embedding_settings(
+                    rag_embedding_endpoint="https://api.siliconflow.cn/v1/embeddings",
+                    rag_embedding_model="BAAI/bge-m3",
+                    rag_embedding_dimensions=None,
+                    rag_embedding_api_key=None,
+                )
+            self.assertEqual(dims, 1024)
+            self.assertIn("1024", message)
+            embed_mock.assert_called_once()
+
+            with patch(
+                "backend.video_summary.infrastructure.rag.agent_memory.api_models.ApiReranker.score",
+                autospec=True,
+                return_value=[0.9, 0.1],
+            ) as rerank_mock:
+                rerank_msg = service.test_rag_rerank_settings(
+                    rag_rerank_endpoint="https://api.siliconflow.cn/v1/rerank",
+                    rag_rerank_model="BAAI/bge-reranker-v2-m3",
+                    rag_rerank_api_key=None,
+                )
+            self.assertIn("通过", rerank_msg)
+            rerank_mock.assert_called_once()
+            _, kwargs = rerank_mock.call_args
+            self.assertIn("query", kwargs)
+            self.assertIn("texts", kwargs)
+
 
 class FakeFasterWhisperModelManager:
     def is_supported(self, model_id: str) -> bool:

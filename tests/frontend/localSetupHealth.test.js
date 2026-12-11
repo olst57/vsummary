@@ -270,3 +270,85 @@ describe("evaluateLocalSetupHealth for keyless local providers", () => {
     expect(health.requiredItems.find((item) => item.id === "llm").missingParts).toContain("Ollama 地址");
   });
 });
+
+describe("evaluateLocalSetupHealth for cloud RAG and cloud-lite runtime", () => {
+  it("marks cloud openai_compatible embedding ready without local fastembed models", () => {
+    const health = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiBaseUrl: "https://api.example.com/v1",
+        openaiModel: "gpt-4o-mini",
+        hasOpenaiApiKey: true,
+        asrProvider: "aliyun_bailian",
+        asrCloudModel: "paraformer-v2",
+        hasAsrApiKey: true,
+        ragEmbeddingProvider: "openai_compatible",
+        ragEmbeddingEndpoint: "https://api.siliconflow.cn/v1/embeddings",
+        ragEmbeddingModel: "BAAI/bge-m3",
+        ragEmbeddingDimensions: null,
+        hasRagEmbeddingApiKey: true,
+        reasoningEffort: "none",
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "nvidia",
+          fasterWhisperAvailable: false,
+          gpuEmbeddingAvailable: false,
+          fastembedAvailable: false,
+          onnxruntimeAvailable: false,
+        },
+      },
+      fasterWhisperModels: [],
+      ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: false }],
+    });
+
+    const rag = health.requiredItems.find((item) => item.id === "rag");
+    expect(rag.status).toBe("ready");
+    expect(rag.summary).toContain("BAAI/bge-m3");
+    expect(health.allRequiredReady).toBe(true);
+    expect(health.overallStatus).toBe("ready");
+  });
+
+  it("reports missing fields for incomplete cloud embedding and guides cloud-lite users when fastembed is absent", () => {
+    const incompleteCloud = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiModel: "gpt-4o-mini",
+        hasOpenaiApiKey: true,
+        asrProvider: "aliyun_bailian",
+        hasAsrApiKey: true,
+        ragEmbeddingProvider: "openai_compatible",
+        ragEmbeddingEndpoint: "https://api.siliconflow.cn/v1/embeddings",
+        ragEmbeddingModel: "BAAI/bge-m3",
+        ragEmbeddingDimensions: null,
+        hasRagEmbeddingApiKey: false,
+      },
+      ragModels: [],
+    });
+    const ragCloud = incompleteCloud.requiredItems.find((item) => item.id === "rag");
+    expect(ragCloud.status).toBe("missing");
+    expect(ragCloud.summary).not.toContain("向量维度");
+    expect(ragCloud.summary).toContain("API Key");
+
+    const missingLocalEngine = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiModel: "gpt-4o-mini",
+        hasOpenaiApiKey: true,
+        asrProvider: "faster_whisper",
+        ragEmbeddingProvider: "fastembed",
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "nvidia",
+          fasterWhisperAvailable: false,
+          gpuEmbeddingAvailable: false,
+          fastembedAvailable: false,
+          onnxruntimeAvailable: false,
+        },
+      },
+      fasterWhisperModels: [],
+      ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: false }],
+    });
+    expect(missingLocalEngine.requiredItems.find((item) => item.id === "asr").recommendedModelId).toBeNull();
+    expect(missingLocalEngine.requiredItems.find((item) => item.id === "rag").summary).toContain("云端 Embedding API");
+  });
+});

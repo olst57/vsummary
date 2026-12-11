@@ -18,6 +18,8 @@ class RuntimeCapabilities:
     faster_whisper_available: bool
     gpu_embedding_available: bool
     unavailable_reason: str | None
+    fastembed_available: bool = True
+    onnxruntime_available: bool = True
 
 
 def detect_runtime_capabilities() -> RuntimeCapabilities:
@@ -31,22 +33,29 @@ def detect_runtime_capabilities() -> RuntimeCapabilities:
     nvidia_cuda_available = _is_nvidia_cuda_available()
     accelerator = _detect_accelerator(system_name, nvidia_cuda_available)
     local_cuda_available = nvidia_cuda_available and system_name != "darwin"
+    has_onnxruntime = find_spec("onnxruntime") is not None
+    has_faster_whisper = find_spec("faster_whisper") is not None
+    has_fastembed = find_spec("fastembed") is not None
     gpu_embedding_available = False
-    if local_cuda_available and find_spec("onnxruntime") is not None:
+    if local_cuda_available and has_onnxruntime:
         import onnxruntime
         gpu_embedding_available = "CUDAExecutionProvider" in onnxruntime.get_available_providers()
     unavailable_reason = None if local_cuda_available else _build_unavailable_reason(system_name, accelerator)
-    if local_cuda_available and not gpu_embedding_available:
+    if not has_faster_whisper and not has_onnxruntime:
+        unavailable_reason = "当前为云端轻量版运行环境，未内置本地推理运行时（faster-whisper / ONNX Runtime）；请使用云端服务或安装本地运行环境。"
+    elif local_cuda_available and not gpu_embedding_available:
         unavailable_reason = "检测到 NVIDIA 显卡，但当前 Python 的 ONNX Runtime 不支持 CUDA；检索模型请使用 CPU 或安装 GPU 运行环境。"
     return RuntimeCapabilities(
         platform=system_name,
         accelerator=accelerator,
         nvidia_cuda_available=nvidia_cuda_available,
-        # faster-whisper supports CPU execution. CUDA controls acceleration, not
-        # whether the Local CPU product may select the ASR provider at all.
-        faster_whisper_available=True,
+        # faster-whisper supports CPU execution when installed; in the cloud-lite
+        # package it is omitted until the user installs a local ASR runtime.
+        faster_whisper_available=has_faster_whisper,
         gpu_embedding_available=gpu_embedding_available,
         unavailable_reason=unavailable_reason,
+        fastembed_available=has_fastembed,
+        onnxruntime_available=has_onnxruntime,
     )
 
 

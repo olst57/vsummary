@@ -148,6 +148,8 @@ class RuntimeCapabilitiesResponse(BaseModel):
     faster_whisper_available: bool
     gpu_embedding_available: bool
     unavailable_reason: str | None = None
+    fastembed_available: bool = True
+    onnxruntime_available: bool = True
 
 
 class WorkspaceSettingsResponse(BaseModel):
@@ -166,9 +168,20 @@ class WorkspaceSettingsResponse(BaseModel):
     asr_base_url: str
     has_asr_api_key: bool
     asr_api_key_masked: str
+    rag_embedding_provider: str = "fastembed"
+    rag_embedding_endpoint: str = ""
+    rag_embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    rag_embedding_dimensions: int | None = None
+    has_rag_embedding_api_key: bool = False
+    rag_embedding_api_key_masked: str = ""
     rag_embedding_device: str
     rag_max_hits: int
     rag_rerank_enabled: bool
+    rag_rerank_provider: str = "fastembed"
+    rag_rerank_endpoint: str = ""
+    rag_rerank_model: str = ""
+    has_rag_rerank_api_key: bool = False
+    rag_rerank_api_key_masked: str = ""
     window_tokens: int
     answer_detail_level: str = "medium"
     reasoning_effort: str = "none"
@@ -225,9 +238,18 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
     asr_cloud_model: str = "paraformer-v2"
     asr_base_url: str = "https://dashscope.aliyuncs.com"
     asr_api_key: str | None = None
+    rag_embedding_provider: str | None = None
+    rag_embedding_endpoint: str | None = None
+    rag_embedding_model: str | None = None
+    rag_embedding_dimensions: int | None = None
+    rag_embedding_api_key: str | None = None
     rag_embedding_device: str
     rag_max_hits: int
     rag_rerank_enabled: bool
+    rag_rerank_provider: str | None = None
+    rag_rerank_endpoint: str | None = None
+    rag_rerank_model: str | None = None
+    rag_rerank_api_key: str | None = None
     window_tokens: int
     answer_detail_level: str = "medium"
     reasoning_effort: str = "none"
@@ -337,6 +359,43 @@ class AsrApiKeyResponse(BaseModel):
     """明文 ASR API Key 的响应模型。"""
 
     asr_api_key: str
+
+
+class RagEmbeddingApiKeyResponse(BaseModel):
+    """明文云端 Embedding API Key 的响应模型。"""
+
+    rag_embedding_api_key: str
+
+
+class RagRerankApiKeyResponse(BaseModel):
+    """明文云端 Rerank API Key 的响应模型。"""
+
+    rag_rerank_api_key: str
+
+
+class TestRagEmbeddingSettingsRequest(BaseModel):
+    """测试云端 Embedding 接口连通性与向量维度的请求体。"""
+
+    rag_embedding_endpoint: str
+    rag_embedding_model: str
+    rag_embedding_dimensions: int | None = None
+    rag_embedding_api_key: str | None = None
+
+
+class TestRagEmbeddingSettingsResponse(BaseModel):
+    """测试云端 Embedding 接口的响应体（含自动识别到的向量维度）。"""
+
+    ok: bool
+    message: str
+    detected_dimensions: int | None = None
+
+
+class TestRagRerankSettingsRequest(BaseModel):
+    """测试云端 Rerank 接口连通性的请求体。"""
+
+    rag_rerank_endpoint: str
+    rag_rerank_model: str
+    rag_rerank_api_key: str | None = None
 
 
 class TestAsrSettingsRequest(BaseModel):

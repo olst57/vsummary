@@ -22,10 +22,15 @@ from backend.api.schemas.contracts import (
     ProviderApiKeyResponse,
     ProviderModelsResponse,
     ProviderSettingsResponse,
+    RagEmbeddingApiKeyResponse,
     RagModelResponse,
+    RagRerankApiKeyResponse,
     RuntimeCapabilitiesResponse,
     TestAsrSettingsRequest,
     TestProviderSettingsResponse,
+    TestRagEmbeddingSettingsRequest,
+    TestRagEmbeddingSettingsResponse,
+    TestRagRerankSettingsRequest,
     UpdateProviderSettingsRequest,
     UpdateWorkspaceSettingsRequest,
     WorkspaceSettingsResponse,
@@ -111,9 +116,20 @@ def _to_workspace_settings_response(settings) -> WorkspaceSettingsResponse:
         asr_base_url=settings.asr_base_url,
         has_asr_api_key=settings.has_asr_api_key,
         asr_api_key_masked=settings.asr_api_key_masked,
+        rag_embedding_provider=settings.rag_embedding_provider,
+        rag_embedding_endpoint=settings.rag_embedding_endpoint,
+        rag_embedding_model=settings.rag_embedding_model,
+        rag_embedding_dimensions=settings.rag_embedding_dimensions,
+        has_rag_embedding_api_key=settings.has_rag_embedding_api_key,
+        rag_embedding_api_key_masked=settings.rag_embedding_api_key_masked,
         rag_embedding_device=settings.rag_embedding_device,
         rag_max_hits=settings.rag_max_hits,
         rag_rerank_enabled=settings.rag_rerank_enabled,
+        rag_rerank_provider=settings.rag_rerank_provider,
+        rag_rerank_endpoint=settings.rag_rerank_endpoint,
+        rag_rerank_model=settings.rag_rerank_model,
+        has_rag_rerank_api_key=settings.has_rag_rerank_api_key,
+        rag_rerank_api_key_masked=settings.rag_rerank_api_key_masked,
         window_tokens=settings.window_tokens,
         answer_detail_level=settings.answer_detail_level,
         reasoning_effort=settings.reasoning_effort,
@@ -137,6 +153,8 @@ def _to_workspace_settings_response(settings) -> WorkspaceSettingsResponse:
             faster_whisper_available=capabilities.faster_whisper_available,
             gpu_embedding_available=capabilities.gpu_embedding_available,
             unavailable_reason=capabilities.unavailable_reason,
+            fastembed_available=capabilities.fastembed_available,
+            onnxruntime_available=capabilities.onnxruntime_available,
         ),
     )
 
@@ -173,9 +191,18 @@ async def update_workspace_settings(
             asr_cloud_model=request.asr_cloud_model,
             asr_base_url=request.asr_base_url,
             asr_api_key=request.asr_api_key,
+            rag_embedding_provider=request.rag_embedding_provider,
+            rag_embedding_endpoint=request.rag_embedding_endpoint,
+            rag_embedding_model=request.rag_embedding_model,
+            rag_embedding_dimensions=request.rag_embedding_dimensions,
+            rag_embedding_api_key=request.rag_embedding_api_key,
             rag_embedding_device=request.rag_embedding_device,
             rag_max_hits=request.rag_max_hits,
             rag_rerank_enabled=request.rag_rerank_enabled,
+            rag_rerank_provider=request.rag_rerank_provider,
+            rag_rerank_endpoint=request.rag_rerank_endpoint,
+            rag_rerank_model=request.rag_rerank_model,
+            rag_rerank_api_key=request.rag_rerank_api_key,
             window_tokens=request.window_tokens,
             answer_detail_level=request.answer_detail_level,
             reasoning_effort=request.reasoning_effort,
@@ -216,6 +243,69 @@ async def update_workspace_settings(
 def get_settings_asr_api_key(container: ApiContainerDep) -> AsrApiKeyResponse:
     """GET /api/settings/asr-api-key — 获取 ASR API Key 原文。"""
     return AsrApiKeyResponse(asr_api_key=container.settings_service.get_asr_api_key())
+
+
+@router.get("/api/settings/rag-embedding-api-key", response_model=RagEmbeddingApiKeyResponse)
+def get_settings_rag_embedding_api_key(container: ApiContainerDep) -> RagEmbeddingApiKeyResponse:
+    """GET /api/settings/rag-embedding-api-key — 获取云端 Embedding API Key 原文。"""
+    return RagEmbeddingApiKeyResponse(
+        rag_embedding_api_key=container.settings_service.get_rag_embedding_api_key()
+    )
+
+
+@router.get("/api/settings/rag-rerank-api-key", response_model=RagRerankApiKeyResponse)
+def get_settings_rag_rerank_api_key(container: ApiContainerDep) -> RagRerankApiKeyResponse:
+    """GET /api/settings/rag-rerank-api-key — 获取云端 Rerank API Key 原文。"""
+    return RagRerankApiKeyResponse(
+        rag_rerank_api_key=container.settings_service.get_rag_rerank_api_key()
+    )
+
+
+@router.post("/api/settings/rag/embedding/test", response_model=TestRagEmbeddingSettingsResponse)
+def test_rag_embedding_settings(
+    request: TestRagEmbeddingSettingsRequest,
+    container: ApiContainerDep,
+) -> TestRagEmbeddingSettingsResponse:
+    """POST /api/settings/rag/embedding/test — 测试云端 Embedding 连接并识别向量维度。"""
+    try:
+        message, detected_dimensions = container.settings_service.test_rag_embedding_settings(
+            rag_embedding_endpoint=request.rag_embedding_endpoint,
+            rag_embedding_model=request.rag_embedding_model,
+            rag_embedding_dimensions=request.rag_embedding_dimensions,
+            rag_embedding_api_key=request.rag_embedding_api_key,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return TestRagEmbeddingSettingsResponse(
+        ok=True,
+        message=message,
+        detected_dimensions=detected_dimensions,
+    )
+
+
+@router.post("/api/settings/rag/rerank/test", response_model=TestProviderSettingsResponse)
+def test_rag_rerank_settings(
+    request: TestRagRerankSettingsRequest,
+    container: ApiContainerDep,
+) -> TestProviderSettingsResponse:
+    """POST /api/settings/rag/rerank/test — 测试云端 Rerank 连接。"""
+    try:
+        message = container.settings_service.test_rag_rerank_settings(
+            rag_rerank_endpoint=request.rag_rerank_endpoint,
+            rag_rerank_model=request.rag_rerank_model,
+            rag_rerank_api_key=request.rag_rerank_api_key,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return TestProviderSettingsResponse(ok=True, message=message)
 
 
 @router.post("/api/settings/asr/test", response_model=TestProviderSettingsResponse)

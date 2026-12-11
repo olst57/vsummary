@@ -150,6 +150,17 @@ class WorkspaceSettings:
     chaoxing_request_delay_seconds: float
     chaoxing_init_course_delay_seconds: float
     output_language: str = "auto"
+    rag_embedding_provider: str = "fastembed"
+    rag_embedding_endpoint: str = ""
+    rag_embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    rag_embedding_dimensions: int | None = None
+    has_rag_embedding_api_key: bool = False
+    rag_embedding_api_key_masked: str = ""
+    rag_rerank_provider: str = "fastembed"
+    rag_rerank_endpoint: str = ""
+    rag_rerank_model: str = ""
+    has_rag_rerank_api_key: bool = False
+    rag_rerank_api_key_masked: str = ""
 
 
 class SettingsServicePort(Protocol):
@@ -195,6 +206,15 @@ class SettingsServicePort(Protocol):
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
         output_language: str | None = None,
+        rag_embedding_provider: str | None = None,
+        rag_embedding_endpoint: str | None = None,
+        rag_embedding_model: str | None = None,
+        rag_embedding_dimensions: int | None = None,
+        rag_embedding_api_key: str | None = None,
+        rag_rerank_provider: str | None = None,
+        rag_rerank_endpoint: str | None = None,
+        rag_rerank_model: str | None = None,
+        rag_rerank_api_key: str | None = None,
     ) -> WorkspaceSettings:
         """校验并把新的工作区配置落盘到 `settings.toml`。"""
         ...
@@ -211,6 +231,14 @@ class SettingsServicePort(Protocol):
         """返回当前 `.env` 中明文保存的 ASR API Key。"""
         ...
 
+    def get_rag_embedding_api_key(self) -> str:
+        """返回当前 `.env` 中明文保存的云端 Embedding API Key。"""
+        ...
+
+    def get_rag_rerank_api_key(self) -> str:
+        """返回当前 `.env` 中明文保存的云端 Rerank API Key。"""
+        ...
+
     def test_asr_settings(
         self,
         *,
@@ -220,6 +248,27 @@ class SettingsServicePort(Protocol):
         asr_api_key: str | None,
     ) -> str:
         """测试 ASR provider 连接，返回回执文本。"""
+        ...
+
+    def test_rag_embedding_settings(
+        self,
+        *,
+        rag_embedding_endpoint: str,
+        rag_embedding_model: str,
+        rag_embedding_dimensions: int | None,
+        rag_embedding_api_key: str | None,
+    ) -> tuple[str, int]:
+        """测试云端 Embedding 连接并返回 (回执文本, 识别到的向量维度)。"""
+        ...
+
+    def test_rag_rerank_settings(
+        self,
+        *,
+        rag_rerank_endpoint: str,
+        rag_rerank_model: str,
+        rag_rerank_api_key: str | None,
+    ) -> str:
+        """测试云端 Rerank 连接，返回回执文本。"""
         ...
 
     def update_provider_settings(
@@ -302,8 +351,11 @@ class SettingsService:
         """
         settings = load_settings(self._config_path, self._root_dir)
         env_settings = load_env_settings(self._root_dir)
+        rerank_provider = settings.agent_retrieval.rerank_provider
         rag_rerank_enabled = settings.agent_retrieval.rerank_enabled and (
-            self._rag_model_manager is None or self._rag_model_manager.is_downloaded("reranker")
+            rerank_provider == "api"
+            or self._rag_model_manager is None
+            or self._rag_model_manager.is_downloaded("reranker")
         )
         return WorkspaceSettings(
             theme=settings.workspace_ui.theme,
@@ -340,6 +392,17 @@ class SettingsService:
             chaoxing_request_delay_seconds=settings.external_import.chaoxing.request_delay_seconds,
             chaoxing_init_course_delay_seconds=settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=settings.generation.output_language,
+            rag_embedding_provider=settings.agent_retrieval.embedding_provider,
+            rag_embedding_endpoint=settings.agent_retrieval.embedding_endpoint,
+            rag_embedding_model=settings.agent_retrieval.embedding_model,
+            rag_embedding_dimensions=settings.agent_retrieval.embedding_dimensions,
+            has_rag_embedding_api_key=bool(env_settings.embedding_api_key),
+            rag_embedding_api_key_masked=_mask_api_key(env_settings.embedding_api_key),
+            rag_rerank_provider=rerank_provider,
+            rag_rerank_endpoint=settings.agent_retrieval.rerank_endpoint,
+            rag_rerank_model=settings.agent_retrieval.rerank_model,
+            has_rag_rerank_api_key=bool(env_settings.rerank_api_key),
+            rag_rerank_api_key_masked=_mask_api_key(env_settings.rerank_api_key),
         )
 
     def update_workspace_settings(
@@ -374,6 +437,15 @@ class SettingsService:
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
         output_language: str | None = None,
+        rag_embedding_provider: str | None = None,
+        rag_embedding_endpoint: str | None = None,
+        rag_embedding_model: str | None = None,
+        rag_embedding_dimensions: int | None = None,
+        rag_embedding_api_key: str | None = None,
+        rag_rerank_provider: str | None = None,
+        rag_rerank_endpoint: str | None = None,
+        rag_rerank_model: str | None = None,
+        rag_rerank_api_key: str | None = None,
     ) -> WorkspaceSettings:
         """校验并把工作区可调配置落盘到 `settings.toml`。
 
@@ -416,7 +488,21 @@ class SettingsService:
         if normalized_asr_provider == "faster_whisper" and not capabilities.faster_whisper_available:
             raise SettingsValidationError(capabilities.unavailable_reason or "本机不支持 faster-whisper。")
         normalized_embedding_device = rag_embedding_device.strip().lower()
-        if normalized_embedding_device in {"gpu", "cuda"} and not capabilities.gpu_embedding_available:
+        normalized_embedding_provider = (
+            rag_embedding_provider.strip().lower() if rag_embedding_provider is not None else None
+        )
+        if normalized_embedding_provider is not None and normalized_embedding_provider not in {"fastembed", "openai_compatible"}:
+            raise SettingsValidationError(f"unsupported rag embedding provider '{normalized_embedding_provider}'")
+        normalized_rerank_provider = (
+            rag_rerank_provider.strip().lower() if rag_rerank_provider is not None else None
+        )
+        if normalized_rerank_provider is not None and normalized_rerank_provider not in {"fastembed", "api"}:
+            raise SettingsValidationError(f"unsupported rag rerank provider '{normalized_rerank_provider}'")
+        if (
+            (normalized_embedding_provider or "fastembed") == "fastembed"
+            and normalized_embedding_device in {"gpu", "cuda"}
+            and not capabilities.gpu_embedding_available
+        ):
             raise SettingsValidationError(capabilities.unavailable_reason or "本机不支持 FastEmbed GPU。")
         model_manager = (
             self._whisper_cpp_model_manager
@@ -465,15 +551,84 @@ class SettingsService:
             raise SettingsValidationError("chaoxing_request_delay_seconds 必须是大于等于 0 的数字。")
         if chaoxing_init_course_delay_seconds < 0:
             raise SettingsValidationError("chaoxing_init_course_delay_seconds 必须是大于等于 0 的数字。")
-        if (
-            rag_rerank_enabled
-            and self._rag_model_manager is not None
-            and not self._rag_model_manager.is_downloaded("reranker")
-        ):
-            raise SettingsValidationError(RAG_RERANKER_REQUIRED_MESSAGE)
-
         with self._settings_lock:
             current_settings = load_settings(self._config_path, self._root_dir)
+            current_env = load_env_settings(self._root_dir)
+            effective_embedding_provider = (
+                normalized_embedding_provider
+                if normalized_embedding_provider is not None
+                else current_settings.agent_retrieval.embedding_provider
+            )
+            effective_embedding_endpoint = (
+                rag_embedding_endpoint.strip()
+                if rag_embedding_endpoint is not None
+                else current_settings.agent_retrieval.embedding_endpoint
+            )
+            effective_embedding_model = (
+                rag_embedding_model.strip()
+                if rag_embedding_model is not None
+                else current_settings.agent_retrieval.embedding_model
+            )
+            # When a modern client submits `rag_embedding_provider`, treat its
+            # `rag_embedding_dimensions` value as authoritative so clearing the
+            # optional field (`None`) actually removes it from `settings.toml`.
+            effective_embedding_dimensions = (
+                rag_embedding_dimensions
+                if normalized_embedding_provider is not None
+                else current_settings.agent_retrieval.embedding_dimensions
+            )
+            effective_embedding_api_key = (
+                rag_embedding_api_key.strip()
+                if rag_embedding_api_key is not None
+                else current_env.embedding_api_key
+            )
+            effective_rerank_provider = (
+                normalized_rerank_provider
+                if normalized_rerank_provider is not None
+                else current_settings.agent_retrieval.rerank_provider
+            )
+            effective_rerank_endpoint = (
+                rag_rerank_endpoint.strip()
+                if rag_rerank_endpoint is not None
+                else current_settings.agent_retrieval.rerank_endpoint
+            )
+            effective_rerank_model = (
+                rag_rerank_model.strip()
+                if rag_rerank_model is not None
+                else current_settings.agent_retrieval.rerank_model
+            )
+            effective_rerank_api_key = (
+                rag_rerank_api_key.strip()
+                if rag_rerank_api_key is not None
+                else current_env.rerank_api_key
+            )
+
+            if effective_embedding_provider == "openai_compatible":
+                _validate_rag_api_fields(
+                    kind="Embedding",
+                    endpoint=effective_embedding_endpoint,
+                    model=effective_embedding_model,
+                    api_key=effective_embedding_api_key,
+                    dimensions=effective_embedding_dimensions,
+                    require_dimensions=False,
+                )
+
+            if rag_rerank_enabled:
+                if effective_rerank_provider == "api":
+                    _validate_rag_api_fields(
+                        kind="Rerank",
+                        endpoint=effective_rerank_endpoint,
+                        model=effective_rerank_model,
+                        api_key=effective_rerank_api_key,
+                        dimensions=None,
+                        require_dimensions=False,
+                    )
+                elif (
+                    self._rag_model_manager is not None
+                    and not self._rag_model_manager.is_downloaded("reranker")
+                ):
+                    raise SettingsValidationError(RAG_RERANKER_REQUIRED_MESSAGE)
+
             next_settings = replace_workspace_ui_settings(
                 current_settings,
                 WorkspaceUiSettings(
@@ -498,6 +653,15 @@ class SettingsService:
                 embedding_device=rag_embedding_device,
                 max_hits=rag_max_hits,
                 rerank_enabled=rag_rerank_enabled,
+                embedding_provider=effective_embedding_provider,
+                embedding_endpoint=effective_embedding_endpoint,
+                embedding_model=effective_embedding_model,
+                embedding_dimensions=effective_embedding_dimensions,
+                embedding_api_key=effective_embedding_api_key,
+                rerank_provider=effective_rerank_provider,
+                rerank_endpoint=effective_rerank_endpoint,
+                rerank_model=effective_rerank_model,
+                rerank_api_key=effective_rerank_api_key,
             )
             next_settings = replace_agent_context_window_tokens(next_settings, window_tokens)
             next_settings = replace_agent_context_answer_detail_level(next_settings, answer_detail_level)
@@ -528,17 +692,24 @@ class SettingsService:
                 init_course_delay_seconds=chaoxing_init_course_delay_seconds,
             )
             save_settings(self._config_path, next_settings)
-            if asr_api_key is not None:
-                env_settings = load_env_settings(self._root_dir)
+            if (
+                asr_api_key is not None
+                or rag_embedding_api_key is not None
+                or rag_rerank_api_key is not None
+            ):
                 save_env_settings(
                     self._root_dir,
                     EnvSettings(
-                        provider=env_settings.provider,
-                        base_url=env_settings.base_url,
-                        model=env_settings.model,
-                        api_key=env_settings.api_key,
-                        hf_endpoint=env_settings.hf_endpoint,
-                        dashscope_api_key=asr_api_key.strip(),
+                        provider=current_env.provider,
+                        base_url=current_env.base_url,
+                        model=current_env.model,
+                        api_key=current_env.api_key,
+                        hf_endpoint=current_env.hf_endpoint,
+                        dashscope_api_key=(
+                            asr_api_key.strip() if asr_api_key is not None else current_env.dashscope_api_key
+                        ),
+                        embedding_api_key=effective_embedding_api_key,
+                        rerank_api_key=effective_rerank_api_key,
                     ),
                 )
                 apply_runtime_env_overrides(self._root_dir)
@@ -579,6 +750,17 @@ class SettingsService:
             chaoxing_request_delay_seconds=next_settings.external_import.chaoxing.request_delay_seconds,
             chaoxing_init_course_delay_seconds=next_settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=next_settings.generation.output_language,
+            rag_embedding_provider=next_settings.agent_retrieval.embedding_provider,
+            rag_embedding_endpoint=next_settings.agent_retrieval.embedding_endpoint,
+            rag_embedding_model=next_settings.agent_retrieval.embedding_model,
+            rag_embedding_dimensions=next_settings.agent_retrieval.embedding_dimensions,
+            has_rag_embedding_api_key=bool(env_settings.embedding_api_key),
+            rag_embedding_api_key_masked=_mask_api_key(env_settings.embedding_api_key),
+            rag_rerank_provider=next_settings.agent_retrieval.rerank_provider,
+            rag_rerank_endpoint=next_settings.agent_retrieval.rerank_endpoint,
+            rag_rerank_model=next_settings.agent_retrieval.rerank_model,
+            has_rag_rerank_api_key=bool(env_settings.rerank_api_key),
+            rag_rerank_api_key_masked=_mask_api_key(env_settings.rerank_api_key),
         )
 
     def get_provider_settings(self) -> ProviderSettings:
@@ -605,6 +787,122 @@ class SettingsService:
     def get_asr_api_key(self) -> str:
         """读取 `.env` 中明文保存的 ASR API Key。"""
         return load_env_settings(self._root_dir).dashscope_api_key
+
+    def get_rag_embedding_api_key(self) -> str:
+        """读取 `.env` 中明文保存的云端 Embedding API Key。"""
+        return load_env_settings(self._root_dir).embedding_api_key
+
+    def get_rag_rerank_api_key(self) -> str:
+        """读取 `.env` 中明文保存的云端 Rerank API Key。"""
+        return load_env_settings(self._root_dir).rerank_api_key
+
+    def test_rag_embedding_settings(
+        self,
+        *,
+        rag_embedding_endpoint: str,
+        rag_embedding_model: str,
+        rag_embedding_dimensions: int | None,
+        rag_embedding_api_key: str | None,
+    ) -> tuple[str, int]:
+        """测试云端 Embedding 连接并自动识别向量维度，不持久化配置。"""
+        from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
+            ApiEmbedding,
+            ModelApiError,
+            ModelApiSettings,
+        )
+
+        endpoint = rag_embedding_endpoint.strip()
+        model = rag_embedding_model.strip()
+        api_key = self._resolve_rag_embedding_api_key(rag_embedding_api_key)
+        _validate_rag_api_fields(
+            kind="Embedding",
+            endpoint=endpoint,
+            model=model,
+            api_key=api_key,
+            dimensions=rag_embedding_dimensions,
+            require_dimensions=False,
+        )
+        probe_settings = ModelApiSettings(
+            endpoint=endpoint,
+            model=model,
+            api_key=api_key,
+            timeout_seconds=20,
+            dimensions=rag_embedding_dimensions,
+        )
+        client = ApiEmbedding(probe_settings, batch_size=1)
+        try:
+            vector = client._get_text_embedding("VSummary connection test")
+        except ModelApiError as error:
+            if (
+                rag_embedding_dimensions is not None
+                and error.code == "provider_invalid_embedding"
+            ):
+                # User pre-filled a mismatched dimension on a fixed-dimension model;
+                # probe without dimension constraint so we can auto-fill the native width.
+                native_settings = ModelApiSettings(
+                    endpoint=endpoint,
+                    model=model,
+                    api_key=api_key,
+                    timeout_seconds=20,
+                    dimensions=None,
+                )
+                native_client = ApiEmbedding(native_settings, batch_size=1)
+                try:
+                    vector = native_client._get_text_embedding("VSummary connection test")
+                except ModelApiError as native_error:
+                    raise RuntimeError(_describe_model_api_error("云端 Embedding", native_error)) from native_error
+                finally:
+                    native_client.close()
+                detected_dimensions = len(vector)
+                return (
+                    f"云端 Embedding 连接成功（模型原生维度：{detected_dimensions}，建议维度留空或填写 {detected_dimensions}）",
+                    detected_dimensions,
+                )
+            raise RuntimeError(_describe_model_api_error("云端 Embedding", error)) from error
+        finally:
+            client.close()
+        detected_dimensions = len(vector)
+        return (f"云端 Embedding 连接成功（输出维度：{detected_dimensions}）", detected_dimensions)
+
+    def test_rag_rerank_settings(
+        self,
+        *,
+        rag_rerank_endpoint: str,
+        rag_rerank_model: str,
+        rag_rerank_api_key: str | None,
+    ) -> str:
+        """测试云端 Rerank 连接，不持久化配置。"""
+        from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
+            ApiReranker,
+            ModelApiError,
+            ModelApiSettings,
+        )
+
+        endpoint = rag_rerank_endpoint.strip()
+        model = rag_rerank_model.strip()
+        api_key = self._resolve_rag_rerank_api_key(rag_rerank_api_key)
+        _validate_rag_api_fields(
+            kind="Rerank",
+            endpoint=endpoint,
+            model=model,
+            api_key=api_key,
+            dimensions=None,
+            require_dimensions=False,
+        )
+        probe_settings = ModelApiSettings(
+            endpoint=endpoint,
+            model=model,
+            api_key=api_key,
+            timeout_seconds=20,
+        )
+        reranker = ApiReranker(probe_settings)
+        try:
+            reranker.score(query="docker", texts=["docker pull nginx", "today weather"])
+        except ModelApiError as error:
+            raise RuntimeError(_describe_model_api_error("云端 Rerank", error)) from error
+        finally:
+            reranker.close()
+        return "云端 Rerank 连接测试通过。"
 
     def test_asr_settings(
         self,
@@ -803,6 +1101,7 @@ class SettingsService:
         hf_endpoint: str,
     ) -> None:
         """把 LLM provider 配置封装为 `EnvSettings` 并落盘到 `.env`（原子写）。"""
+        existing_env = load_env_settings(self._root_dir)
         save_env_settings(
             self._root_dir,
             EnvSettings(
@@ -811,7 +1110,9 @@ class SettingsService:
                 model=openai_model,
                 api_key=openai_api_key,
                 hf_endpoint=hf_endpoint,
-                dashscope_api_key=load_env_settings(self._root_dir).dashscope_api_key,
+                dashscope_api_key=existing_env.dashscope_api_key,
+                embedding_api_key=existing_env.embedding_api_key,
+                rerank_api_key=existing_env.rerank_api_key,
             ),
         )
         apply_runtime_env_overrides(self._root_dir)
@@ -885,6 +1186,61 @@ class SettingsService:
         if asr_api_key is None:
             return load_env_settings(self._root_dir).dashscope_api_key
         return asr_api_key.strip()
+
+    def _resolve_rag_embedding_api_key(self, api_key: str | None) -> str:
+        """解析云端 Embedding API Key：`None` 时回落到 `.env` 现有值。"""
+        if api_key is None:
+            return load_env_settings(self._root_dir).embedding_api_key
+        return api_key.strip()
+
+    def _resolve_rag_rerank_api_key(self, api_key: str | None) -> str:
+        """解析云端 Rerank API Key：`None` 时回落到 `.env` 现有值。"""
+        if api_key is None:
+            return load_env_settings(self._root_dir).rerank_api_key
+        return api_key.strip()
+
+
+def _validate_rag_api_fields(
+    *,
+    kind: str,
+    endpoint: str,
+    model: str,
+    api_key: str,
+    dimensions: int | None,
+    require_dimensions: bool,
+) -> None:
+    """校验云端 Embedding / Rerank API 参数，抛出用户可读的中文错误。"""
+    from urllib.parse import urlsplit
+
+    uri = urlsplit(endpoint)
+    if uri.scheme not in {"http", "https"} or not uri.netloc or uri.query or uri.fragment:
+        example = (
+            "https://api.siliconflow.cn/v1/embeddings"
+            if kind == "Embedding"
+            else "https://api.siliconflow.cn/v1/rerank"
+        )
+        raise SettingsValidationError(
+            f"云端 {kind} 接口地址必须是完整的 http:// 或 https:// URL（例如 {example}）。"
+        )
+    if not model:
+        raise SettingsValidationError(f"云端 {kind} 模型名称不能为空。")
+    if not api_key:
+        raise SettingsValidationError(f"云端 {kind} 需要填写 API Key。")
+    if dimensions is not None and (isinstance(dimensions, bool) or dimensions < 1):
+        raise SettingsValidationError("云端 Embedding 向量维度必须是正整数。")
+    if require_dimensions and dimensions is None:
+        raise SettingsValidationError("云端 Embedding 需要填写向量维度（可点击「测试并识别维度」自动填入）。")
+
+
+def _describe_model_api_error(label: str, error: Exception) -> str:
+    code = getattr(error, "code", str(error))
+    if code == "provider_rate_limited":
+        return f"{label} 接口触发限流（HTTP 429），请稍后重试。"
+    if code == "provider_request_rejected":
+        return f"{label} 接口拒绝了请求，请检查接口地址、模型名称与 API Key 是否正确。"
+    if code in {"provider_invalid_response", "provider_invalid_embedding", "provider_invalid_rerank"}:
+        return f"{label} 接口返回格式不符合预期，请确认填写的是完整的 OpenAI 兼容端点。"
+    return f"无法连接 {label} 接口，请检查网络与接口地址。"
 
 
 def _provider_model_list_api_base(provider: str, base_url: str) -> str:

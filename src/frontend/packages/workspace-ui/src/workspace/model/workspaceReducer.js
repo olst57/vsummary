@@ -323,11 +323,19 @@ function mergeSettingsKeepingDrafts(currentUi, settings, preserveDrafts) {
   if (preserveDrafts) {
     const preserveOpenai = preserveDrafts === true || preserveDrafts.openaiApiKey === true;
     const preserveAsr = preserveDrafts === true || preserveDrafts.asrApiKey === true;
+    const preserveRagEmbedding = preserveDrafts === true || preserveDrafts.ragEmbeddingApiKey === true;
+    const preserveRagRerank = preserveDrafts === true || preserveDrafts.ragRerankApiKey === true;
     if (preserveOpenai) {
       merged.openaiApiKey = currentUi.openaiApiKey || incoming.openaiApiKey || "";
     }
     if (preserveAsr) {
       merged.asrApiKey = currentUi.asrApiKey || incoming.asrApiKey || "";
+    }
+    if (preserveRagEmbedding) {
+      merged.ragEmbeddingApiKey = currentUi.ragEmbeddingApiKey || incoming.ragEmbeddingApiKey || "";
+    }
+    if (preserveRagRerank) {
+      merged.ragRerankApiKey = currentUi.ragRerankApiKey || incoming.ragRerankApiKey || "";
     }
   }
   return normalizeUiSettings(merged);

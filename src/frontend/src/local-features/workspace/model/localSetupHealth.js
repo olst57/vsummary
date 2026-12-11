@@ -129,10 +129,14 @@ export function evaluateLocalSetupHealth({
     let status = "missing";
     let summary = asrProvider === "whisper_cpp"
       ? "推荐改用 Faster-Whisper 或阿里云百炼"
-      : "尚未下载 Faster-Whisper 模型（或可改用阿里云百炼）";
+      : ui.runtimeCapabilities?.fasterWhisperAvailable === false
+        ? "当前轻量版未内置本地转写引擎（推荐改用阿里云百炼云端转写）"
+        : "尚未下载 Faster-Whisper 模型（或可改用阿里云百炼）";
     if (runningModel) {
       status = "downloading";
       summary = `正在下载 ${runningModel.label || runningModel.id}...`;
+    } else if (asrProvider === "faster_whisper" && ui.runtimeCapabilities?.fasterWhisperAvailable === false) {
+      status = "missing";
     } else if (selectedModel?.downloaded) {
       status = "ready";
       summary = `已就绪：${selectedModel.label || selectedModel.id}`;
@@ -146,6 +150,9 @@ export function evaluateLocalSetupHealth({
       summary = `推荐下载 Faster-Whisper ${recommendedModel.label || recommendedModel.id}，或改用阿里云百炼`;
     }
 
+    const canRecommendLocalAsr =
+      asrProvider === "faster_whisper" && ui.runtimeCapabilities?.fasterWhisperAvailable !== false;
+
     asrItem = {
       id: "asr",
       required: true,
@@ -155,16 +162,44 @@ export function evaluateLocalSetupHealth({
       summary,
       description: "推荐使用本地 Faster-Whisper（有 NVIDIA 显卡，需下载 1 个语音模型）或阿里云百炼云端转写。",
       provider: asrProvider,
-      recommendedModelId: asrProvider === "faster_whisper" ? (recommendedModel?.id ?? null) : null,
-      recommendedModelLabel: asrProvider === "faster_whisper" ? (recommendedModel?.label || recommendedModel?.id || null) : null,
+      recommendedModelId: canRecommendLocalAsr ? (recommendedModel?.id ?? null) : null,
+      recommendedModelLabel: canRecommendLocalAsr ? (recommendedModel?.label || recommendedModel?.id || null) : null,
     };
   }
 
+  const ragEmbeddingProvider =
+    ui.ragEmbeddingProvider === "openai_compatible" ? "openai_compatible" : "fastembed";
+  const fastembedAvailable = ui.runtimeCapabilities?.fastembedAvailable !== false;
   const ragList = Array.isArray(ragModels) ? ragModels : [];
   const embeddingModel = ragList.find((m) => m.key === "embedding") ?? null;
   let ragStatus = "missing";
   let ragSummary = "尚未下载向量模型 bge-small-zh-v1.5";
-  if (embeddingModel?.status === "running") {
+  let ragTab = "network";
+
+  if (ragEmbeddingProvider === "openai_compatible") {
+    ragTab = "rag";
+    const missingParts = [];
+    if (!ui.ragEmbeddingEndpoint?.trim()) missingParts.push("接口地址");
+    if (!ui.ragEmbeddingModel?.trim()) missingParts.push("模型名称");
+    if (!(ui.hasRagEmbeddingApiKey || ui.ragEmbeddingApiKeyMasked)) {
+      missingParts.push("API Key");
+    }
+    if (missingParts.length === 0) {
+      ragStatus = "ready";
+      const customDimSuffix =
+        typeof ui.ragEmbeddingDimensions === "number" && ui.ragEmbeddingDimensions > 0
+          ? `（${ui.ragEmbeddingDimensions} 维）`
+          : "";
+      ragSummary = `已配置云端向量：${ui.ragEmbeddingModel.trim()}${customDimSuffix}`;
+    } else {
+      ragStatus = "missing";
+      ragSummary = `云端向量缺少：${missingParts.join("、")}`;
+    }
+  } else if (!fastembedAvailable) {
+    ragTab = "rag";
+    ragStatus = "missing";
+    ragSummary = "当前轻量版未内置本地向量引擎（推荐切换为云端 Embedding API）";
+  } else if (embeddingModel?.status === "running") {
     ragStatus = "downloading";
     ragSummary = "正在下载向量模型 bge-small-zh-v1.5...";
   } else if (embeddingModel?.downloaded) {
@@ -178,11 +213,15 @@ export function evaluateLocalSetupHealth({
   const ragItem = {
     id: "rag",
     required: true,
-    tab: "network",
-    title: "知识检索向量模型（RAG）",
+    tab: ragTab,
+    title: ragEmbeddingProvider === "openai_compatible" ? "知识检索向量模型（云端 API）" : "知识检索向量模型（RAG）",
     status: ragStatus,
     summary: ragSummary,
-    description: "用于自动建立视频知识库索引、跨视频检索与 AI 问答引用；缺失会导致索引任务无法运行。",
+    description:
+      ragEmbeddingProvider === "openai_compatible"
+        ? "使用 OpenAI 兼容的云端 Embedding API 建立视频知识库索引与跨视频检索，无需下载本地运行环境。"
+        : "用于自动建立视频知识库索引、跨视频检索与 AI 问答引用；缺失会导致索引任务无法运行（也可改用云端 Embedding API）。",
+    provider: ragEmbeddingProvider,
     modelKey: "embedding",
   };
 

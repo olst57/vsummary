@@ -24,6 +24,11 @@ export function LocalSettingsPanel({page}){const {shell:{state,ui},generation,ac
                   onSaveAsrSettings={actions.saveAsrSettings}
                   onRevealAsrApiKey={actions.revealAsrApiKey}
                   onTestAsrConnection={actions.testAsrConnection}
+                  onSaveRagSettings={actions.saveRagSettings}
+                  onRevealRagEmbeddingApiKey={actions.revealRagEmbeddingApiKey}
+                  onRevealRagRerankApiKey={actions.revealRagRerankApiKey}
+                  onTestRagEmbeddingConnection={actions.testRagEmbeddingConnection}
+                  onTestRagRerankConnection={actions.testRagRerankConnection}
                   onRevealOpenaiApiKey={actions.revealOpenaiApiKey}
                   onTestProviderConnection={actions.testProviderConnection}
                   onDownloadFasterWhisperModel={actions.downloadFasterWhisperModel}

@@ -428,6 +428,10 @@ def _public_failure_detail(error: Exception, copy: FailureCopy = FailureCopy()) 
         return "生成期间内容已被修改，请刷新后重新提交。"
     elif code == "invalid_request":
         return "任务内容已失效，可能已被删除或修改，请刷新页面后重试。"
+    elif code == "provider_request_rejected":
+        return "模型接口拒绝了请求，请检查设置中的接口地址、模型名称、维度与 API Key。"
+    elif code in {"provider_invalid_embedding", "provider_invalid_rerank"}:
+        return "向量或重排序接口返回格式与配置维度不匹配，请检查设置中的知识检索配置。"
     elif code.startswith("provider_"):
         return "AI 服务暂时无法连接，请稍后重试。"
     else:

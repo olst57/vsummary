@@ -20,11 +20,19 @@ from backend.video_summary.infrastructure.rag.agent_memory.pinpoint import (
 
 
 class ModelApiError(RuntimeError):
-    def __init__(self, code: str, *, retryable: bool, retry_after: float | None = None):
+    def __init__(
+        self,
+        code: str,
+        *,
+        retryable: bool,
+        retry_after: float | None = None,
+        status_code: int | None = None,
+    ):
         super().__init__(code)
         self.code = code
         self.retryable = retryable
         self.retry_after = retry_after
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -92,7 +100,11 @@ def _send_request(settings, resource, payload, client):
             retry_after=delay,
         )
     if not response.is_success:
-        raise ModelApiError("provider_request_rejected", retryable=False)
+        raise ModelApiError(
+            "provider_request_rejected",
+            retryable=False,
+            status_code=response.status_code,
+        )
     try:
         result = response.json()
     except ValueError as error:
@@ -102,12 +114,18 @@ def _send_request(settings, resource, payload, client):
     return result
 
 
+# Process-wide cache of (endpoint, model) pairs whose upstream API rejects the
+# optional `dimensions` body field (e.g. fixed-dimension models like BAAI/bge-m3).
+_MODELS_OMITTING_DIMENSIONS: set[tuple[str, str]] = set()
+
+
 class ApiEmbedding(BaseEmbedding):
     """OpenAI-compatible /embeddings, indexed responses restored to input order."""
 
     _settings: ModelApiSettings = PrivateAttr()
     _client: httpx.Client = PrivateAttr()
     _dimensions: int | None = PrivateAttr()
+    _omit_dimensions: bool = PrivateAttr(default=False)
 
     def __init__(
         self,
@@ -120,6 +138,7 @@ class ApiEmbedding(BaseEmbedding):
         self._settings = settings
         self._client = client or httpx.Client()
         self._dimensions = settings.dimensions
+        self._omit_dimensions = (settings.endpoint, settings.model) in _MODELS_OMITTING_DIMENSIONS
 
     def close(self):
         self._client.close()
@@ -137,9 +156,25 @@ class ApiEmbedding(BaseEmbedding):
         if not texts:
             return []
         payload: dict[str, Any] = {"model": self.model_name, "input": texts}
-        if self._settings.dimensions is not None:
+        sent_dimensions = self._settings.dimensions is not None and not self._omit_dimensions
+        if sent_dimensions:
             payload["dimensions"] = self._settings.dimensions
-        data = _request(self._settings, "embedding", payload, self._client).get("data")
+        try:
+            data = _request(self._settings, "embedding", payload, self._client).get("data")
+        except ModelApiError as error:
+            if (
+                sent_dimensions
+                and error.code == "provider_request_rejected"
+                and error.status_code in {400, 422}
+            ):
+                fallback_payload = {"model": self.model_name, "input": texts}
+                data = _request(
+                    self._settings, "embedding", fallback_payload, self._client
+                ).get("data")
+                self._omit_dimensions = True
+                _MODELS_OMITTING_DIMENSIONS.add((self._settings.endpoint, self._settings.model))
+            else:
+                raise
         try:
             if not isinstance(data, list) or len(data) != len(texts):
                 raise ValueError("embedding count")

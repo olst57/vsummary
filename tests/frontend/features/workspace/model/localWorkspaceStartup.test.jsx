@@ -50,4 +50,55 @@ describe("Local workspace startup", () => {
     });
     view.unmount();
   });
+
+  it("skips faster_whisper model loading before workspace settings resolve in cloud-lite mode", async () => {
+    let markBackendReady;
+    const health = new Promise((resolve) => { markBackendReady = resolve; });
+    let resolveSettings;
+    const settingsPromise = new Promise((resolve) => { resolveSettings = resolve; });
+    const localApi = {
+      loadWorkspaceSettings: vi.fn(() => settingsPromise),
+      loadRagModels: vi.fn().mockResolvedValue([]),
+      loadFasterWhisperModels: vi.fn().mockRejectedValue(new Error("HTTP 400")),
+    };
+    const host = {
+      api: {
+        checkBackendHealth: vi.fn(() => health),
+        loadWorkspaceLibrary: vi.fn().mockResolvedValue({ workspace: { id: "local", title: "Local" }, series: [] }),
+        loadAgentMemoryStatus: vi.fn().mockResolvedValue({ status: "idle" }),
+        dispose: vi.fn(),
+      },
+      storage: window.localStorage,
+      initialUi: defaultLocalUiSettings,
+      Effects: createLocalWorkspaceEffects(localApi),
+    };
+
+    const view = render(<WorkspaceApp host={host} />);
+    await act(async () => markBackendReady());
+
+    // Settings have not resolved yet; must not prematurely call /api/asr/faster_whisper/models.
+    expect(localApi.loadFasterWhisperModels).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveSettings({
+        ...defaultLocalUiSettings,
+        asrProvider: "aliyun_bailian",
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "nvidia",
+          fasterWhisperAvailable: false,
+          gpuEmbeddingAvailable: false,
+          unavailableReason: "cloud-lite",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(localApi.loadWorkspaceSettings).toHaveBeenCalledTimes(1);
+    });
+    expect(localApi.loadFasterWhisperModels).not.toHaveBeenCalled();
+    const state = JSON.parse(screen.getByLabelText("workspace state").textContent);
+    expect(state.error).toBe("");
+    view.unmount();
+  });
 });

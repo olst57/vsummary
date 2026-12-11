@@ -109,6 +109,18 @@ export function normalizeUiSettings(value) {
     hasAsrApiKey: typeof record.hasAsrApiKey === "boolean" ? record.hasAsrApiKey : false,
     asrApiKeyMasked: typeof record.asrApiKeyMasked === "string" ? record.asrApiKeyMasked : "",
     runtimeCapabilities: normalizeRuntimeCapabilities(record.runtimeCapabilities),
+    ragEmbeddingProvider:
+      record.ragEmbeddingProvider === "openai_compatible" ? "openai_compatible" : "fastembed",
+    ragEmbeddingEndpoint:
+      typeof record.ragEmbeddingEndpoint === "string" ? record.ragEmbeddingEndpoint.trim() : "",
+    ragEmbeddingModel:
+      typeof record.ragEmbeddingModel === "string" && record.ragEmbeddingModel.trim()
+        ? record.ragEmbeddingModel.trim()
+        : "BAAI/bge-small-zh-v1.5",
+    ragEmbeddingDimensions: normalizeOptionalPositiveInt(record.ragEmbeddingDimensions),
+    ragEmbeddingApiKey: typeof record.ragEmbeddingApiKey === "string" ? record.ragEmbeddingApiKey : "",
+    hasRagEmbeddingApiKey: typeof record.hasRagEmbeddingApiKey === "boolean" ? record.hasRagEmbeddingApiKey : false,
+    ragEmbeddingApiKeyMasked: typeof record.ragEmbeddingApiKeyMasked === "string" ? record.ragEmbeddingApiKeyMasked : "",
     ragEmbeddingDevice:
       record.ragEmbeddingDevice === "gpu" || record.ragEmbeddingDevice === "auto"
         ? record.ragEmbeddingDevice
@@ -119,6 +131,14 @@ export function normalizeUiSettings(value) {
         : 5,
     ragRerankEnabled:
       typeof record.ragRerankEnabled === "boolean" ? record.ragRerankEnabled : true,
+    ragRerankProvider: record.ragRerankProvider === "api" ? "api" : "fastembed",
+    ragRerankEndpoint:
+      typeof record.ragRerankEndpoint === "string" ? record.ragRerankEndpoint.trim() : "",
+    ragRerankModel:
+      typeof record.ragRerankModel === "string" ? record.ragRerankModel.trim() : "",
+    ragRerankApiKey: typeof record.ragRerankApiKey === "string" ? record.ragRerankApiKey : "",
+    hasRagRerankApiKey: typeof record.hasRagRerankApiKey === "boolean" ? record.hasRagRerankApiKey : false,
+    ragRerankApiKeyMasked: typeof record.ragRerankApiKeyMasked === "string" ? record.ragRerankApiKeyMasked : "",
     webSearchEnabled:
       typeof record.webSearchEnabled === "boolean" ? record.webSearchEnabled : false,
     llmProvider: validLlmProviders.has(record.llmProvider) ? record.llmProvider : "openai",
@@ -182,6 +202,18 @@ function normalizeRuntimeCapabilities(value) {
     accelerator: typeof value.accelerator === "string" ? value.accelerator : "unknown",
     fasterWhisperAvailable: value.faster_whisper_available === true || value.fasterWhisperAvailable === true,
     gpuEmbeddingAvailable: value.gpu_embedding_available === true || value.gpuEmbeddingAvailable === true,
+    fastembedAvailable:
+      value.fastembed_available !== undefined
+        ? value.fastembed_available === true
+        : value.fastembedAvailable !== undefined
+          ? value.fastembedAvailable === true
+          : true,
+    onnxruntimeAvailable:
+      value.onnxruntime_available !== undefined
+        ? value.onnxruntime_available === true
+        : value.onnxruntimeAvailable !== undefined
+          ? value.onnxruntimeAvailable === true
+          : true,
     unavailableReason:
       typeof value.unavailable_reason === "string"
         ? value.unavailable_reason
@@ -189,6 +221,17 @@ function normalizeRuntimeCapabilities(value) {
           ? value.unavailableReason
           : "",
   };
+}
+
+function normalizeOptionalPositiveInt(value) {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10);
+    return parsed > 0 ? parsed : null;
+  }
+  return null;
 }
 
 function normalizeNonNegativeNumber(value, fallback) {

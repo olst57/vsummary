@@ -9,6 +9,17 @@ const PROVIDER_TEXT_SETTING_KEYS = new Set(["openaiBaseUrl", "openaiModel", "hfE
 // the generic save path. `asrBaseUrl` is a text field whose blur/Enter owns the
 // save, so typing there stays local until then.
 const ASR_TEXT_SETTING_KEYS = new Set(["asrBaseUrl"]);
+// Cloud RAG fields are edited as drafts and persisted atomically via explicit
+// 保存 (onSaveRagSettings) so half-filled endpoints/keys never fail mid-typing.
+const RAG_DRAFT_SETTING_KEYS = new Set([
+  "ragEmbeddingEndpoint",
+  "ragEmbeddingModel",
+  "ragEmbeddingDimensions",
+  "ragEmbeddingApiKey",
+  "ragRerankEndpoint",
+  "ragRerankModel",
+  "ragRerankApiKey",
+]);
 const DEBOUNCED_WORKSPACE_SETTING_KEYS = new Set([
   "talkCustomPrompt",
   "maxVisualInputImages",
@@ -49,7 +60,7 @@ function scheduleFailureClear(dispatch, action) {
 }
 
 export function createWorkspaceSettingsActions({ state, dispatch, api, coreApi }) {
-const {cancelRagModelDownload,cancelFasterWhisperModelDownload,discoverProviderModels,downloadFasterWhisperModel,downloadRagModel,loadApplicationUpdateStatus,loadAsrApiKey,loadFasterWhisperModels,loadOpenaiApiKey,loadRagModels,testAsrSettings,testProviderSettings,updateProviderSettings,updateWorkspaceSettings,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun}=api;
+const {cancelRagModelDownload,cancelFasterWhisperModelDownload,discoverProviderModels,downloadFasterWhisperModel,downloadRagModel,loadApplicationUpdateStatus,loadAsrApiKey,loadRagEmbeddingApiKey,loadRagRerankApiKey,loadFasterWhisperModels,loadOpenaiApiKey,loadRagModels,testAsrSettings,testRagEmbeddingSettings,testRagRerankSettings,testProviderSettings,updateProviderSettings,updateWorkspaceSettings,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun}=api;
 const {subscribeDurableJobProgress}=coreApi;
 const resetUiSettings=()=>({...defaultLocalUiSettings});
   const currentAsrProvider = () => state.ui.asrProvider || "faster_whisper";
@@ -87,9 +98,49 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   }
 
   async function onChangeSetting(key, value) {
-    if (PROVIDER_TEXT_SETTING_KEYS.has(key) || ASR_TEXT_SETTING_KEYS.has(key)) {
+    if (
+      PROVIDER_TEXT_SETTING_KEYS.has(key)
+      || ASR_TEXT_SETTING_KEYS.has(key)
+      || RAG_DRAFT_SETTING_KEYS.has(key)
+    ) {
       dispatch({ type: "workspace_setting_edited", key, value });
       return;
+    }
+
+    // Switching RAG provider to cloud API before filling endpoint/model/key stays
+    // as a local draft until the user clicks 保存, avoiding premature 400 errors.
+    if (key === "ragEmbeddingProvider" && value === "openai_compatible") {
+      const hasSavedCloudEmbedding = Boolean(
+        state.ui.ragEmbeddingEndpoint?.trim()
+        && state.ui.ragEmbeddingModel?.trim()
+        && (state.ui.hasRagEmbeddingApiKey || state.ui.ragEmbeddingApiKey?.trim()),
+      );
+      if (!hasSavedCloudEmbedding) {
+        dispatch({ type: "workspace_setting_edited", key, value });
+        return;
+      }
+    }
+    if (key === "ragRerankProvider" && value === "api") {
+      const hasSavedCloudRerank = Boolean(
+        state.ui.ragRerankEndpoint?.trim()
+        && state.ui.ragRerankModel?.trim()
+        && (state.ui.hasRagRerankApiKey || state.ui.ragRerankApiKey?.trim()),
+      );
+      if (!hasSavedCloudRerank) {
+        dispatch({ type: "workspace_setting_edited", key, value });
+        return;
+      }
+    }
+    if (key === "ragRerankEnabled" && value === true && state.ui.ragRerankProvider === "api") {
+      const hasSavedCloudRerank = Boolean(
+        state.ui.ragRerankEndpoint?.trim()
+        && state.ui.ragRerankModel?.trim()
+        && (state.ui.hasRagRerankApiKey || state.ui.ragRerankApiKey?.trim()),
+      );
+      if (!hasSavedCloudRerank) {
+        dispatch({ type: "workspace_setting_edited", key, value });
+        return;
+      }
     }
 
     if (key === "asrProvider" && value === "faster_whisper" && state.ui.runtimeCapabilities?.fasterWhisperAvailable === false) {
@@ -287,6 +338,134 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       const message = error instanceof Error ? error.message : "ASR API Key 读取失败";
       dispatch({ type: "load_failed", message });
       return "";
+    }
+  }
+
+  async function onSaveRagSettings({
+    includeRagEmbeddingApiKey = true,
+    includeRagRerankApiKey = true,
+    overrides = null,
+  } = {}) {
+    const nextUi = normalizeUiSettings({
+      ...state.ui,
+      ...(overrides && typeof overrides === "object" ? overrides : {}),
+    });
+    const saveSeq = ++workspaceSettingsSaveSeq;
+    try {
+      const savedSettings = await updateWorkspaceSettings(nextUi, {
+        includeAsrApiKey: false,
+        includeRagEmbeddingApiKey,
+        includeRagRerankApiKey,
+      });
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return { ok: true };
+      }
+      dispatch({
+        type: "workspace_settings_loaded",
+        preserveDrafts: {
+          openaiApiKey: true,
+          asrApiKey: true,
+          ragEmbeddingApiKey: !includeRagEmbeddingApiKey,
+          ragRerankApiKey: !includeRagRerankApiKey,
+        },
+        settings: {
+          ...nextUi,
+          ...savedSettings,
+          ...(includeRagEmbeddingApiKey ? { ragEmbeddingApiKey: "" } : {}),
+          ...(includeRagRerankApiKey ? { ragRerankApiKey: "" } : {}),
+        },
+      });
+      return { ok: true, message: "检索配置已保存" };
+    } catch (error) {
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return { ok: false, message: "" };
+      }
+      const message = error instanceof Error ? error.message : "检索配置保存失败";
+      dispatch({ type: "load_failed", message });
+      return { ok: false, message };
+    }
+  }
+
+  async function onRevealRagEmbeddingApiKey() {
+    if (typeof loadRagEmbeddingApiKey !== "function") {
+      return "";
+    }
+    try {
+      const ragEmbeddingApiKey = await loadRagEmbeddingApiKey();
+      dispatch({
+        type: "workspace_settings_loaded",
+        settings: {
+          ...state.ui,
+          ragEmbeddingApiKey,
+        },
+      });
+      return ragEmbeddingApiKey;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Embedding API Key 读取失败";
+      dispatch({ type: "load_failed", message });
+      return "";
+    }
+  }
+
+  async function onRevealRagRerankApiKey() {
+    if (typeof loadRagRerankApiKey !== "function") {
+      return "";
+    }
+    try {
+      const ragRerankApiKey = await loadRagRerankApiKey();
+      dispatch({
+        type: "workspace_settings_loaded",
+        settings: {
+          ...state.ui,
+          ragRerankApiKey,
+        },
+      });
+      return ragRerankApiKey;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Rerank API Key 读取失败";
+      dispatch({ type: "load_failed", message });
+      return "";
+    }
+  }
+
+  async function onTestRagEmbeddingConnection() {
+    if (typeof testRagEmbeddingSettings !== "function") {
+      return { ok: false, message: "当前环境不支持云端 Embedding 测试" };
+    }
+    const nextUi = normalizeUiSettings(state.ui);
+    try {
+      const result = await testRagEmbeddingSettings(nextUi);
+      const detectedDimensions =
+        typeof result?.detected_dimensions === "number" && Number.isInteger(result.detected_dimensions) && result.detected_dimensions > 0
+          ? result.detected_dimensions
+          : null;
+      return {
+        ok: result?.ok === true,
+        message: typeof result?.message === "string" ? result.message : "云端 Embedding 连接正常",
+        detectedDimensions,
+      };
+    } catch (error) {
+      const message = toAsrTestErrorMessage(error).replace(/^ASR /, "Embedding ");
+      dispatch({ type: "load_failed", message });
+      return { ok: false, message, detectedDimensions: null };
+    }
+  }
+
+  async function onTestRagRerankConnection() {
+    if (typeof testRagRerankSettings !== "function") {
+      return { ok: false, message: "当前环境不支持云端 Rerank 测试" };
+    }
+    const nextUi = normalizeUiSettings(state.ui);
+    try {
+      const result = await testRagRerankSettings(nextUi);
+      return {
+        ok: result?.ok === true,
+        message: typeof result?.message === "string" ? result.message : "云端 Rerank 连接正常",
+      };
+    } catch (error) {
+      const message = toAsrTestErrorMessage(error).replace(/^ASR /, "Rerank ");
+      dispatch({ type: "load_failed", message });
+      return { ok: false, message };
     }
   }
 
@@ -658,6 +837,11 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     onSaveAsrSettings,
     onRevealAsrApiKey,
     onTestAsrConnection,
+    onSaveRagSettings,
+    onRevealRagEmbeddingApiKey,
+    onRevealRagRerankApiKey,
+    onTestRagEmbeddingConnection,
+    onTestRagRerankConnection,
     onRevealOpenaiApiKey,
     onTestProviderConnection,
     onResetSettings,

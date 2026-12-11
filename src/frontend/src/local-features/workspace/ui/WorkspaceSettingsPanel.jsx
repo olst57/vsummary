@@ -45,6 +45,45 @@ const OUTPUT_LANGUAGE_OPTIONS = [
   { id: "en", label: "English" },
 ];
 
+const CLOUD_EMBEDDING_PRESETS = [
+  {
+    id: "siliconflow",
+    label: "硅基流动 (bge-m3)",
+    endpoint: "https://api.siliconflow.cn/v1/embeddings",
+    model: "BAAI/bge-m3",
+    dimensions: null,
+  },
+  {
+    id: "dashscope",
+    label: "阿里云百炼 (v3)",
+    endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings",
+    model: "text-embedding-v3",
+    dimensions: null,
+  },
+  {
+    id: "openai",
+    label: "OpenAI (3-small)",
+    endpoint: "https://api.openai.com/v1/embeddings",
+    model: "text-embedding-3-small",
+    dimensions: null,
+  },
+];
+
+const CLOUD_RERANK_PRESETS = [
+  {
+    id: "siliconflow",
+    label: "硅基流动 (bge-reranker-v2-m3)",
+    endpoint: "https://api.siliconflow.cn/v1/rerank",
+    model: "BAAI/bge-reranker-v2-m3",
+  },
+  {
+    id: "jina",
+    label: "Jina AI (v2-multilingual)",
+    endpoint: "https://api.jina.ai/v1/rerank",
+    model: "jina-reranker-v2-base-multilingual",
+  },
+];
+
 export function WorkspaceSettingsPanel({
   ui,
   initialTab = "general",
@@ -68,6 +107,11 @@ export function WorkspaceSettingsPanel({
   onSaveAsrSettings,
   onRevealAsrApiKey,
   onTestAsrConnection,
+  onSaveRagSettings,
+  onRevealRagEmbeddingApiKey,
+  onRevealRagRerankApiKey,
+  onTestRagEmbeddingConnection,
+  onTestRagRerankConnection,
   onRevealOpenaiApiKey,
   onTestProviderConnection,
   onDownloadFasterWhisperModel,
@@ -138,10 +182,18 @@ export function WorkspaceSettingsPanel({
   const [confirmDownloadModelId, setConfirmDownloadModelId] = useState(null);
   const [showApiKeyValue, setShowApiKeyValue] = useState(false);
   const [showAsrApiKeyValue, setShowAsrApiKeyValue] = useState(false);
+  const [showRagEmbeddingKeyValue, setShowRagEmbeddingKeyValue] = useState(false);
+  const [showRagRerankKeyValue, setShowRagRerankKeyValue] = useState(false);
   const [apiKeyRevealLoading, setApiKeyRevealLoading] = useState(false);
   const [asrApiKeyRevealLoading, setAsrApiKeyRevealLoading] = useState(false);
+  const [ragEmbeddingKeyRevealLoading, setRagEmbeddingKeyRevealLoading] = useState(false);
+  const [ragRerankKeyRevealLoading, setRagRerankKeyRevealLoading] = useState(false);
   const [providerTest, setProviderTest] = useState({ status: "idle", message: "" });
   const [asrTest, setAsrTest] = useState({ status: "idle", message: "" });
+  const [ragEmbeddingTest, setRagEmbeddingTest] = useState({ status: "idle", message: "" });
+  const [ragRerankTest, setRagRerankTest] = useState({ status: "idle", message: "" });
+  const [ragEmbeddingSave, setRagEmbeddingSave] = useState({ status: "idle", message: "" });
+  const [ragRerankSave, setRagRerankSave] = useState({ status: "idle", message: "" });
   const [detectedProviderModels, setDetectedProviderModels] = useState([]);
   const [providerModelDiscovery, setProviderModelDiscovery] = useState("idle");
   const [providerModelDiscoveryError, setProviderModelDiscoveryError] = useState("");
@@ -202,15 +254,98 @@ export function WorkspaceSettingsPanel({
   const runtimeCapabilities = ui.runtimeCapabilities;
   const fasterWhisperAvailable = runtimeCapabilities?.fasterWhisperAvailable !== false;
   const gpuEmbeddingAvailable = runtimeCapabilities?.gpuEmbeddingAvailable !== false;
+  const fastembedAvailable = runtimeCapabilities?.fastembedAvailable !== false;
+  const onnxruntimeAvailable = runtimeCapabilities?.onnxruntimeAvailable !== false;
+  const isCloudLiteRuntime = !fasterWhisperAvailable && !fastembedAvailable;
   const unavailableReason = runtimeCapabilities?.unavailableReason || "当前运行环境不支持 NVIDIA CUDA 加速。";
+  const ragEmbeddingProvider = ui.ragEmbeddingProvider === "openai_compatible" ? "openai_compatible" : "fastembed";
+  const ragRerankProvider = ui.ragRerankProvider === "api" ? "api" : "fastembed";
+  const draftRagEmbeddingApiKey = (ui.ragEmbeddingApiKey || "").trim();
+  const ragEmbeddingApiKeyMasked = ui.ragEmbeddingApiKeyMasked || "";
+  const ragEmbeddingApiKeyStatus = draftRagEmbeddingApiKey || ragEmbeddingApiKeyMasked;
+  const draftRagRerankApiKey = (ui.ragRerankApiKey || "").trim();
+  const ragRerankApiKeyMasked = ui.ragRerankApiKeyMasked || "";
+  const ragRerankApiKeyStatus = draftRagRerankApiKey || ragRerankApiKeyMasked;
   const rerankerModel = ragModels.find((model) => model.key === "reranker") ?? null;
-  const rerankerNeedsDownload = rerankerModel != null && !rerankerModel.downloaded;
+  const isLocalRerank = ragRerankProvider === "fastembed";
+  const rerankerNeedsDownload = isLocalRerank && (!fastembedAvailable || (rerankerModel != null && !rerankerModel.downloaded));
   const isRerankerDownloading = (
     rerankerModel?.status === "running" ||
     rerankerModel?.status === "cancelling" ||
     downloadingRagModelKey === "reranker"
   );
-  const effectiveRerankEnabled = !rerankerNeedsDownload && ui.ragRerankEnabled;
+  const effectiveRerankEnabled = (isLocalRerank ? !rerankerNeedsDownload : true) && ui.ragRerankEnabled;
+
+  const applyCloudEmbeddingPreset = (preset) => {
+    onChangeSetting("ragEmbeddingProvider", "openai_compatible");
+    onChangeSetting("ragEmbeddingEndpoint", preset.endpoint);
+    onChangeSetting("ragEmbeddingModel", preset.model);
+    onChangeSetting("ragEmbeddingDimensions", preset.dimensions);
+    setRagEmbeddingTest({ status: "idle", message: "" });
+    setRagEmbeddingSave({ status: "idle", message: "" });
+  };
+
+  const applyCloudRerankPreset = (preset) => {
+    onChangeSetting("ragRerankProvider", "api");
+    onChangeSetting("ragRerankEndpoint", preset.endpoint);
+    onChangeSetting("ragRerankModel", preset.model);
+    setRagRerankTest({ status: "idle", message: "" });
+    setRagRerankSave({ status: "idle", message: "" });
+  };
+
+  const handleTestRagEmbedding = async () => {
+    if (typeof onTestRagEmbeddingConnection !== "function") {
+      return;
+    }
+    setRagEmbeddingTest({ status: "testing", message: "正在测试云端 Embedding 连接..." });
+    const result = await onTestRagEmbeddingConnection();
+    setRagEmbeddingTest({
+      status: result?.ok ? "success" : "failed",
+      message: result?.message ?? "云端 Embedding 测试失败",
+    });
+  };
+
+  const handleSaveRagEmbedding = async () => {
+    if (typeof onSaveRagSettings !== "function") {
+      return;
+    }
+    setRagEmbeddingSave({ status: "saving", message: "正在保存向量配置..." });
+    const result = await onSaveRagSettings({
+      includeRagEmbeddingApiKey: true,
+      includeRagRerankApiKey: false,
+    });
+    setRagEmbeddingSave({
+      status: result?.ok ? "success" : "failed",
+      message: result?.ok ? "云端向量配置已保存（索引将在下次检索时自动重建）" : (result?.message || "保存失败"),
+    });
+  };
+
+  const handleTestRagRerank = async () => {
+    if (typeof onTestRagRerankConnection !== "function") {
+      return;
+    }
+    setRagRerankTest({ status: "testing", message: "正在测试云端 Rerank 连接..." });
+    const result = await onTestRagRerankConnection();
+    setRagRerankTest({
+      status: result?.ok ? "success" : "failed",
+      message: result?.message ?? "云端 Rerank 测试失败",
+    });
+  };
+
+  const handleSaveRagRerank = async () => {
+    if (typeof onSaveRagSettings !== "function") {
+      return;
+    }
+    setRagRerankSave({ status: "saving", message: "正在保存重排序配置..." });
+    const result = await onSaveRagSettings({
+      includeRagEmbeddingApiKey: false,
+      includeRagRerankApiKey: true,
+    });
+    setRagRerankSave({
+      status: result?.ok ? "success" : "failed",
+      message: result?.ok ? "云端重排序配置已保存" : (result?.message || "保存失败"),
+    });
+  };
   const visualInputOptions = [
     { id: "none", label: "关闭" },
     {
@@ -608,6 +743,93 @@ export function WorkspaceSettingsPanel({
                   </div>
                 </div>
 
+                {/* Runtime Mode Quick Presets */}
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-subtle">运行模式预设</h4>
+                    <span className="text-[11px] text-subtle">
+                      {isCloudLiteRuntime ? "当前包：云端轻量运行时" : "当前包：完整本地运行时"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeSetting("asrProvider", "aliyun_bailian");
+                        onChangeSetting("ragEmbeddingProvider", "openai_compatible");
+                      }}
+                      className={`rounded-2xl border p-3.5 text-left transition-colors ${
+                        currentAsrProvider === "aliyun_bailian" && ragEmbeddingProvider === "openai_compatible"
+                          ? "border-accent bg-accent/5"
+                          : "border-line bg-surface hover:border-accent/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-strong">云端极速模式</span>
+                        <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-bold text-accent">
+                          推荐
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-subtle">
+                        阿里云百炼转写 + 云端 Embedding，免装本地推理组件，填 Key 即用。
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!fastembedAvailable}
+                      onClick={() => {
+                        onChangeSetting("asrProvider", "aliyun_bailian");
+                        onChangeSetting("ragEmbeddingProvider", "fastembed");
+                        onChangeSetting("ragEmbeddingDevice", "cpu");
+                      }}
+                      className={`rounded-2xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        currentAsrProvider === "aliyun_bailian" && ragEmbeddingProvider === "fastembed"
+                          ? "border-accent bg-accent/5"
+                          : "border-line bg-surface hover:border-accent/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-strong">混合模式（CPU 检索）</span>
+                        {!fastembedAvailable ? (
+                          <span className="rounded-full bg-soft px-2 py-0.5 text-[10px] font-semibold text-subtle">
+                            未装本地引擎
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-subtle">
+                        云端语音转写 + 本地 CPU 向量检索，检索免 API 费且无 GPU 冲突。
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!fasterWhisperAvailable || !fastembedAvailable}
+                      onClick={() => {
+                        onChangeSetting("asrProvider", "faster_whisper");
+                        onChangeSetting("ragEmbeddingProvider", "fastembed");
+                      }}
+                      className={`rounded-2xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        currentAsrProvider === "faster_whisper" && ragEmbeddingProvider === "fastembed"
+                          ? "border-accent bg-accent/5"
+                          : "border-line bg-surface hover:border-accent/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-strong">全本地加速</span>
+                        {!fasterWhisperAvailable || !fastembedAvailable ? (
+                          <span className="rounded-full bg-soft px-2 py-0.5 text-[10px] font-semibold text-subtle">
+                            需本地运行时
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-subtle">
+                        本地 Faster-Whisper + 本地 FastEmbed，适合高配或 NVIDIA 显卡离线使用。
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
                 {/* Required Items */}
                 <div className="flex flex-col gap-4">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-subtle">必填配置项</h4>
@@ -854,13 +1076,133 @@ export function WorkspaceSettingsPanel({
                                   改用阿里云百炼
                                 </button>
                               </div>
+                            ) : !fasterWhisperAvailable && item.provider === "faster_whisper" ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeSetting("asrProvider", "aliyun_bailian")}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90"
+                                >
+                                  <span>改用阿里云百炼（云端免下载）</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab("network")}
+                                  className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:text-strong"
+                                >
+                                  查看本地运行环境
+                                </button>
+                              </div>
                             ) : null}
                           </div>
                         )}
 
                         {item.id === "rag" && !isReady && (
                           <div className="mt-4 border-t border-line/70 pt-4">
-                            {isDownloading ? (
+                            {ragEmbeddingProvider === "openai_compatible" ? (
+                              <div className="flex flex-col gap-3">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[11px] font-semibold text-subtle">快捷填入：</span>
+                                  {CLOUD_EMBEDDING_PRESETS.map((preset) => (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() => applyCloudEmbeddingPreset(preset)}
+                                      className="rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-body hover:border-accent/50 hover:text-accent"
+                                    >
+                                      {preset.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                  <WorkspaceTextInput
+                                    value={ui.ragEmbeddingEndpoint || ""}
+                                    onChange={(nextValue) => onChangeSetting("ragEmbeddingEndpoint", nextValue)}
+                                    placeholder="完整接口地址，如 https://api.siliconflow.cn/v1/embeddings"
+                                    className="w-full sm:col-span-2"
+                                  />
+                                  <WorkspaceTextInput
+                                    value={ui.ragEmbeddingModel || ""}
+                                    onChange={(nextValue) => onChangeSetting("ragEmbeddingModel", nextValue)}
+                                    placeholder="模型名称，如 BAAI/bge-m3"
+                                    className="w-full"
+                                  />
+                                  <WorkspaceTextInput
+                                    value={ui.ragEmbeddingDimensions ? String(ui.ragEmbeddingDimensions) : ""}
+                                    onChange={(nextValue) =>
+                                      onChangeSetting(
+                                        "ragEmbeddingDimensions",
+                                        nextValue.trim() ? (Number.parseInt(nextValue, 10) || "") : null,
+                                      )
+                                    }
+                                    placeholder="向量维度（可选，留空用模型默认维度）"
+                                    type="number"
+                                    className="w-full"
+                                  />
+                                  <WorkspaceTextInput
+                                    value={ui.ragEmbeddingApiKey || ""}
+                                    onChange={(nextValue) => onChangeSetting("ragEmbeddingApiKey", nextValue)}
+                                    placeholder={ragEmbeddingApiKeyMasked || "填写云端 Embedding API Key"}
+                                    type="password"
+                                    className="w-full sm:col-span-2"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={ragEmbeddingTest.status === "testing"}
+                                    onClick={handleTestRagEmbedding}
+                                    className="rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-body hover:border-accent/50 hover:text-accent disabled:opacity-50"
+                                  >
+                                    {ragEmbeddingTest.status === "testing" ? "测试中..." : "测试 Embedding 连接"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={ragEmbeddingSave.status === "saving"}
+                                    onClick={handleSaveRagEmbedding}
+                                    className="rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+                                  >
+                                    {ragEmbeddingSave.status === "saving" ? "保存中..." : "保存云端向量配置"}
+                                  </button>
+                                  {fastembedAvailable ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onChangeSetting("ragEmbeddingProvider", "fastembed")}
+                                      className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:text-strong"
+                                    >
+                                      改用本地 FastEmbed
+                                    </button>
+                                  ) : null}
+                                </div>
+                                {ragEmbeddingTest.message ? (
+                                  <p className={`text-xs font-medium ${ragEmbeddingTest.status === "success" ? "text-success" : ragEmbeddingTest.status === "failed" ? "text-danger" : "text-subtle"}`}>
+                                    {ragEmbeddingTest.message}
+                                  </p>
+                                ) : null}
+                                {ragEmbeddingSave.message ? (
+                                  <p className={`text-xs font-medium ${ragEmbeddingSave.status === "success" ? "text-success" : ragEmbeddingSave.status === "failed" ? "text-danger" : "text-subtle"}`}>
+                                    {ragEmbeddingSave.message}
+                                  </p>
+                                ) : null}
+                              </div>
+                            ) : !fastembedAvailable ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeSetting("ragEmbeddingProvider", "openai_compatible")}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3.5 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90"
+                                >
+                                  <span>切换为云端 Embedding API（推荐）</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab("network")}
+                                  className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:text-strong"
+                                >
+                                  查看本地运行环境
+                                </button>
+                              </div>
+                            ) : isDownloading ? (
                               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-subtle">
                                 <span>
                                   正在下载 bge-small-zh-v1.5{ragEmbeddingProgress != null ? `（${ragEmbeddingProgress}%）` : "..."}
@@ -885,6 +1227,13 @@ export function WorkspaceSettingsPanel({
                                 >
                                   <Download size={13} aria-hidden="true" />
                                   <span>一键下载向量模型（bge-small-zh-v1.5）</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onChangeSetting("ragEmbeddingProvider", "openai_compatible")}
+                                  className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-body hover:border-accent/50 hover:text-accent"
+                                >
+                                  改用云端 Embedding API
                                 </button>
                                 <button
                                   type="button"
@@ -1517,39 +1866,359 @@ export function WorkspaceSettingsPanel({
                   />
                 </WorkspaceSettingRow>
 
-                <WorkspaceAdvancedSettings>
-                  <WorkspaceSettingRow
-                    title="检索硬件引擎"
-                    description="选择向量检索的硬件计算引擎（CPU / GPU / 自动）。"
-                  >
-                    <WorkspaceSegmentedControl
-                      value={ui.ragEmbeddingDevice}
-                      options={[
-                        { id: "cpu", label: "CPU" },
-                        { id: "gpu", label: "GPU", disabled: !gpuEmbeddingAvailable, disabledReason: unavailableReason },
-                        { id: "auto", label: "自动" },
-                      ]}
-                      onChange={(nextValue) => onChangeSetting("ragEmbeddingDevice", nextValue)}
-                    />
-                  </WorkspaceSettingRow>
+                <div className="border-t border-line/70 pt-6">
+                  <h4 className="text-base font-bold text-strong">知识检索（RAG）向量与重排序</h4>
+                  <p className="mt-1 text-xs text-subtle">
+                    支持本地 FastEmbed 与云端 OpenAI 兼容 API。云端轻量版推荐直接使用云端 Embedding / Rerank，免装本地推理组件。
+                  </p>
+                </div>
 
-                  <WorkspaceSettingRow
-                    title="开启 RAG 重排序模型"
-                    description={rerankerNeedsDownload ? "重排序模型尚未下载，下载前不能开启 reranking。" : "开启后将对检索到的资料进行二次精细筛选，提高回答准确度（响应时间略增）。"}
-                  >
-                    <div className="flex flex-col items-end gap-2">
+                <WorkspaceSettingRow
+                  title="向量化引擎（Embedding）"
+                  description="用于构建视频知识库索引与跨视频语义检索。"
+                >
+                  <WorkspaceSegmentedControl
+                    value={ragEmbeddingProvider}
+                    options={[
+                      { id: "openai_compatible", label: "云端 API" },
+                      {
+                        id: "fastembed",
+                        label: "本地 FastEmbed",
+                        disabled: !fastembedAvailable && ragEmbeddingProvider !== "fastembed",
+                        disabledReason: "当前为云端轻量版，未内置本地 FastEmbed 运行时。",
+                      },
+                    ]}
+                    onChange={(nextValue) => {
+                      onChangeSetting("ragEmbeddingProvider", nextValue);
+                      setRagEmbeddingTest({ status: "idle", message: "" });
+                      setRagEmbeddingSave({ status: "idle", message: "" });
+                    }}
+                  />
+                </WorkspaceSettingRow>
+
+                {ragEmbeddingProvider === "openai_compatible" ? (
+                  <div className="rounded-2xl border border-line bg-soft/30 p-5 flex flex-col gap-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-subtle">常用云端预设：</span>
+                      {CLOUD_EMBEDDING_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => applyCloudEmbeddingPreset(preset)}
+                          className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-body hover:border-accent/50 hover:text-accent"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-semibold text-strong">Embedding 完整接口地址</label>
+                        <WorkspaceTextInput
+                          value={ui.ragEmbeddingEndpoint || ""}
+                          onChange={(nextValue) => onChangeSetting("ragEmbeddingEndpoint", nextValue)}
+                          placeholder="https://api.siliconflow.cn/v1/embeddings"
+                          className="w-full"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-strong">模型名称</label>
+                        <WorkspaceTextInput
+                          value={ui.ragEmbeddingModel || ""}
+                          onChange={(nextValue) => onChangeSetting("ragEmbeddingModel", nextValue)}
+                          placeholder="BAAI/bge-m3"
+                          className="w-full"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-strong">向量维度（可选）</label>
+                        <WorkspaceTextInput
+                          value={ui.ragEmbeddingDimensions ? String(ui.ragEmbeddingDimensions) : ""}
+                          onChange={(nextValue) =>
+                            onChangeSetting(
+                              "ragEmbeddingDimensions",
+                              nextValue.trim() ? (Number.parseInt(nextValue, 10) || "") : null,
+                            )
+                          }
+                          placeholder="留空使用模型默认维度"
+                          type="number"
+                          className="w-full"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-semibold text-strong">Embedding API Key（仅存 .env）</label>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <WorkspaceTextInput
+                            value={ui.ragEmbeddingApiKey || ""}
+                            onChange={(nextValue) => onChangeSetting("ragEmbeddingApiKey", nextValue)}
+                            placeholder={ragEmbeddingApiKeyMasked ? `已保存：${ragEmbeddingApiKeyMasked}` : "填写 EMBEDDING_API_KEY"}
+                            type={showRagEmbeddingKeyValue ? "text" : "password"}
+                            className="w-full flex-1"
+                          />
+                          {ragEmbeddingApiKeyStatus ? (
+                            <button
+                              type="button"
+                              disabled={ragEmbeddingKeyRevealLoading}
+                              onClick={async () => {
+                                if (showRagEmbeddingKeyValue) {
+                                  setShowRagEmbeddingKeyValue(false);
+                                  return;
+                                }
+                                if (!draftRagEmbeddingApiKey && typeof onRevealRagEmbeddingApiKey === "function") {
+                                  setRagEmbeddingKeyRevealLoading(true);
+                                  try {
+                                    await onRevealRagEmbeddingApiKey();
+                                  } finally {
+                                    setRagEmbeddingKeyRevealLoading(false);
+                                  }
+                                }
+                                setShowRagEmbeddingKeyValue(true);
+                              }}
+                              className="rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-subtle hover:text-strong"
+                            >
+                              {ragEmbeddingKeyRevealLoading ? "读取中..." : showRagEmbeddingKeyValue ? "隐藏" : "显示"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={ragEmbeddingTest.status === "testing"}
+                        onClick={handleTestRagEmbedding}
+                        className="rounded-xl border border-line bg-surface px-3.5 py-2 text-xs font-semibold text-body hover:border-accent/50 hover:text-accent disabled:opacity-50"
+                      >
+                        {ragEmbeddingTest.status === "testing" ? "测试中..." : "测试 Embedding 连接"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ragEmbeddingSave.status === "saving"}
+                        onClick={handleSaveRagEmbedding}
+                        className="rounded-xl bg-accent px-4 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        {ragEmbeddingSave.status === "saving" ? "保存中..." : "保存向量配置"}
+                      </button>
+                      <span className="text-[11px] text-subtle">
+                        切换模型或维度后，已有系列知识库索引会自动失效并重建。
+                      </span>
+                    </div>
+
+                    {ragEmbeddingTest.message ? (
+                      <div className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        ragEmbeddingTest.status === "success"
+                          ? "border-success-border bg-success-subtle text-success"
+                          : ragEmbeddingTest.status === "failed"
+                            ? "border-danger-border bg-danger-subtle text-danger"
+                            : "border-line bg-muted text-subtle"
+                      }`}>
+                        {ragEmbeddingTest.message}
+                      </div>
+                    ) : null}
+                    {ragEmbeddingSave.message ? (
+                      <div className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        ragEmbeddingSave.status === "success"
+                          ? "border-success-border bg-success-subtle text-success"
+                          : ragEmbeddingSave.status === "failed"
+                            ? "border-danger-border bg-danger-subtle text-danger"
+                            : "border-line bg-muted text-subtle"
+                      }`}>
+                        {ragEmbeddingSave.message}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : !fastembedAvailable ? (
+                  <div className="rounded-2xl border border-warning-border bg-warning-subtle/50 p-4 text-xs text-body flex flex-wrap items-center justify-between gap-3">
+                    <span>当前为云端轻量版运行环境，未内置本地 FastEmbed 引擎。推荐切换到「云端 API」立即启用知识库检索。</span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeSetting("ragEmbeddingProvider", "openai_compatible")}
+                      className="rounded-xl bg-accent px-3 py-1.5 text-xs font-bold text-on-accent"
+                    >
+                      切换为云端 API
+                    </button>
+                  </div>
+                ) : null}
+
+                <WorkspaceSettingRow
+                  title="开启 RAG 重排序模型"
+                  description={
+                    ragRerankProvider === "api"
+                      ? "开启后使用云端 Rerank API 对候选段落二次精排，显著提升跨视频问答精准度。"
+                      : rerankerNeedsDownload
+                        ? (!fastembedAvailable ? "当前未安装本地 FastEmbed 运行时，可切换为「云端 API」重排序。" : "重排序模型尚未下载，下载前不能开启 reranking。")
+                        : "开启后将对检索到的资料进行二次精细筛选，提高回答准确度（响应时间略增）。"
+                  }
+                >
+                  <div className="flex flex-col items-end gap-2">
+                    <div className="flex items-center gap-3">
+                      <WorkspaceSegmentedControl
+                        value={ragRerankProvider}
+                        options={[
+                          { id: "api", label: "云端 API" },
+                          {
+                            id: "fastembed",
+                            label: "本地 BGE",
+                            disabled: !fastembedAvailable && ragRerankProvider !== "fastembed",
+                            disabledReason: "当前为云端轻量版，未内置本地 FastEmbed 运行时。",
+                          },
+                        ]}
+                        onChange={(nextValue) => {
+                          onChangeSetting("ragRerankProvider", nextValue);
+                          setRagRerankTest({ status: "idle", message: "" });
+                          setRagRerankSave({ status: "idle", message: "" });
+                        }}
+                      />
                       <WorkspaceToggleSwitch
                         checked={effectiveRerankEnabled}
                         disabled={rerankerNeedsDownload}
                         onChange={(value) => onChangeSetting("ragRerankEnabled", value)}
                       />
-                      {rerankerNeedsDownload ? (
-                        <button type="button" onClick={() => onDownloadRagModel("reranker")} disabled={isRerankerDownloading} className="inline-flex items-center gap-2 rounded-xl bg-inverse px-3 py-2 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50">
-                          <Download size={14} aria-hidden="true" /> 下载重排序模型
-                        </button>
-                      ) : null}
                     </div>
-                  </WorkspaceSettingRow>
+                    {ragRerankProvider === "fastembed" && rerankerNeedsDownload && fastembedAvailable ? (
+                      <button type="button" onClick={() => onDownloadRagModel("reranker")} disabled={isRerankerDownloading} className="inline-flex items-center gap-2 rounded-xl bg-inverse px-3 py-2 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50">
+                        <Download size={14} aria-hidden="true" /> 下载重排序模型
+                      </button>
+                    ) : null}
+                  </div>
+                </WorkspaceSettingRow>
+
+                {ragRerankProvider === "api" ? (
+                  <div className="rounded-2xl border border-line bg-soft/30 p-5 flex flex-col gap-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-subtle">常用 Rerank 预设：</span>
+                      {CLOUD_RERANK_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => applyCloudRerankPreset(preset)}
+                          className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-semibold text-body hover:border-accent/50 hover:text-accent"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-semibold text-strong">Rerank 完整接口地址</label>
+                        <WorkspaceTextInput
+                          value={ui.ragRerankEndpoint || ""}
+                          onChange={(nextValue) => onChangeSetting("ragRerankEndpoint", nextValue)}
+                          placeholder="https://api.siliconflow.cn/v1/rerank"
+                          className="w-full"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-semibold text-strong">重排序模型名称</label>
+                        <WorkspaceTextInput
+                          value={ui.ragRerankModel || ""}
+                          onChange={(nextValue) => onChangeSetting("ragRerankModel", nextValue)}
+                          placeholder="BAAI/bge-reranker-v2-m3"
+                          className="w-full"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-semibold text-strong">Rerank API Key（仅存 .env）</label>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <WorkspaceTextInput
+                            value={ui.ragRerankApiKey || ""}
+                            onChange={(nextValue) => onChangeSetting("ragRerankApiKey", nextValue)}
+                            placeholder={ragRerankApiKeyMasked ? `已保存：${ragRerankApiKeyMasked}` : "填写 RERANK_API_KEY"}
+                            type={showRagRerankKeyValue ? "text" : "password"}
+                            className="w-full flex-1"
+                          />
+                          {ragRerankApiKeyStatus ? (
+                            <button
+                              type="button"
+                              disabled={ragRerankKeyRevealLoading}
+                              onClick={async () => {
+                                if (showRagRerankKeyValue) {
+                                  setShowRagRerankKeyValue(false);
+                                  return;
+                                }
+                                if (!draftRagRerankApiKey && typeof onRevealRagRerankApiKey === "function") {
+                                  setRagRerankKeyRevealLoading(true);
+                                  try {
+                                    await onRevealRagRerankApiKey();
+                                  } finally {
+                                    setRagRerankKeyRevealLoading(false);
+                                  }
+                                }
+                                setShowRagRerankKeyValue(true);
+                              }}
+                              className="rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-subtle hover:text-strong"
+                            >
+                              {ragRerankKeyRevealLoading ? "读取中..." : showRagRerankKeyValue ? "隐藏" : "显示"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={ragRerankTest.status === "testing"}
+                        onClick={handleTestRagRerank}
+                        className="rounded-xl border border-line bg-surface px-3.5 py-2 text-xs font-semibold text-body hover:border-accent/50 hover:text-accent disabled:opacity-50"
+                      >
+                        {ragRerankTest.status === "testing" ? "测试中..." : "测试 Rerank 连接"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ragRerankSave.status === "saving"}
+                        onClick={handleSaveRagRerank}
+                        className="rounded-xl bg-accent px-4 py-2 text-xs font-bold text-on-accent transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        {ragRerankSave.status === "saving" ? "保存中..." : "保存重排序配置"}
+                      </button>
+                    </div>
+
+                    {ragRerankTest.message ? (
+                      <div className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        ragRerankTest.status === "success"
+                          ? "border-success-border bg-success-subtle text-success"
+                          : ragRerankTest.status === "failed"
+                            ? "border-danger-border bg-danger-subtle text-danger"
+                            : "border-line bg-muted text-subtle"
+                      }`}>
+                        {ragRerankTest.message}
+                      </div>
+                    ) : null}
+                    {ragRerankSave.message ? (
+                      <div className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        ragRerankSave.status === "success"
+                          ? "border-success-border bg-success-subtle text-success"
+                          : ragRerankSave.status === "failed"
+                            ? "border-danger-border bg-danger-subtle text-danger"
+                            : "border-line bg-muted text-subtle"
+                      }`}>
+                        {ragRerankSave.message}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <WorkspaceAdvancedSettings>
+                  {ragEmbeddingProvider === "fastembed" ? (
+                    <WorkspaceSettingRow
+                      title="检索硬件引擎"
+                      description="选择本地 FastEmbed 向量检索的硬件计算引擎（CPU / GPU / 自动）。"
+                    >
+                      <WorkspaceSegmentedControl
+                        value={ui.ragEmbeddingDevice}
+                        options={[
+                          { id: "cpu", label: "CPU" },
+                          { id: "gpu", label: "GPU", disabled: !gpuEmbeddingAvailable, disabledReason: unavailableReason },
+                          { id: "auto", label: "自动" },
+                        ]}
+                        onChange={(nextValue) => onChangeSetting("ragEmbeddingDevice", nextValue)}
+                      />
+                    </WorkspaceSettingRow>
+                  ) : null}
 
                   <WorkspaceSettingRow
                     title="RAG 证据数量"
@@ -1828,8 +2497,62 @@ export function WorkspaceSettingsPanel({
                 <div className="mb-2">
                   <h3 className="text-2xl font-bold text-strong">下载管理</h3>
                   <p className="text-[13px] text-subtle mt-2">
-                    管理内容下载
+                    管理本地运行环境状态、下载镜像与离线模型资产
                   </p>
+                </div>
+
+                {/* Local Runtime Capabilities Overview */}
+                <div className="rounded-2xl border border-line bg-soft/30 p-5 flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-strong">本地推理运行环境</h4>
+                      <p className="mt-0.5 text-xs text-subtle">
+                        {isCloudLiteRuntime
+                          ? "当前为云端轻量运行环境，全部核心功能均可通过云端 API 运行；本地 CPU / GPU 运行时扩展安装器将在后续版本提供。"
+                          : "当前已检测到本地推理运行环境，可按需下载离线模型。"}
+                      </p>
+                    </div>
+                    <span className="rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-subtle">
+                      {(runtimeCapabilities?.platform || "unknown").toUpperCase()} · {(runtimeCapabilities?.accelerator || "cpu").toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="rounded-xl border border-line bg-surface p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-strong">本地检索 (FastEmbed)</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${fastembedAvailable ? "bg-success-subtle text-success" : "bg-soft text-subtle"}`}>
+                          {fastembedAvailable ? "已就绪" : "未安装"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-subtle">
+                        {fastembedAvailable ? "支持本地 CPU 向量化与重排" : "可改用「对话管理」云端 Embedding API"}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-line bg-surface p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-strong">本地转写 (Whisper)</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${fasterWhisperAvailable ? "bg-success-subtle text-success" : "bg-soft text-subtle"}`}>
+                          {fasterWhisperAvailable ? "已就绪" : "未安装"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-subtle">
+                        {fasterWhisperAvailable ? "支持本地 Faster-Whisper 语音转写" : "可改用阿里云百炼云端语音转写"}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-line bg-surface p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-strong">ONNX 运行时</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${onnxruntimeAvailable ? "bg-success-subtle text-success" : "bg-soft text-subtle"}`}>
+                          {onnxruntimeAvailable ? (gpuEmbeddingAvailable ? "CUDA 就绪" : "CPU 就绪") : "未安装"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-subtle">
+                        {gpuEmbeddingAvailable ? "支持 NVIDIA CUDA 加速" : "桌面端检索推荐使用云端 API 或 CPU"}
+                      </p>
+                    </div>
+                  </div>
                 </div>
 
                 <WorkspaceSettingRow
@@ -1928,11 +2651,12 @@ export function WorkspaceSettingsPanel({
                                 <button
                                   type="button"
                                   onClick={() => onDownloadRagModel(model.key)}
-                                  disabled={isDownloading}
+                                  disabled={isDownloading || !fastembedAvailable}
+                                  title={!fastembedAvailable ? "当前未安装本地 FastEmbed 运行时，请改用云端 Embedding API" : undefined}
                                   className="inline-flex items-center gap-2 rounded-xl bg-inverse px-3 py-2 text-xs font-bold text-on-inverse transition-colors hover:bg-inverse/90 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   <Download size={14} aria-hidden="true" />
-                                  {downloadFailed ? "重试下载" : "下载"}
+                                  {!fastembedAvailable ? "需本地运行时" : downloadFailed ? "重试下载" : "下载"}
                                 </button>
                               )}
                             </div>

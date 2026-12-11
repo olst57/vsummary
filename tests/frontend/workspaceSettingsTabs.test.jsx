@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { WorkspaceSettingsPanel } from "../../src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel";
 import { normalizeUiSettings } from "../../src/frontend/src/local-features/workspace/model/localUiNormalizer";
@@ -82,17 +82,17 @@ describe("Control Center tablist accessibility", () => {
     expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "settings-tab-ai");
 
     fireEvent.keyDown(ai, { key: "End" });
-    const update = screen.getByRole("tab", { name: "应用更新" });
-    expect(update).toHaveAttribute("aria-selected", "true");
-    expect(update).toHaveFocus();
+    const misc = screen.getByRole("tab", { name: "杂项" });
+    expect(misc).toHaveAttribute("aria-selected", "true");
+    expect(misc).toHaveFocus();
 
-    fireEvent.keyDown(update, { key: "Home" });
+    fireEvent.keyDown(misc, { key: "Home" });
     const setup = screen.getByRole("tab", { name: /快速配置/ });
     expect(setup).toHaveAttribute("aria-selected", "true");
     expect(setup).toHaveFocus();
 
     fireEvent.keyDown(setup, { key: "ArrowUp" });
-    expect(screen.getByRole("tab", { name: "应用更新" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "杂项" })).toHaveFocus();
   });
 
   it("ignores unrelated keys so typing is not hijacked", () => {
@@ -147,5 +147,73 @@ describe("Control Center ASR save wiring", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     expect(onSaveAsrSettings).toHaveBeenLastCalledWith({ includeAsrApiKey: true });
     expect(onSaveAsrSettings).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Control Center cloud RAG and runtime status UI", () => {
+  it("fills cloud embedding presets and wires test/save actions in the rag tab", async () => {
+    const onTestRagEmbeddingConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      message: "云端 Embedding 连接成功（输出维度：1024）",
+      detectedDimensions: 1024,
+    });
+    const onSaveRagSettings = vi.fn().mockResolvedValue({ ok: true });
+    renderPanel({
+      initialTab: "rag",
+      uiOverrides: {
+        ragEmbeddingProvider: "openai_compatible",
+        ragEmbeddingEndpoint: "",
+        ragEmbeddingModel: "",
+        ragEmbeddingDimensions: null,
+      },
+      props: {
+        onTestRagEmbeddingConnection,
+        onSaveRagSettings,
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "硅基流动 (bge-m3)" }));
+    expect(screen.getByDisplayValue("https://api.siliconflow.cn/v1/embeddings")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("BAAI/bge-m3")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("留空使用模型默认维度")).toHaveValue(null);
+
+    fireEvent.click(screen.getByRole("button", { name: "测试 Embedding 连接" }));
+    await waitFor(() => {
+      expect(screen.getByText("云端 Embedding 连接成功（输出维度：1024）")).toBeInTheDocument();
+    });
+    expect(onTestRagEmbeddingConnection).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "保存向量配置" }));
+    await waitFor(() => {
+      expect(screen.getByText(/云端向量配置已保存/)).toBeInTheDocument();
+    });
+    expect(onSaveRagSettings).toHaveBeenCalledWith({
+      includeRagEmbeddingApiKey: true,
+      includeRagRerankApiKey: false,
+    });
+  });
+
+  it("shows cloud-lite runtime status and disables local RAG model download when fastembed is missing", () => {
+    renderPanel({
+      initialTab: "network",
+      uiOverrides: {
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "nvidia",
+          fasterWhisperAvailable: false,
+          gpuEmbeddingAvailable: false,
+          fastembedAvailable: false,
+          onnxruntimeAvailable: false,
+          unavailableReason: "cloud-lite",
+        },
+      },
+      props: {
+        ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: false, status: "idle" }],
+      },
+    });
+
+    expect(screen.getByText("本地推理运行环境")).toBeInTheDocument();
+    const downloadBtn = screen.getByRole("button", { name: "需本地运行时" });
+    expect(downloadBtn).toBeDisabled();
   });
 });

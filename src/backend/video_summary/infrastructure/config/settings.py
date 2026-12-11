@@ -327,8 +327,6 @@ class AgentRetrievalSettings:
     def __post_init__(self):
         from backend.video_summary.infrastructure.rag.agent_memory.api_models import ModelApiSettings
         if self.embedding_provider == "openai_compatible":
-            if self.embedding_dimensions is None:
-                raise ValueError("API embedding requires embedding_dimensions.")
             ModelApiSettings(self.embedding_endpoint, self.embedding_model, self.embedding_api_key,
                 self.api_timeout_seconds, self.embedding_dimensions)
         if self.rerank_provider not in {"fastembed", "api"}:
@@ -914,14 +912,26 @@ def replace_agent_retrieval_embedding_device(settings: AppSettings, embedding_de
     )
 
 
+_UNSET: object = object()
+
+
 def replace_agent_retrieval_runtime_settings(
     settings: AppSettings,
     *,
     embedding_device: str,
     max_hits: int,
     rerank_enabled: bool,
+    embedding_provider: str | None = None,
+    embedding_endpoint: str | None = None,
+    embedding_model: str | None = None,
+    embedding_dimensions: int | None | object = _UNSET,
+    embedding_api_key: str | None = None,
+    rerank_provider: str | None = None,
+    rerank_endpoint: str | None = None,
+    rerank_model: str | None = None,
+    rerank_api_key: str | None = None,
 ) -> AppSettings:
-    """派生替换 RAG 运行时三件套（设备 / max_hits / rerank）的 `AppSettings`。"""
+    """派生替换 RAG 运行时配置（含本地设备与云端 Embedding/Rerank 参数）的 `AppSettings`。"""
     normalized_device = _normalize_device(
         embedding_device,
         field_name="agent_retrieval.embedding_device",
@@ -932,13 +942,68 @@ def replace_agent_retrieval_runtime_settings(
         default=DEFAULT_AGENT_RETRIEVAL_MAX_HITS,
         field_name="agent_retrieval.max_hits",
     )
+    current = settings.agent_retrieval
+    next_embedding_provider = (
+        _normalize_embedding_provider(embedding_provider)
+        if embedding_provider is not None
+        else current.embedding_provider
+    )
+    next_embedding_endpoint = (
+        embedding_endpoint.strip()
+        if embedding_endpoint is not None
+        else current.embedding_endpoint
+    )
+    next_embedding_model = (
+        embedding_model.strip() or DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL
+        if embedding_model is not None
+        else current.embedding_model
+    )
+    next_embedding_dimensions = (
+        current.embedding_dimensions
+        if embedding_dimensions is _UNSET
+        else embedding_dimensions
+    )
+    next_embedding_api_key = (
+        embedding_api_key.strip()
+        if embedding_api_key is not None
+        else current.embedding_api_key
+    )
+    next_rerank_provider = (
+        rerank_provider.strip().lower()
+        if rerank_provider is not None
+        else current.rerank_provider
+    )
+    next_rerank_endpoint = (
+        rerank_endpoint.strip()
+        if rerank_endpoint is not None
+        else current.rerank_endpoint
+    )
+    next_rerank_model = (
+        rerank_model.strip()
+        if rerank_model is not None
+        else current.rerank_model
+    )
+    next_rerank_api_key = (
+        rerank_api_key.strip()
+        if rerank_api_key is not None
+        else current.rerank_api_key
+    )
     return replace(
         settings,
         agent_retrieval=replace(
-            settings.agent_retrieval,
+            current,
+            embedding_provider=next_embedding_provider,
+            embedding_model=next_embedding_model,
             embedding_device=normalized_device,
             max_hits=normalized_max_hits,
             rerank_enabled=bool(rerank_enabled),
+            embedding_endpoint=next_embedding_endpoint,
+            embedding_api_key=next_embedding_api_key,
+            embedding_dimensions=next_embedding_dimensions,
+            rerank_provider=next_rerank_provider,
+            rerank_endpoint=next_rerank_endpoint,
+            rerank_model=next_rerank_model,
+            rerank_api_key=next_rerank_api_key,
         ),
     )
 
@@ -1552,6 +1617,8 @@ class EnvSettings:
     api_key: str
     hf_endpoint: str = ""
     dashscope_api_key: str = ""
+    embedding_api_key: str = ""
+    rerank_api_key: str = ""
 
 
 def load_env_settings(root_dir: Path) -> EnvSettings:
@@ -1564,11 +1631,13 @@ def load_env_settings(root_dir: Path) -> EnvSettings:
         api_key=values.get("OPENAI_API_KEY", "").strip(),
         hf_endpoint=values.get("HF_ENDPOINT", "").strip(),
         dashscope_api_key=values.get("DASHSCOPE_API_KEY", "").strip(),
+        embedding_api_key=values.get("EMBEDDING_API_KEY", "").strip(),
+        rerank_api_key=values.get("RERANK_API_KEY", "").strip(),
     )
 
 
 def save_env_settings(root_dir: Path, settings: EnvSettings) -> None:
-    """把 `EnvSettings` 写回 `.env`：保留其他行、就地替换 5 个受支持 key、缺失 key 追加。"""
+    """把 `EnvSettings` 写回 `.env`：保留其他行、就地替换受支持 key、缺失 key 追加。"""
     dotenv_path = root_dir / ".env"
     lines = dotenv_path.read_text(encoding="utf-8").splitlines() if dotenv_path.exists() else []
     replacements = {
@@ -1578,6 +1647,8 @@ def save_env_settings(root_dir: Path, settings: EnvSettings) -> None:
         "OPENAI_API_KEY": settings.api_key,
         "HF_ENDPOINT": settings.hf_endpoint.strip(),
         "DASHSCOPE_API_KEY": settings.dashscope_api_key.strip(),
+        "EMBEDDING_API_KEY": settings.embedding_api_key.strip(),
+        "RERANK_API_KEY": settings.rerank_api_key.strip(),
     }
     next_lines: list[str] = []
     seen_keys: set[str] = set()
