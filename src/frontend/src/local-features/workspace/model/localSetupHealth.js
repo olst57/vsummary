@@ -74,7 +74,8 @@ export function evaluateLocalSetupHealth({
   const llmItem = {
     id: "llm",
     required: true,
-    tab: "keys",
+    tab: "providers",
+    section: "llm",
     title: "大模型接口",
     status: llmReady ? "ready" : "missing",
     summary: llmReady
@@ -100,7 +101,8 @@ export function evaluateLocalSetupHealth({
     asrItem = {
       id: "asr",
       required: true,
-      tab: "ai",
+      tab: "providers",
+      section: "asr",
       title: "语音转写（阿里云百炼）",
       status: asrReady ? "ready" : "missing",
       summary: asrReady
@@ -153,10 +155,14 @@ export function evaluateLocalSetupHealth({
     const canRecommendLocalAsr =
       asrProvider === "faster_whisper" && ui.runtimeCapabilities?.fasterWhisperAvailable !== false;
 
+    const asrTargetTab = status === "ready" ? "providers" : "runtime";
+    const asrTargetSection = status === "ready" ? "asr" : undefined;
+
     asrItem = {
       id: "asr",
       required: true,
-      tab: "ai",
+      tab: asrTargetTab,
+      section: asrTargetSection,
       title: `语音转写（${asrProvider === "whisper_cpp" ? "whisper.cpp" : "Faster-Whisper"}）`,
       status,
       summary,
@@ -174,10 +180,12 @@ export function evaluateLocalSetupHealth({
   const embeddingModel = ragList.find((m) => m.key === "embedding") ?? null;
   let ragStatus = "missing";
   let ragSummary = "尚未下载向量模型 bge-small-zh-v1.5";
-  let ragTab = "network";
+  let ragTab = "runtime";
+  let ragSection;
 
   if (ragEmbeddingProvider === "openai_compatible") {
-    ragTab = "rag";
+    ragTab = "providers";
+    ragSection = "rag";
     const missingParts = [];
     if (!ui.ragEmbeddingEndpoint?.trim()) missingParts.push("接口地址");
     if (!ui.ragEmbeddingModel?.trim()) missingParts.push("模型名称");
@@ -196,13 +204,16 @@ export function evaluateLocalSetupHealth({
       ragSummary = `云端向量缺少：${missingParts.join("、")}`;
     }
   } else if (!fastembedAvailable) {
-    ragTab = "rag";
+    ragTab = "providers";
+    ragSection = "rag";
     ragStatus = "missing";
     ragSummary = "当前轻量版未内置本地向量引擎（推荐切换为云端 Embedding API）";
   } else if (embeddingModel?.status === "running") {
     ragStatus = "downloading";
     ragSummary = "正在下载向量模型 bge-small-zh-v1.5...";
   } else if (embeddingModel?.downloaded) {
+    ragTab = "providers";
+    ragSection = "rag";
     ragStatus = "ready";
     ragSummary = `已就绪：${embeddingModel.label || "bge-small-zh-v1.5"}`;
   } else if (ragModelsLoading && ragList.length === 0) {
@@ -214,6 +225,7 @@ export function evaluateLocalSetupHealth({
     id: "rag",
     required: true,
     tab: ragTab,
+    section: ragSection,
     title: ragEmbeddingProvider === "openai_compatible" ? "知识检索向量模型（云端 API）" : "知识检索向量模型（RAG）",
     status: ragStatus,
     summary: ragSummary,
@@ -234,7 +246,8 @@ export function evaluateLocalSetupHealth({
     {
       id: "reasoning_effort",
       required: false,
-      tab: "keys",
+      tab: "providers",
+      section: "llm",
       title: "模型思考强度",
       status: isHighReasoning ? "warning" : "ready",
       summary: isHighReasoning

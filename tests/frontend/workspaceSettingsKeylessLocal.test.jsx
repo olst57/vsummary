@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { WorkspaceSettingsPanel } from "../../src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel";
 import { normalizeUiSettings } from "../../src/frontend/src/local-features/workspace/model/localUiNormalizer";
@@ -19,8 +19,6 @@ afterAll(() => {
 
 function renderPanel({ initialTab = "general", uiOverrides = {}, props = {} } = {}) {
   function Harness() {
-    // Overrides apply after normalization so a deliberately empty model stays
-    // empty (the normalizer defaults it to "gpt-5.4").
     const [ui, setUi] = useState(() => ({
       ...normalizeUiSettings({
         asrProvider: "faster_whisper",
@@ -44,7 +42,7 @@ function renderPanel({ initialTab = "general", uiOverrides = {}, props = {} } = 
   render(<Harness />);
 }
 
-describe("Control Center keyless local providers", () => {
+describe("Control Center keyless local providers & Setup jump convergence", () => {
   it("keeps the API Key field visible but optional for lm_studio", () => {
     renderPanel({
       initialTab: "keys",
@@ -110,9 +108,7 @@ describe("Control Center keyless local providers", () => {
     expect(screen.queryByPlaceholderText("sk-...")).not.toBeInTheDocument();
   });
 
-  it("enables the setup quick-save from the address alone and saves provider settings", async () => {
-    const onSaveApiKey = vi.fn();
-    const onSaveProviderSettings = vi.fn();
+  it("converges unready Setup LLM & cloud RAG cards to pure jump buttons", () => {
     renderPanel({
       initialTab: "setup",
       uiOverrides: {
@@ -121,38 +117,39 @@ describe("Control Center keyless local providers", () => {
         openaiModel: "",
         hasOpenaiApiKey: false,
         openaiApiKey: "",
+        ragEmbeddingProvider: "openai_compatible",
+        ragEmbeddingEndpoint: "",
+        ragEmbeddingModel: "",
+        hasRagEmbeddingApiKey: false,
       },
-      props: { onSaveApiKey, onSaveProviderSettings },
     });
 
-    const saveButton = screen.getByRole("button", { name: "保存接口与 Key" });
-    expect(saveButton).toBeDisabled();
+    const llmJump = screen.getByRole("button", { name: /前往填写大模型接口/ });
+    const ragJump = screen.getByRole("button", { name: /前往填写云端向量配置/ });
+    expect(llmJump).toBeInTheDocument();
+    expect(ragJump).toBeInTheDocument();
+    expect(screen.queryByLabelText("Embedding 完整接口地址")).not.toBeInTheDocument();
 
-    fireEvent.change(screen.getByPlaceholderText("https://api.openai.com/v1"), {
-      target: { value: "http://127.0.0.1:1234/v1" },
-    });
-
-    expect(saveButton).toBeEnabled();
-    fireEvent.click(saveButton);
-
-    await waitFor(() => expect(onSaveProviderSettings).toHaveBeenCalledTimes(1));
-    expect(onSaveApiKey).not.toHaveBeenCalled();
+    fireEvent.click(llmJump);
+    expect(screen.getByPlaceholderText("可选（本地服务通常无需 API Key）")).toBeInTheDocument();
   });
 
-  it("shows the optional key hint in the setup quick form", () => {
+  it("does not show a Test button on ready local FastEmbed RAG card in Setup", () => {
     renderPanel({
       initialTab: "setup",
       uiOverrides: {
         llmProvider: "lm_studio",
         openaiBaseUrl: "http://127.0.0.1:1234/v1",
-        openaiModel: "",
-        hasOpenaiApiKey: false,
-        openaiApiKey: "",
+        openaiModel: "qwen2.5-7b",
+        ragEmbeddingProvider: "fastembed",
+      },
+      props: {
+        onTestProviderConnection: vi.fn(),
+        onTestRagEmbeddingConnection: vi.fn(),
       },
     });
 
-    expect(
-      screen.getByPlaceholderText("可选（本地服务通常无需 API Key）"),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /测试 大模型接口/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /测试 知识检索向量模型/ })).not.toBeInTheDocument();
   });
 });

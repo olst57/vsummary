@@ -43,7 +43,7 @@ export function createLocalHost() {
       <div className="flex items-center gap-1.5 sm:gap-2">
         <LocalHealthBadge state={controller.state} onOpenSetup={()=>controller.onOpenSettingsPanel('setup')}/>
         <span className="hidden sm:inline-flex">
-          <LocalVersionBadge api={api} onOpenUpdate={()=>controller.onOpenSettingsPanel('update')}/>
+          <LocalVersionBadge api={api} onOpenUpdate={()=>controller.onOpenSettingsPanel('system')}/>
         </span>
       </div>
     );},

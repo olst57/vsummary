@@ -15,7 +15,6 @@ const baseUi = normalizeUiSettings({
   reasoningEffort: "none",
 });
 
-// jsdom does not implement scrolling; the panel resets the scroller on tab change.
 const originalScrollTo = Element.prototype.scrollTo;
 beforeAll(() => {
   Element.prototype.scrollTo = function scrollTo() {};
@@ -51,7 +50,6 @@ describe("Control Center download progress", () => {
         modelDownloadsById: { medium: { status: "running", progress: 42, error: null } },
         downloadingModelId: "medium",
         modelDownloadStatus: "running",
-        // Another download's scalar must not leak onto this card.
         modelDownloadProgress: 99,
         ragModels: [{ key: "embedding", downloaded: true }],
       },
@@ -61,9 +59,9 @@ describe("Control Center download progress", () => {
     expect(screen.queryByText(/正在下载语音模型（99%）/)).not.toBeInTheDocument();
   });
 
-  it("does not show another model's scalar progress on an idle AI-tab row", () => {
+  it("does not show another model's scalar progress on an idle Runtime-tab row", () => {
     renderPanel({
-      initialTab: "ai",
+      initialTab: "runtime",
       props: {
         fasterWhisperModels: [
           { id: "medium", label: "Medium", downloaded: false, status: "running", progress: 25 },

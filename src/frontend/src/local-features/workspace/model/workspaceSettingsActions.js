@@ -253,13 +253,13 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   async function onSaveApiKey() {
     const nextUi = normalizeUiSettings(state.ui);
     if (!nextUi.openaiApiKey.trim()) {
-      return;
+      return { ok: false, message: "请先输入 API Key。" };
     }
     try {
       const saveSeq = ++providerSettingsSaveSeq;
       const savedProviderSettings = await updateProviderSettings(nextUi, { includeApiKey: true });
       if (saveSeq !== providerSettingsSaveSeq) {
-        return;
+        return { ok: true, stale: true };
       }
       dispatch({
         type: "workspace_settings_loaded",
@@ -271,11 +271,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           openaiApiKey: "",
         },
       });
+      return { ok: true };
     } catch (error) {
+      const message = error instanceof Error ? error.message : "API Key 保存失败";
       dispatch({
         type: "load_failed",
-        message: error instanceof Error ? error.message : "API Key 保存失败",
+        message,
       });
+      return { ok: false, message };
     }
   }
 
@@ -292,14 +295,15 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   async function onSaveAsrSettings({ includeAsrApiKey = true } = {}) {
     const nextUi = normalizeUiSettings(state.ui);
     if (nextUi.asrBaseUrl && !isSaveableOpenaiBaseUrl(nextUi.asrBaseUrl)) {
-      dispatch({ type: "load_failed", message: "ASR API 地址必须包含 http:// 或 https://。" });
-      return;
+      const message = "ASR API 地址必须包含 http:// 或 https://。";
+      dispatch({ type: "load_failed", message });
+      return { ok: false, message };
     }
     const saveSeq = ++workspaceSettingsSaveSeq;
     try {
       const savedSettings = await updateWorkspaceSettings(nextUi, { includeAsrApiKey });
       if (saveSeq !== workspaceSettingsSaveSeq) {
-        return;
+        return { ok: true, stale: true };
       }
       dispatch({
         type: "workspace_settings_loaded",
@@ -312,14 +316,17 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           ...(includeAsrApiKey ? { asrApiKey: "" } : {}),
         },
       });
+      return { ok: true };
     } catch (error) {
       if (saveSeq !== workspaceSettingsSaveSeq) {
-        return;
+        return { ok: false, message: "" };
       }
+      const message = error instanceof Error ? error.message : "ASR 设置保存失败";
       dispatch({
         type: "load_failed",
-        message: error instanceof Error ? error.message : "ASR 设置保存失败",
+        message,
       });
+      return { ok: false, message };
     }
   }
 
@@ -476,14 +483,15 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       hfEndpoint: normalizedUi.hfEndpoint || HUGGINGFACE_OFFICIAL_ENDPOINT,
     };
     if (nextUi.openaiBaseUrl && !isSaveableOpenaiBaseUrl(nextUi.openaiBaseUrl)) {
-      dispatch({ type: "load_failed", message: "模型接口地址必须包含 http:// 或 https://。" });
-      return;
+      const message = "模型接口地址必须包含 http:// 或 https://。";
+      dispatch({ type: "load_failed", message });
+      return { ok: false, message };
     }
     try {
       const saveSeq = ++providerSettingsSaveSeq;
       const savedProviderSettings = await updateProviderSettings(nextUi);
       if (saveSeq !== providerSettingsSaveSeq) {
-        return;
+        return { ok: true, stale: true };
       }
       dispatch({
         type: "workspace_settings_loaded",
@@ -496,11 +504,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           openaiApiKey: "",
         },
       });
+      return { ok: true };
     } catch (error) {
+      const message = error instanceof Error ? error.message : "设置保存失败";
       dispatch({
         type: "load_failed",
-        message: error instanceof Error ? error.message : "设置保存失败",
+        message,
       });
+      return { ok: false, message };
     }
   }
 
@@ -514,7 +525,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       const saveSeq = ++providerSettingsSaveSeq;
       const savedProviderSettings = await updateProviderSettings(nextUi);
       if (saveSeq !== providerSettingsSaveSeq) {
-        return;
+        return { ok: true, stale: true };
       }
       dispatch({
         type: "workspace_settings_loaded",
@@ -526,11 +537,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           openaiApiKey: "",
         },
       });
+      return { ok: true };
     } catch (error) {
+      const message = error instanceof Error ? error.message : "模型设置保存失败";
       dispatch({
         type: "load_failed",
-        message: error instanceof Error ? error.message : "模型设置保存失败",
+        message,
       });
+      return { ok: false, message };
     }
   }
 

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { WorkspaceSettingsPanel } from "../../src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel";
 import { normalizeUiSettings } from "../../src/frontend/src/local-features/workspace/model/localUiNormalizer";
+import { resolveSettingsTabTarget } from "../../src/frontend/src/local-features/workspace/ui/settings/settingsConfig";
 
 const baseUi = normalizeUiSettings({
   llmProvider: "openai",
@@ -46,14 +47,14 @@ function renderPanel({ initialTab, uiOverrides = {}, props = {} } = {}) {
   render(<Harness />);
 }
 
-describe("Control Center tablist accessibility", () => {
-  it("exposes APG tab/tabpanel semantics with a single roving tab stop", () => {
+describe("Control Center Plan A tablist accessibility & legacy aliases", () => {
+  it("exposes APG vertical tab/tabpanel semantics with 7 Plan A tabs and a single roving tab stop", () => {
     renderPanel({ initialTab: "general" });
 
     const tablist = screen.getByRole("tablist", { name: "控制中心分区" });
     expect(tablist).toHaveAttribute("aria-orientation", "vertical");
 
-    const general = screen.getByRole("tab", { name: "常规与显示" });
+    const general = screen.getByRole("tab", { name: "常规" });
     expect(general).toHaveAttribute("id", "settings-tab-general");
     expect(general).toHaveAttribute("aria-controls", "settings-tabpanel-general");
     expect(general).toHaveAttribute("tabindex", "0");
@@ -66,47 +67,83 @@ describe("Control Center tablist accessibility", () => {
     const panel = screen.getByRole("tabpanel");
     expect(panel).toHaveAttribute("id", "settings-tabpanel-general");
     expect(panel).toHaveAttribute("aria-labelledby", "settings-tab-general");
+
+    // WorkspaceSegmentedControl exposes aria-pressed
+    expect(screen.getByRole("button", { name: "浅色" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "深色" })).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("moves and activates tabs with ArrowDown/ArrowUp/Home/End", () => {
+  it("moves and activates Plan A tabs with ArrowDown/ArrowUp/Home/End", () => {
     renderPanel({ initialTab: "general" });
-    const general = screen.getByRole("tab", { name: "常规与显示" });
+    const general = screen.getByRole("tab", { name: "常规" });
     general.focus();
 
     fireEvent.keyDown(general, { key: "ArrowDown" });
-    const ai = screen.getByRole("tab", { name: "AI 总结能力" });
-    expect(ai).toHaveAttribute("aria-selected", "true");
-    expect(ai).toHaveAttribute("tabindex", "0");
-    expect(ai).toHaveFocus();
-    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "settings-tabpanel-ai");
-    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "settings-tab-ai");
+    const summary = screen.getByRole("tab", { name: "总结与生成" });
+    expect(summary).toHaveAttribute("aria-selected", "true");
+    expect(summary).toHaveAttribute("tabindex", "0");
+    expect(summary).toHaveFocus();
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "settings-tabpanel-summary");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "settings-tab-summary");
 
-    fireEvent.keyDown(ai, { key: "End" });
-    const misc = screen.getByRole("tab", { name: "杂项" });
-    expect(misc).toHaveAttribute("aria-selected", "true");
-    expect(misc).toHaveFocus();
+    fireEvent.keyDown(summary, { key: "End" });
+    const system = screen.getByRole("tab", { name: "数据与更新" });
+    expect(system).toHaveAttribute("aria-selected", "true");
+    expect(system).toHaveFocus();
 
-    fireEvent.keyDown(misc, { key: "Home" });
+    fireEvent.keyDown(system, { key: "Home" });
     const setup = screen.getByRole("tab", { name: /快速配置/ });
     expect(setup).toHaveAttribute("aria-selected", "true");
     expect(setup).toHaveFocus();
 
     fireEvent.keyDown(setup, { key: "ArrowUp" });
-    expect(screen.getByRole("tab", { name: "杂项" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "数据与更新" })).toHaveFocus();
+  });
+
+  it("supports horizontal keyboard navigation in ProvidersTab sub-tablist", () => {
+    renderPanel({ initialTab: "providers#llm" });
+
+    const subTablist = screen.getByRole("tablist", { name: "模型与服务子分区" });
+    expect(subTablist).toHaveAttribute("aria-orientation", "horizontal");
+
+    const llmTab = screen.getByRole("tab", { name: /大模型/ });
+    llmTab.focus();
+    expect(llmTab).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(llmTab, { key: "ArrowRight" });
+    const asrTab = screen.getByRole("tab", { name: /语音转写/ });
+    expect(asrTab).toHaveAttribute("aria-selected", "true");
+    expect(asrTab).toHaveFocus();
+
+    fireEvent.keyDown(asrTab, { key: "End" });
+    const ragTab = screen.getByRole("tab", { name: /向量与重排/ });
+    expect(ragTab).toHaveAttribute("aria-selected", "true");
+    expect(ragTab).toHaveFocus();
   });
 
   it("ignores unrelated keys so typing is not hijacked", () => {
     renderPanel({ initialTab: "general" });
-    const general = screen.getByRole("tab", { name: "常规与显示" });
+    const general = screen.getByRole("tab", { name: "常规" });
     general.focus();
 
     fireEvent.keyDown(general, { key: "Enter" });
     expect(general).toHaveAttribute("aria-selected", "true");
     expect(general).toHaveFocus();
   });
+
+  it("resolves every legacy deep-link alias to its Plan A destination", () => {
+    expect(resolveSettingsTabTarget("ai")).toEqual({ tab: "summary" });
+    expect(resolveSettingsTabTarget("keys")).toEqual({ tab: "providers", section: "llm" });
+    expect(resolveSettingsTabTarget("asr")).toEqual({ tab: "providers", section: "asr" });
+    expect(resolveSettingsTabTarget("rag")).toEqual({ tab: "providers", section: "rag" });
+    expect(resolveSettingsTabTarget("network")).toEqual({ tab: "runtime" });
+    expect(resolveSettingsTabTarget("update")).toEqual({ tab: "system" });
+    expect(resolveSettingsTabTarget("misc")).toEqual({ tab: "general" });
+    expect(resolveSettingsTabTarget("providers#asr")).toEqual({ tab: "providers", section: "asr" });
+  });
 });
 
-describe("Control Center ASR save wiring", () => {
+describe("Control Center ASR save wiring & model options", () => {
   const aliyunUi = {
     asrProvider: "aliyun_bailian",
     asrBaseUrl: "https://dashscope.aliyuncs.com",
@@ -118,7 +155,7 @@ describe("Control Center ASR save wiring", () => {
   it("treats base-URL blur/Enter as an implicit save", () => {
     const onSaveAsrSettings = vi.fn();
     renderPanel({
-      initialTab: "ai",
+      initialTab: "providers#asr",
       uiOverrides: aliyunUi,
       props: { onSaveAsrSettings },
     });
@@ -132,13 +169,19 @@ describe("Control Center ASR save wiring", () => {
     expect(onSaveAsrSettings).toHaveBeenCalledTimes(2);
   });
 
-  it("treats the ASR key Enter and 保存 button as explicit saves", () => {
+  it("treats the ASR key Enter and 保存 button as explicit saves and offers paraformer-8k-v2", () => {
     const onSaveAsrSettings = vi.fn();
     renderPanel({
-      initialTab: "ai",
+      initialTab: "providers#asr",
       uiOverrides: aliyunUi,
       props: { onSaveAsrSettings },
     });
+
+    const modelSelect = screen.getByLabelText("阿里云百炼 ASR 模型");
+    expect(screen.getByRole("option", { name: /paraformer-v2/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /paraformer-8k-v2/ })).toBeInTheDocument();
+    fireEvent.change(modelSelect, { target: { value: "paraformer-8k-v2" } });
+    expect(modelSelect).toHaveValue("paraformer-8k-v2");
 
     const keyInput = screen.getByPlaceholderText("填写 DASHSCOPE_API_KEY");
     fireEvent.keyDown(keyInput, { key: "Enter" });
@@ -150,8 +193,8 @@ describe("Control Center ASR save wiring", () => {
   });
 });
 
-describe("Control Center cloud RAG and runtime status UI", () => {
-  it("fills cloud embedding presets and wires test/save actions in the rag tab", async () => {
+describe("Control Center cloud RAG, option coverage, and runtime status UI", () => {
+  it("fills cloud embedding presets, supports detectedDimensions backfill, and wires test/save actions", async () => {
     const onTestRagEmbeddingConnection = vi.fn().mockResolvedValue({
       ok: true,
       message: "云端 Embedding 连接成功（输出维度：1024）",
@@ -159,7 +202,7 @@ describe("Control Center cloud RAG and runtime status UI", () => {
     });
     const onSaveRagSettings = vi.fn().mockResolvedValue({ ok: true });
     renderPanel({
-      initialTab: "rag",
+      initialTab: "providers#rag",
       uiOverrides: {
         ragEmbeddingProvider: "openai_compatible",
         ragEmbeddingEndpoint: "",
@@ -183,6 +226,11 @@ describe("Control Center cloud RAG and runtime status UI", () => {
     });
     expect(onTestRagEmbeddingConnection).toHaveBeenCalledTimes(1);
 
+    // One-click dimension backfill
+    const backfillBtn = screen.getByRole("button", { name: "一键回填维度（1024）" });
+    fireEvent.click(backfillBtn);
+    expect(screen.getByPlaceholderText("留空使用模型默认维度")).toHaveValue(1024);
+
     fireEvent.click(screen.getByRole("button", { name: "保存向量配置" }));
     await waitFor(() => {
       expect(screen.getByText(/云端向量配置已保存/)).toBeInTheDocument();
@@ -191,11 +239,36 @@ describe("Control Center cloud RAG and runtime status UI", () => {
       includeRagEmbeddingApiKey: true,
       includeRagRerankApiKey: false,
     });
+
+    // Rerank toggle row uses stacked layout (never 2xl:flex-row overlap)
+    const rerankTitle = screen.getByText("开启 RAG 重排序模型");
+    const rerankRow = rerankTitle.closest(".rounded-2xl");
+    expect(rerankRow.className).toContain("flex-col");
+    expect(rerankRow.className).not.toContain("2xl:flex-row");
   });
 
-  it("shows cloud-lite runtime status and disables local RAG model download when fastembed is missing", () => {
+  it("exposes study_plan in SummaryTab and keyless local providers in LlmSection", () => {
+    renderPanel({ initialTab: "summary" });
+    const studyPlanBtn = screen.getByRole("button", { name: "学习计划" });
+    expect(studyPlanBtn).toBeInTheDocument();
+    fireEvent.click(studyPlanBtn);
+    expect(studyPlanBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: "模型与服务" }));
+    const providerTrigger = screen.getByRole("button", { name: "模型协议" });
+    fireEvent.click(providerTrigger);
+    expect(screen.getByRole("option", { name: /hosted_vllm/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /xinference/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /oobabooga/ })).toBeInTheDocument();
+
+    // WorkspaceProviderSelect built-in Escape closes the listbox
+    fireEvent.keyDown(providerTrigger, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "模型协议" })).not.toBeInTheDocument();
+  });
+
+  it("shows calm cloud-lite runtime overview with Phase 2 previews and collapsible read-only models", () => {
     renderPanel({
-      initialTab: "network",
+      initialTab: "runtime",
       uiOverrides: {
         runtimeCapabilities: {
           platform: "windows",
@@ -212,8 +285,58 @@ describe("Control Center cloud RAG and runtime status UI", () => {
       },
     });
 
-    expect(screen.getByText("本地推理运行环境")).toBeInTheDocument();
-    const downloadBtn = screen.getByRole("button", { name: "需本地运行时" });
-    expect(downloadBtn).toBeDisabled();
+    expect(screen.getByText("本地推理运行环境总览")).toBeInTheDocument();
+    expect(screen.getByText("Faster-Whisper CPU 推理（ctranslate2）")).toBeInTheDocument();
+    const previewSummary = screen.getByText("离线模型资产（只读预览）");
+    expect(previewSummary).toBeInTheDocument();
+    expect(screen.getAllByText("当前包不可用").length).toBeGreaterThan(0);
+
+    fireEvent.click(previewSummary);
+    expect(screen.getByRole("button", { name: /改用云端转写/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /改用云端向量与重排/ })).toBeInTheDocument();
+  });
+
+  it("checks application update strictly once on mount even when parent re-renders with new callbacks", () => {
+    const firstCheck = vi.fn().mockResolvedValue({
+      installationKind: "source",
+      currentVersion: "v.Source",
+      updateAvailable: false,
+      message: "源码运行",
+    });
+    const secondCheck = vi.fn().mockResolvedValue({
+      installationKind: "source",
+      currentVersion: "v.Source",
+      updateAvailable: false,
+      message: "源码运行",
+    });
+
+    const { rerender } = render(
+      <WorkspaceSettingsPanel
+        ui={baseUi}
+        initialTab="general"
+        fasterWhisperModels={readyModels.fasterWhisperModels}
+        ragModels={readyModels.ragModels}
+        onChangeSetting={vi.fn()}
+        onCheckApplicationUpdate={firstCheck}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(firstCheck).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <WorkspaceSettingsPanel
+        ui={{ ...baseUi, theme: "dark" }}
+        initialTab="general"
+        fasterWhisperModels={readyModels.fasterWhisperModels}
+        ragModels={readyModels.ragModels}
+        onChangeSetting={vi.fn()}
+        onCheckApplicationUpdate={secondCheck}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(firstCheck).toHaveBeenCalledTimes(1);
+    expect(secondCheck).not.toHaveBeenCalled();
   });
 });

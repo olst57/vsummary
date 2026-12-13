@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { WorkspaceSettingsPanel } from "../../src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel";
 import { normalizeUiSettings } from "../../src/frontend/src/local-features/workspace/model/localUiNormalizer";
@@ -50,7 +50,6 @@ const aliyunUi = {
   asrApiKey: "",
 };
 
-// jsdom does not implement scrolling; the panel resets the scroller on tab change.
 const originalScrollTo = Element.prototype.scrollTo;
 beforeAll(() => {
   Element.prototype.scrollTo = function scrollTo() {};
@@ -61,7 +60,7 @@ afterAll(() => {
 
 describe("Control Center key inputs", () => {
   it("binds the ASR key field to the draft, never the persisted mask", () => {
-    const { onChangeSetting } = renderPanel({ initialTab: "ai", uiOverrides: aliyunUi });
+    const { onChangeSetting } = renderPanel({ initialTab: "providers#asr", uiOverrides: aliyunUi });
 
     const input = screen.getByPlaceholderText(/已保存：sk-a\*\*\*\*wxyz/);
     expect(input.value).toBe("");
@@ -77,7 +76,7 @@ describe("Control Center key inputs", () => {
 
   it("saves the ASR key only on the explicit action", () => {
     const onSaveAsrSettings = vi.fn();
-    renderPanel({ initialTab: "ai", uiOverrides: aliyunUi, props: { onSaveAsrSettings } });
+    renderPanel({ initialTab: "providers#asr", uiOverrides: aliyunUi, props: { onSaveAsrSettings } });
 
     const input = screen.getByPlaceholderText(/已保存：sk-a\*\*\*\*wxyz/);
     fireEvent.change(input, { target: { value: "sk-new" } });
@@ -87,29 +86,37 @@ describe("Control Center key inputs", () => {
     expect(onSaveAsrSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the quick-setup editor mounted while a key draft is typed", () => {
+  it("routes from Setup LLM card to providers#llm and keeps the key editor mounted while typing", () => {
     const onSaveApiKey = vi.fn();
     const onSaveProviderSettings = vi.fn();
     renderPanel({ props: { onSaveApiKey, onSaveProviderSettings } });
 
-    const input = screen.getByPlaceholderText(/输入 API Key/);
+    // Setup unready LLM card converges to a pure jump button
+    const jumpBtn = screen.getByRole("button", { name: /前往填写大模型接口与 API Key/ });
+    fireEvent.click(jumpBtn);
+
+    const input = screen.getByPlaceholderText("sk-...");
     fireEvent.change(input, { target: { value: "sk-typed" } });
 
     expect(input).toBeInTheDocument();
     expect(input.value).toBe("sk-typed");
-    expect(screen.getByRole("button", { name: "保存接口与 Key" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "保存 Key" })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "保存接口与 Key" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存 Key" }));
     expect(onSaveApiKey).toHaveBeenCalledTimes(1);
     expect(onSaveProviderSettings).not.toHaveBeenCalled();
   });
 
-  it("uses the provider-settings save when no key draft exists", () => {
+  it("saves provider text fields on blur without calling onSaveApiKey", () => {
     const onSaveApiKey = vi.fn();
     const onSaveProviderSettings = vi.fn();
-    renderPanel({ props: { onSaveApiKey, onSaveProviderSettings } });
+    renderPanel({
+      initialTab: "providers#llm",
+      props: { onSaveApiKey, onSaveProviderSettings },
+    });
 
-    fireEvent.click(screen.getByRole("button", { name: "保存接口与 Key" }));
+    const baseUrlInput = screen.getByLabelText("API 根地址");
+    fireEvent.blur(baseUrlInput);
     expect(onSaveProviderSettings).toHaveBeenCalledTimes(1);
     expect(onSaveApiKey).not.toHaveBeenCalled();
   });
@@ -126,5 +133,51 @@ describe("Control Center key inputs", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows failure feedback and preserves UnsavedBadge when LLM key or provider save fails", async () => {
+    const onSaveApiKey = vi.fn().mockResolvedValue({ ok: false, message: "后端写入 .env 失败" });
+    const onSaveProviderSettings = vi
+      .fn()
+      .mockResolvedValue({ ok: false, message: "模型接口地址必须包含 http:// 或 https://。" });
+    renderPanel({
+      initialTab: "providers#llm",
+      props: { onSaveApiKey, onSaveProviderSettings },
+    });
+
+    const baseUrlInput = screen.getByLabelText("API 根地址");
+    fireEvent.change(baseUrlInput, { target: { value: "invalid-url" } });
+    expect(screen.getByText("未保存更改")).toBeInTheDocument();
+
+    fireEvent.blur(baseUrlInput);
+    await waitFor(() => expect(onSaveProviderSettings).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("未保存更改")).toBeInTheDocument();
+
+    const keyInput = screen.getByPlaceholderText("sk-...");
+    fireEvent.change(keyInput, { target: { value: "sk-fail" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存 Key" }));
+
+    expect(await screen.findByText("后端写入 .env 失败")).toBeInTheDocument();
+    expect(screen.queryByText(/API Key 已保存/)).not.toBeInTheDocument();
+  });
+
+  it("shows failure feedback and preserves UnsavedBadge when ASR save fails", async () => {
+    const onSaveAsrSettings = vi
+      .fn()
+      .mockResolvedValue({ ok: false, message: "ASR API 地址必须包含 http:// 或 https://。" });
+    renderPanel({
+      initialTab: "providers#asr",
+      uiOverrides: { asrProvider: "aliyun_bailian", asrBaseUrl: "https://dashscope.aliyuncs.com" },
+      props: { onSaveAsrSettings },
+    });
+
+    const urlInput = screen.getByPlaceholderText("https://dashscope.aliyuncs.com");
+    fireEvent.change(urlInput, { target: { value: "bad-asr-url" } });
+    expect(screen.getByText("未保存更改")).toBeInTheDocument();
+
+    fireEvent.blur(urlInput);
+    expect(await screen.findByText("ASR API 地址必须包含 http:// 或 https://。")).toBeInTheDocument();
+    expect(screen.getByText("未保存更改")).toBeInTheDocument();
+    expect(screen.queryByText(/ASR 配置已保存/)).not.toBeInTheDocument();
   });
 });

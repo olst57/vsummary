@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, FolderOpen, HardDriveDownload, LoaderCircle, RefreshCw } from "lucide-react";
 import { WorkspaceMultiSelect, WorkspaceSettingRow, WorkspaceToggleSwitch } from "@alpha03123/vsummary-workspace-ui";
 
@@ -25,14 +25,22 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
   const [preview, setPreview] = useState(null);
   const [run, setRun] = useState(null);
   const [includeData, setIncludeData] = useState([]);
+  const [includeDataTouched, setIncludeDataTouched] = useState(false);
   const [convertHardlinks, setConvertHardlinks] = useState(false);
   const [confirmedCleanup, setConfirmedCleanup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const onLoadLatestRunRef = useRef(onLoadLatestRun);
+  onLoadLatestRunRef.current = onLoadLatestRun;
+  const onLoadRunRef = useRef(onLoadRun);
+  onLoadRunRef.current = onLoadRun;
+
   useEffect(() => {
     let active = true;
-    void onLoadLatestRun().then((latest) => {
+    const loadLatest = onLoadLatestRunRef.current;
+    if (typeof loadLatest !== "function") return undefined;
+    void loadLatest().then((latest) => {
       if (active && latest && latest.status !== "completed") {
         setRun(latest);
         setPath(latest.source_root);
@@ -41,14 +49,16 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
       }
     }).catch((caught) => { if (active) setError(messageOf(caught)); });
     return () => { active = false; };
-  }, [onLoadLatestRun]);
+  }, []);
 
   useEffect(() => {
     if (!run?.id || run.status !== "running") return undefined;
     let active = true;
     const poll = async () => {
       try {
-        const next = await onLoadRun(run.id);
+        const loadRun = onLoadRunRef.current;
+        if (typeof loadRun !== "function") return;
+        const next = await loadRun(run.id);
         if (active) setRun(next);
       } catch (caught) {
         if (active) setError(messageOf(caught));
@@ -56,18 +66,28 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
     };
     const timer = window.setInterval(() => void poll(), 800);
     return () => { active = false; window.clearInterval(timer); };
-  }, [run?.id, run?.status, onLoadRun]);
+  }, [run?.id, run?.status]);
 
-  async function inspect(selectedPath, convert = convertHardlinks) {
+  async function inspect(selectedPath, convert = convertHardlinks, { preserveSelection = false } = {}) {
     setBusy(true);
     setError("");
     try {
       const result = await onInspect(selectedPath, convert);
+      const copyableNames = result.data?.filter((item) => item.category === "copyable").map((item) => item.name) ?? [];
       setPath(selectedPath);
       setPreview(result);
       setRun(null);
       setConfirmedCleanup(false);
-      setIncludeData(result.data?.filter((item) => item.category === "copyable").map((item) => item.name) ?? []);
+      setIncludeData((previous) => {
+        if (!preserveSelection || !includeDataTouched) {
+          return copyableNames;
+        }
+        const allowed = new Set(copyableNames);
+        return previous.filter((name) => allowed.has(name));
+      });
+      if (!preserveSelection) {
+        setIncludeDataTouched(false);
+      }
     } catch (caught) {
       setError(messageOf(caught));
     } finally {
@@ -112,12 +132,15 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
   }
 
   const blockedByHardlinks = preview?.warnings?.some((warning) => warning.includes("跨卷"));
-  const showHardlinkConversion = blockedByHardlinks || preview?.series?.some((series) => series.mode === "hardlink" && series.effective_mode !== "hardlink");
+  const showHardlinkConversion =
+    convertHardlinks ||
+    blockedByHardlinks ||
+    preview?.series?.some((series) => series.mode === "hardlink" && series.effective_mode !== "hardlink");
   const copyable = preview?.data?.filter((item) => item.category === "copyable") ?? [];
   const isRunning = run?.status === "running";
 
   return (
-    <section data-testid="legacy-migration-panel" className="space-y-4 pt-6">
+    <section data-testid="legacy-migration-panel" className="space-y-4 border-t border-line/70 pt-6">
       <div className="mb-2">
         <h4 className="text-2xl font-bold text-strong">旧版数据迁移</h4>
         <p className="mt-2 text-[13px] text-subtle">
@@ -182,7 +205,10 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
               <WorkspaceMultiSelect
                 values={includeData}
                 options={copyable.map((item) => ({ id: item.name, label: `${DATA_LABELS[item.name] ?? item.name} · ${formatBytes(item.bytes)}` }))}
-                onChange={setIncludeData}
+                onChange={(nextValues) => {
+                  setIncludeDataTouched(true);
+                  setIncludeData(nextValues);
+                }}
               />
             </WorkspaceSettingRow>
           )}
@@ -199,7 +225,10 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
             <WorkspaceSettingRow title="明确将跨卷硬链接转换为复制" description="">
               <WorkspaceToggleSwitch
                 checked={convertHardlinks}
-                onChange={(value) => { setConvertHardlinks(value); void inspect(path, value); }}
+                onChange={(value) => {
+                  setConvertHardlinks(value);
+                  void inspect(path, value, { preserveSelection: true });
+                }}
                 ariaLabel="明确将跨卷硬链接转换为复制"
               />
             </WorkspaceSettingRow>

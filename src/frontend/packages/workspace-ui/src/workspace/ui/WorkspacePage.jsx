@@ -354,7 +354,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     onStartNewChat: chat.startNewChat,
     onOpenSeekReference: chat.openSeekReference,
     onOpenCitationReference: openChatCitationReference,
-    onOpenSettings: () => actions.openSettingsPanel("network"),
+    onOpenSettings: () => actions.openSettingsPanel("runtime"),
     onSubmitChat: chat.submit,
     onCancelChat: chat.cancel,
   };
@@ -1253,7 +1253,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               downloadErrorKey={generation.videoDownloadErrorKey}
               currentAsrModel={currentAsrModel}
               ragModels={generation.ragModels}
-              onOpenSettings={() => actions.openSettingsPanel("ai")}
+              onOpenSettings={() => actions.openSettingsPanel("runtime")}
             />
           )}
         </div>
@@ -1299,7 +1299,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           onEnterLibraryHome={actions.enterLibraryHome}
           onToggleSettingsPanel={SettingsPanel ? actions.toggleSettingsPanel : null}
           onOpenUsagePage={UsagePanel ? actions.openUsagePage : null}
-          onOpenUpdate={() => actions.openSettingsPanel("update")}
+          onOpenUpdate={() => actions.openSettingsPanel("system")}
           isSidebarOpen={isSidebarOpen}
           onToggleSidebar={activeSeries ? () => setIsSidebarOpen(!isSidebarOpen) : null}
           onToggleChatDrawer={chatScopeActive ? chat.toggleDrawer : null}
