@@ -45,6 +45,7 @@ class LoadedAddon:
     site_packages: Path
     dll_dirs: tuple[Path, ...]
     provides: tuple[str, ...]
+    source: str = "user"  # "user" | "bundled"
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class LoadedAddonsResult:
 
     abi: str
     abi_dir: Path | None
+    bundled_abi_dir: Path | None = None
     mounted: tuple[LoadedAddon, ...] = ()
     skipped: tuple[str, ...] = ()
     cleaned_pending_delete: tuple[str, ...] = ()
@@ -94,8 +96,18 @@ def resolve_managed_data_root(
 
 
 def addons_abi_dir(data_root: Path, abi: str | None = None) -> Path:
-    """返回特定 ABI 的扩展包根目录：``<data_root>/addons/<abi>``。"""
+    """返回特定 ABI 的用户扩展包根目录：``<data_root>/addons/<abi>``。"""
     return data_root / "addons" / (abi or current_python_abi())
+
+
+def bundled_addons_abi_dir(app_root: Path, abi: str | None = None) -> Path:
+    """返回离线整合包随包预装的扩展目录：``<app_root>/runtime/addons/<abi>``。"""
+    return app_root / "runtime" / "addons" / (abi or current_python_abi())
+
+
+def _infer_app_root() -> Path:
+    # src/backend/local/runtime_addons_loader.py -> parents[3] 为整合包/仓库根目录
+    return Path(__file__).resolve().parents[3]
 
 
 def empty_installed_state(abi: str) -> dict[str, Any]:
@@ -253,71 +265,112 @@ def bootstrap_runtime_addons(
     data_root: Path | None = None,
     *,
     runtime_root: Path | None = None,
+    app_root: Path | None = None,
     abi: str | None = None,
 ) -> LoadedAddonsResult:
-    """在后端启动最早期清理待删除扩展并挂载已安装的运行时扩展。"""
+    """在后端启动最早期清理待删除扩展并挂载用户扩展与随包预装扩展。
+
+    优先级规则：
+    1. 用户目录（``<managed-data-root>/addons/<abi>/``）优先于随包预装目录
+       （``<app-root>/runtime/addons/<abi>/``）；
+    2. 若用户已安装某扩展，或安装了与其互斥（``conflicts``）的扩展，自动屏蔽对应的随包预装扩展；
+    3. 最终挂载顺序遵循 ``_addon_mount_priority``，确保 GPU ``onnxruntime`` 始终位于 ``sys.path[0]``。
+    """
     global _LOADED_RESULT
 
     target_abi = abi or current_python_abi()
     resolved_root = resolve_managed_data_root(data_root, runtime_root=runtime_root)
-    if resolved_root is None:
-        result = LoadedAddonsResult(abi=target_abi, abi_dir=None)
-        _LOADED_RESULT = result
-        return result
+    abi_dir = addons_abi_dir(resolved_root, target_abi) if resolved_root is not None else None
 
-    abi_dir = addons_abi_dir(resolved_root, target_abi)
-    if not (abi_dir / INSTALLED_FILENAME).is_file():
-        result = LoadedAddonsResult(abi=target_abi, abi_dir=abi_dir)
-        _LOADED_RESULT = result
-        return result
+    resolved_app_root = (
+        app_root.expanduser().resolve()
+        if app_root is not None
+        else (runtime_root.expanduser().resolve() if runtime_root is not None else _infer_app_root())
+    )
+    bundled_dir = bundled_addons_abi_dir(resolved_app_root, target_abi)
 
-    state, abi_mismatch = read_installed_state(abi_dir, expected_abi=target_abi)
-    if abi_mismatch:
-        result = LoadedAddonsResult(abi=target_abi, abi_dir=abi_dir)
-        _LOADED_RESULT = result
-        return result
-
-    addons: dict[str, dict[str, Any]] = state["addons"]
-    pending_delete: list[str] = list(state["pending_delete"])
+    user_addons: dict[str, dict[str, Any]] = {}
     cleaned: list[str] = []
     remaining_pending: list[str] = []
 
-    for addon_id in pending_delete:
-        if addon_id in addons:
-            continue
-        target_dir = abi_dir / addon_id
-        if not target_dir.exists():
-            cleaned.append(addon_id)
-            continue
-        try:
-            shutil.rmtree(target_dir)
-            cleaned.append(addon_id)
-        except OSError as error:
-            logger.warning("runtime_addons: failed to clean pending_delete '%s': %s", addon_id, error)
-            remaining_pending.append(addon_id)
+    if abi_dir is not None and (abi_dir / INSTALLED_FILENAME).is_file():
+        state, abi_mismatch = read_installed_state(abi_dir, expected_abi=target_abi)
+        if not abi_mismatch:
+            user_addons = state["addons"]
+            pending_delete: list[str] = list(state["pending_delete"])
 
-    if remaining_pending != pending_delete:
-        state["pending_delete"] = remaining_pending
-        try:
-            write_installed_state(abi_dir, state)
-        except OSError as error:
-            logger.warning("runtime_addons: failed to update installed.json after cleanup: %s", error)
+            for addon_id in pending_delete:
+                if addon_id in user_addons:
+                    continue
+                target_dir = abi_dir / addon_id
+                if not target_dir.exists():
+                    cleaned.append(addon_id)
+                    continue
+                try:
+                    shutil.rmtree(target_dir)
+                    cleaned.append(addon_id)
+                except OSError as error:
+                    logger.warning("runtime_addons: failed to clean pending_delete '%s': %s", addon_id, error)
+                    remaining_pending.append(addon_id)
+
+            if remaining_pending != pending_delete:
+                state["pending_delete"] = remaining_pending
+                try:
+                    write_installed_state(abi_dir, state)
+                except OSError as error:
+                    logger.warning("runtime_addons: failed to update installed.json after cleanup: %s", error)
+
+    bundled_addons: dict[str, dict[str, Any]] = {}
+    if (bundled_dir / INSTALLED_FILENAME).is_file():
+        bundled_state, bundled_abi_mismatch = read_installed_state(bundled_dir, expected_abi=target_abi)
+        if not bundled_abi_mismatch:
+            bundled_addons = bundled_state["addons"]
+
+    if not user_addons and not bundled_addons:
+        result = LoadedAddonsResult(
+            abi=target_abi,
+            abi_dir=abi_dir,
+            bundled_abi_dir=bundled_dir if bundled_dir.is_dir() else None,
+            cleaned_pending_delete=tuple(cleaned),
+            remaining_pending_delete=tuple(remaining_pending),
+        )
+        _LOADED_RESULT = result
+        return result
+
+    # 收集用户侧已安装扩展及其声明的互斥项，用于屏蔽被用户覆盖的随包扩展。
+    user_blocked_ids: set[str] = set(user_addons.keys())
+    for meta in user_addons.values():
+        raw_conflicts = meta.get("conflicts")
+        if isinstance(raw_conflicts, list):
+            for conflict_id in raw_conflicts:
+                if isinstance(conflict_id, str) and is_safe_addon_id(conflict_id):
+                    user_blocked_ids.add(conflict_id)
+
+    effective: dict[str, tuple[Path, dict[str, Any], str]] = {}
+    for addon_id, meta in bundled_addons.items():
+        if addon_id in user_blocked_ids:
+            continue
+        effective[addon_id] = (bundled_dir, meta, "bundled")
+    if abi_dir is not None:
+        for addon_id, meta in user_addons.items():
+            effective[addon_id] = (abi_dir, meta, "user")
 
     mounted: list[LoadedAddon] = []
     skipped: list[str] = []
 
     ordered_addon_ids = sorted(
-        addons.keys(),
-        key=lambda item_id: _addon_mount_priority(item_id, addons[item_id]),
+        effective.keys(),
+        key=lambda item_id: _addon_mount_priority(item_id, effective[item_id][1]),
     )
     for addon_id in ordered_addon_ids:
-        meta = addons[addon_id]
-        addon_dir = (abi_dir / addon_id).resolve()
+        base_dir, meta, source = effective[addon_id]
+        addon_dir = (base_dir / addon_id).resolve()
         site_packages = addon_dir / "site-packages"
         if not site_packages.is_dir():
             logger.warning(
-                "runtime_addons: skipping '%s' because %s is missing",
+                "runtime_addons: skipping '%s' (%s) because %s is missing",
                 addon_id,
+                source,
                 site_packages,
             )
             skipped.append(addon_id)
@@ -334,12 +387,14 @@ def bootstrap_runtime_addons(
                 site_packages=site_packages.resolve(),
                 dll_dirs=tuple(dll_dirs),
                 provides=provides,
+                source=source,
             )
         )
 
     result = LoadedAddonsResult(
         abi=target_abi,
         abi_dir=abi_dir,
+        bundled_abi_dir=bundled_dir if bundled_dir.is_dir() else None,
         mounted=tuple(mounted),
         skipped=tuple(skipped),
         cleaned_pending_delete=tuple(cleaned),
@@ -350,7 +405,7 @@ def bootstrap_runtime_addons(
     if cleaned:
         logger.info("runtime_addons: cleaned pending_delete addons=%s", ", ".join(cleaned))
     if mounted:
-        summary = ", ".join(f"{item.id}@{item.version or 'unknown'}" for item in mounted)
+        summary = ", ".join(f"{item.id}@{item.version or 'unknown'}({item.source})" for item in mounted)
         logger.info("runtime_addons: mounted abi=%s addons=[%s]", target_abi, summary)
     return result
 

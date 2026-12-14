@@ -35,6 +35,7 @@ from backend.core.workspace_events import WORKSPACE_EVENTS
 from backend.local.runtime_addons_loader import (
     SCHEMA_VERSION,
     addons_abi_dir,
+    bundled_addons_abi_dir,
     current_python_abi,
     get_mounted_addon_ids,
     get_mounted_addon_versions,
@@ -250,6 +251,10 @@ class RuntimeAddonsManager:
     def abi_dir(self) -> Path:
         return addons_abi_dir(self._data_root, self._abi)
 
+    @property
+    def bundled_abi_dir(self) -> Path:
+        return bundled_addons_abi_dir(self._root_dir, self._abi)
+
     def has_active_tasks(self) -> bool:
         with self._state_lock:
             has_threads = any(thread.is_alive() for thread in self._active_installs.values())
@@ -264,8 +269,22 @@ class RuntimeAddonsManager:
         installed_map: dict[str, dict[str, Any]] = state["addons"]
         pending_delete_list: list[str] = list(state["pending_delete"])
         pending_delete_set = set(pending_delete_list)
+        bundled_state, _ = read_installed_state(self.bundled_abi_dir, expected_abi=self._abi)
+        bundled_map: dict[str, dict[str, Any]] = bundled_state["addons"]
         mounted_ids = self._mounted_ids_provider()
         mounted_versions = self._mounted_versions_provider()
+
+        user_blocked_bundled_ids: set[str] = set(installed_map.keys())
+        for meta in installed_map.values():
+            raw_conflicts = meta.get("conflicts")
+            if isinstance(raw_conflicts, list):
+                for conflict_id in raw_conflicts:
+                    if isinstance(conflict_id, str) and is_safe_addon_id(conflict_id):
+                        user_blocked_bundled_ids.add(conflict_id)
+        for spec in manifest.addons:
+            if spec.id in installed_map:
+                user_blocked_bundled_ids.update(spec.conflicts)
+        active_bundled_ids = {aid for aid in bundled_map if aid not in user_blocked_bundled_ids}
 
         addon_items: list[dict[str, Any]] = []
         any_restart_required = bool(pending_delete_set)
@@ -285,24 +304,36 @@ class RuntimeAddonsManager:
             installed_meta = installed_map.get(spec.id)
             installed = installed_meta is not None
             installed_version = str(installed_meta.get("version") or "") if installed_meta else None
+            is_bundled = spec.id in active_bundled_ids
             is_mounted = spec.id in mounted_ids
             mounted_version = mounted_versions.get(spec.id)
             is_pending_delete = spec.id in pending_delete_set
             has_active_conflict = any(
-                (conflict_id in installed_map) or (conflict_id in mounted_ids)
+                (conflict_id in installed_map)
+                or (conflict_id in mounted_ids)
+                or (conflict_id in active_bundled_ids)
                 for conflict_id in spec.conflicts
             )
             builtin = (
                 (not installed)
-                and (not is_mounted)
                 and (not has_active_conflict)
-                and bool(spec.provides)
-                and all(self._is_builtin_module(mod) for mod in spec.provides)
+                and (
+                    is_bundled
+                    or (
+                        (not is_mounted)
+                        and bool(spec.provides)
+                        and all(self._is_builtin_module(mod) for mod in spec.provides)
+                    )
+                )
             )
-            active = (installed and is_mounted and (not installed_version or mounted_version == installed_version)) or builtin
+            active = (
+                (installed and is_mounted and (not installed_version or mounted_version == installed_version))
+                or (is_bundled and is_mounted)
+                or (builtin and not is_bundled)
+            )
             item_restart_required = (
                 (installed and not active)
-                or (not installed and is_mounted)
+                or (not installed and not is_bundled and is_mounted)
                 or is_pending_delete
             )
             if item_restart_required:
@@ -356,7 +387,7 @@ class RuntimeAddonsManager:
         # 若某已挂载扩展已从 installed.json 移除且不在当前清单中，也标记需要重启。
         known_ids = {spec.id for spec in manifest.addons}
         for mounted_id in mounted_ids:
-            if mounted_id not in known_ids and mounted_id not in installed_map:
+            if mounted_id not in known_ids and mounted_id not in installed_map and mounted_id not in active_bundled_ids:
                 any_restart_required = True
 
         return {
@@ -1016,10 +1047,10 @@ class RuntimeAddonsManager:
         return DEFAULT_MANIFEST_URL, mirrors
 
     def _is_builtin_module(self, module_name: str) -> bool:
-        """判断模块是否由基础包自身内置（排除来自 addons 目录挂载的模块）。"""
+        """判断模块是否由基础包自身内置（排除来自用户或预装 addons 目录挂载的模块）。"""
         if self._custom_module_exists is not None:
             return self._custom_module_exists(module_name)
-        return _is_module_outside_dir(module_name, self.abi_dir)
+        return _is_module_outside_dirs(module_name, (self.abi_dir, self.bundled_abi_dir))
 
     def _notify_workspace(self) -> None:
         if self._workspace_id_provider is None:
@@ -1181,18 +1212,20 @@ def _default_module_exists(module_name: str) -> bool:
         return False
 
 
-def _is_module_outside_dir(module_name: str, excluded_dir: Path) -> bool:
-    """仅当模块存在且解析路径不在 ``excluded_dir``（如 addons 目录）内时返回 True。"""
+def _is_module_outside_dirs(module_name: str, excluded_dirs: tuple[Path, ...]) -> bool:
+    """仅当模块存在且解析路径不在任一 ``excluded_dirs``（如 addons 目录）内时返回 True。"""
     try:
         spec = find_spec(module_name)
     except (ImportError, ModuleNotFoundError, ValueError):
         return False
     if spec is None:
         return False
-    try:
-        excluded_resolved = excluded_dir.resolve()
-    except OSError:
-        excluded_resolved = excluded_dir
+    excluded_resolved: list[Path] = []
+    for item in excluded_dirs:
+        try:
+            excluded_resolved.append(item.resolve())
+        except OSError:
+            excluded_resolved.append(item)
 
     candidate_paths: list[str] = []
     if spec.origin and spec.origin not in {"built-in", "frozen", "namespace"}:
@@ -1203,11 +1236,15 @@ def _is_module_outside_dir(module_name: str, excluded_dir: Path) -> bool:
     for raw_path in candidate_paths:
         try:
             resolved = Path(raw_path).resolve()
-            resolved.relative_to(excluded_resolved)
-            # 该模块来自已挂载的 addons 目录，而非基础包内置
-            return False
-        except (OSError, ValueError):
+        except OSError:
             continue
+        for excluded in excluded_resolved:
+            try:
+                resolved.relative_to(excluded)
+                # 该模块来自已挂载的 addons 目录，而非基础包内置
+                return False
+            except ValueError:
+                continue
     return True
 
 

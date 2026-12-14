@@ -126,6 +126,7 @@ def run_smoke_test(
     pack_root: Path,
     *,
     expect_lite: bool = True,
+    expect_bundled_addons: tuple[str, ...] = (),
     expect_deno_ejs: bool = False,
     temp_parent: Path | None = None,
     startup_timeout: float = 45.0,
@@ -212,7 +213,17 @@ def run_smoke_test(
         st, settings = _get_json(base_url, "/api/settings")
         assert st == 200 and isinstance(settings, dict)
         caps = settings["runtime_capabilities"]
-        if expect_lite:
+        bundled_set = set(expect_bundled_addons)
+        expect_fastembed = bool(bundled_set & {"rag-cpu", "rag-gpu-cu12"})
+        expect_whisper = bool(bundled_set & {"asr-cpu", "asr-gpu-cu12"})
+        expect_gpu_rag = "rag-gpu-cu12" in bundled_set
+        if expect_bundled_addons:
+            assert caps["fastembed_available"] is expect_fastembed, caps
+            assert caps["faster_whisper_available"] is expect_whisper, caps
+            assert caps["onnxruntime_available"] is (expect_fastembed or expect_whisper), caps
+            if expect_gpu_rag and caps.get("accelerator") == "nvidia":
+                assert caps["gpu_embedding_available"] is True, caps
+        elif expect_lite:
             assert caps["faster_whisper_available"] is False, caps
             assert caps["fastembed_available"] is False, caps
             assert caps["onnxruntime_available"] is False, caps
@@ -225,6 +236,16 @@ def run_smoke_test(
         addon_ids = [item["id"] for item in addons["addons"]]
         assert addon_ids == ["rag-cpu", "rag-gpu-cu12", "asr-cpu", "asr-gpu-cu12"], addon_ids
         assert addons["python_abi"] == "cp311-win_amd64", addons["python_abi"]
+        if expect_bundled_addons:
+            by_id = {item["id"]: item for item in addons["addons"]}
+            for aid in expect_bundled_addons:
+                assert by_id[aid]["builtin"] is True, by_id[aid]
+                assert by_id[aid]["active"] is True, by_id[aid]
+                for conflict_id in by_id[aid].get("conflicts", []):
+                    if conflict_id in by_id:
+                        assert by_id[conflict_id]["builtin"] is False, by_id[conflict_id]
+                        assert by_id[conflict_id]["active"] is False, by_id[conflict_id]
+            assert addons["restart_required"] is False, addons
         print(f"[OK] GET /api/runtime-addons -> 200 in {addons_ms:.0f}ms (source={addons['manifest_source']})")
 
         for endpoint in (
@@ -239,7 +260,12 @@ def run_smoke_test(
                 raise RuntimeError(f"GET {endpoint} returned {st}")
         print("[OK] Core workspace/RAG/update endpoints all 200")
 
-        if expect_lite:
+        if expect_whisper:
+            st, fw_models = _get_json(base_url, "/api/asr/faster_whisper/models")
+            if st != 200 or not isinstance(fw_models, (list, dict)):
+                raise RuntimeError(f"Expected 200 for /api/asr/faster_whisper/models with bundled ASR, got {st}")
+            print("[OK] GET /api/asr/faster_whisper/models -> 200 (bundled ASR active)")
+        elif expect_lite:
             try:
                 urllib.request.urlopen(f"{base_url}/api/asr/faster_whisper/models", timeout=5)
                 raise RuntimeError("Expected HTTP 400 for /api/asr/faster_whisper/models in cloud-lite")
@@ -322,15 +348,22 @@ def run_smoke_test(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Smoke test a packaged VSummary desktop directory.")
     parser.add_argument("pack_root", type=Path, help="Path to unpacked VSummary directory (containing VSummary.exe and runtime/).")
-    parser.add_argument("--expect-lite", action="store_true", help="Assert cloud-lite runtime (local inference stack stripped).")
+    parser.add_argument("--expect-lite", action="store_true", help="Assert cloud-lite base runtime (local inference stack stripped from site-packages).")
+    parser.add_argument(
+        "--expect-bundled-addons",
+        default="",
+        help="Comma-separated add-on IDs expected to be pre-installed in runtime/addons/<abi>/ (e.g. rag-cpu,asr-cpu).",
+    )
     parser.add_argument("--expect-deno-ejs", action="store_true", help="Assert deno binary and yt_dlp_ejs module are present.")
     parser.add_argument("--temp-parent", type=Path, default=None, help="Parent directory for isolated smoke temp files.")
     parser.add_argument("--startup-timeout", type=float, default=45.0, help="Seconds to wait for /api/health.")
     args = parser.parse_args()
 
+    bundled = tuple(item.strip() for item in args.expect_bundled_addons.split(",") if item.strip())
     run_smoke_test(
         args.pack_root,
         expect_lite=args.expect_lite,
+        expect_bundled_addons=bundled,
         expect_deno_ejs=args.expect_deno_ejs,
         temp_parent=args.temp_parent,
         startup_timeout=args.startup_timeout,

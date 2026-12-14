@@ -279,27 +279,31 @@ flowchart TD
 
 ---
 
-### Phase 4：最终产出「全功能自选包」（暂不执行，待 Phase 1–3 稳定后落地）
+### Phase 4：最终产出「全功能自选包」（已完成）
 
 完成 Phase 1–3 后，基于**同一套 Base + Add-on 产物**提供两种“全功能自选包”交付形态，零重复维护：
 
 1. **形态 A（主推标准分发）：在线自选基础包（Modular Cloud-Lite）**
-   - 用户只需下载 ~420–480 MB `.7z`（或 ~650 MB `.zip`）完整基础包（所有基础模块零裁剪）；
+   - 用户只需下载 ~420–480 MB `.7z`（或 ~623 MB `.zip`）完整基础包（所有基础模块零裁剪）；
    - 首次打开即通过「快速配置」向导自选：**纯云端 / 加装本地 CPU / 加装本地 NVIDIA GPU**，应用内自动下载对应扩展包并复用跨版本缓存。
 2. **形态 B（离线/网盘/内网分发）：全功能自选离线整合包（Custom Offline Bundle Builder）**
-   - 新增 `scripts/package/build_custom_bundle.ps1 -Profile <cloud-lite|cpu-full|gpu-full|custom> -Addons <rag-cpu,asr-gpu-cu12>`：
-     - 直接以 `Lite Base` 为底包，按自选参数把对应 Add-on 预装进内置扩展目录（或打包进同一自解压安装器/NSIS/Inno Setup 可勾选组件界面）；
-     - 支持可选图形化安装向导（如 Inno Setup / NSIS 组件勾选页：`[x] 核心程序（必选）`、`[ ] 本地知识检索 CPU 组件`、`[ ] 本地语音转写 CPU/GPU 组件`，支持本地离线子包或在线按需拉取）。
-   - **发布矩阵一览**：
-     - `VSummary-vX.Y.Z-win64-lite.7z`（~420–480 MB，主推，默认下载；核心模块零裁剪）
-     - `VSummary-vX.Y.Z-addon-rag-cpu.zip`（~85 MB）
-     - `VSummary-vX.Y.Z-addon-asr-cpu.zip`（~105 MB）
-     - `VSummary-vX.Y.Z-addon-asr-gpu-cu12.zip`（~460–550 MB）
-     - `VSummary-vX.Y.Z-win64-full-gpu.7z`（由 Base + Add-ons 自动合成，供离线/网盘党一步到位）
+   - 已落地 `scripts/package/build_custom_bundle.ps1 -Profile <cloud-lite|cpu-full|gpu-full|custom> -Addons <rag-cpu,asr-gpu-cu12>`：
+     - 直接以 `Lite Base` 为底包，对选中扩展强制 SHA256 校验后解压至 `<bundle>/runtime/addons/<python_abi>/` 并生成 `installed.json`；
+     - 后端 `runtime_addons_loader.py` 自动扫描 `<app_root>/runtime/addons/<abi>/`（离线即开即用，不依赖用户数据目录位置），且用户目录安装的新扩展或互斥扩展自动覆盖/屏蔽随包扩展；
+     - 自动按 profile 写入对应的 `config/settings.toml` 默认设备与精度配置、`BUNDLE_PROFILE.json`、`updater/app-files.json`，并经 `smoke_test_pack.py --expect-bundled-addons` 冒烟门禁后归档 `.zip` / `.7z` 与 `SHA256SUMS.txt`；
+   - 已提供 Inno Setup 图形化组件勾选安装器模板 `scripts/package/installer.iss.tpl`（支持核心必选 + RAG CPU/GPU 单选 + ASR CPU/GPU 单选，安装结束自动生成 `installed.json`）。
+   - **发布矩阵一览（实测体积）**：
+     - `vsummary-lite-cloud-vX.Y.Z.zip`（`623.4 MB`，主推默认下载；核心模块零裁剪）
+     - `vsummary-addon-rag-cpu-cp311-win_amd64-v1.0.0.zip`（`12.2 MB`）
+     - `vsummary-addon-rag-gpu-cu12-cp311-win_amd64-v1.0.0.zip`（`1,769.1 MB`）
+     - `vsummary-addon-asr-cpu-cp311-win_amd64-v1.0.0.zip`（`87.6 MB`）
+     - `vsummary-addon-asr-gpu-cu12-cp311-win_amd64-v1.0.0.zip`（`1,277.3 MB`）
+     - `vsummary-cpu-full-vX.Y.Z.zip`（`737.4 MB`，由 `build_custom_bundle.ps1 -Profile cpu-full` 自动合成）
+     - `vsummary-gpu-full-vX.Y.Z.zip` / `.7z`（由 `build_custom_bundle.ps1 -Profile gpu-full` 自动合成，供离线/网盘党一步到位）
 
 ---
 
-### Phase 5：视频下载速度优化专项（独立优化线，可与 Phase 1 并行）
+### Phase 5：视频下载速度优化专项（已搁置 / 暂不实施）
 
 > **目标**：在不提高 B 站风控触发率、不破坏现有下载/断点续传/格式降级链路的前提下，把长视频外链下载的平均耗时降低 25% 以上；若服务端存在单 IP 限速，则以“达到 CDN 实际上限”为验收目标，而不是盲目增加线程数。
 
@@ -398,18 +402,17 @@ flowchart TD
 > - **Phase 1 已全部完成并提交**：
 >   - `6aadaaa`：云端轻量运行时兼容补丁（`rag_models.py` / `runtime_capabilities.py` / `LocalWorkspaceEffects.jsx`）、**Phase 1.1 后端云端 Embedding / Rerank 全链路 API 与测试接口**（含 `embedding_dimensions` 改可选、固定维度模型 `400/422` 进程级自动回退缓存、`job_worker.py` 精确报错）与 **Phase 1.3 `localSetupHealth.js` 云端就绪判定**。
 >   - `40d6411`：**Phase 1.2 控制中心设置页方案 A 模块化重构**（4 组 7 Tab + `settings/*` 12 模块、云端未就绪卡纯跳转收敛、统一 `TestResultBar`/`UnsavedBadge`、补齐 `study_plan`/3 个无 Key 本地供应商/`paraformer-8k-v2`、修复保存失败态与更新检查重复请求、同步 `docs/settings-ia.md`；设置回归测试 57/57 PASS、生产构建通过、实机前后端联调验证通过）。
-> - **Phase 2 已全部完成（待提交）**：
->   - 后端 `runtime_addons_loader.py` + `runtime_addons_manager.py` + `routes/runtime_addons.py` + `server.py` / `app.py` / `settings.py`；
->   - 桌面壳 Go `App.RestartBackend` + `DesktopBridge.RestartBackend` + `main.go` 接线；
->   - 前端 `desktopBridge.js` + `localWorkspaceApi.js` + `workspaceSettingsActions.js` + `workspacePageModel.js` + `LocalPanels.jsx` + `WorkspaceSettingsPanel.jsx` + `RuntimeTab.jsx`；
->   - 验收：后端 pytest 17/17 PASS（含实机修复：MySQL UTC & `--mysqlx=0`、Job/SSE UTC 对齐）、Go 全量 `go test ./...` & `go build ./...` 全部通过、Node 桌面桥接与 API 测试 46/46 PASS、Vitest 设置与启动测试 14/14 PASS、`verify:workspace-ui-boundary` 与前端生产构建通过。
-> - **Phase 3 已全部完成并补齐 GPU Embedding / Reranker 全链路（待提交）**：
->   - 固化 `scripts/package/{environment.lite.yml,settings.lite.toml,build_lite_base.ps1,build_runtime_addons.ps1,smoke_test_pack.py}`，同步更新 `environment.{cpu,gpu}.yml`（补齐 `deno>=2,<3` + `yt-dlp[default]`）与 `start.bat.tpl`（`backend.local.http.server`）。
->   - 新增第 4 个按需运行时扩展 **`rag-gpu-cu12`**（`fastembed` + `onnxruntime-gpu` + CUDA 12 运行库），支持本地 Embedding 与 BGE Reranker GPU 加速；`runtime_addons_loader.py` 强制 `rag-gpu-cu12` 挂载优先级高于 `asr-*` 避免 CPU 版 `onnxruntime` 遮蔽 CUDA；前后端同步补齐 `GPU 就绪`/`CUDA 就绪` 展示、本地 BGE 重排硬件引擎切换与 N 卡直达安装引导；同步修复实测发现的进度条卡 100%、Silero VAD 误杀整段音频重试以及 `faster-whisper` GPU 自动设备配置。
->   - 已实产 `vsummary-lite-cloud-v0.7.0-lite.6.zip`（`623.4 MB`）与 4 个扩展包（`rag-cpu` `12.2 MB` / `rag-gpu-cu12` `1,769.1 MB` / `asr-cpu` `87.6 MB` / `asr-gpu-cu12` `1,277.3 MB`）+ `runtime-addons-manifest.json`，全部通过 `smoke_test_pack.py`、78 项后端单测、32 项前端 Vitest、46 项 Node 桥接测试，并在 `v0.7.0-lite.6` 上同时挂载 `asr-gpu-cu12` + `rag-gpu-cu12` 实测跑通 `BAAI/bge-small-zh-v1.5` 与 `BAAI/bge-reranker-base` 的 `CUDAExecutionProvider` 真机推理。
-> - **下一步待办**：
->   1. **Phase 4**：基于 Base + Add-ons 实现 `scripts/package/build_custom_bundle.ps1` 产出「全功能自选离线整合包」。
->   2. **Phase 5（可并行）**：B 站长视频下载速度观测与并发片段优化实验。
+> - **Phase 2 / Phase 3 / GPU RAG / 空正文与降档提示均已提交**：
+>   - `fe65346`：Phase 2 按需运行时扩展引擎 + GPU RAG（`rag-gpu-cu12`）+ 桌面壳无感重启后端；
+>   - `421ee21`：MySQL UTC & 关闭 X Plugin + REST/SSE 时间戳对齐 + 进度条取最新事件；
+>   - `7738ee0`：LLM `finish_reason=length` 截断降档重试 + 5 层 AI 概括空正文拦截；
+>   - `f7d1e5c`：Phase 3 工程化打包脚本与冒烟门禁；
+>   - `b300e71`：思考强度自动降档前后端全链路可见提示。
+> - **Phase 4 已全部完成**：
+>   - 后端 `runtime_addons_loader.py` + `runtime_addons_manager.py` + `server.py` 支持 `<app_root>/runtime/addons/<abi>/` 离线预装扩展自动挂载、互斥屏蔽与用户目录覆盖；
+>   - 新增 `scripts/package/build_custom_bundle.ps1`、`scripts/package/installer.iss.tpl` 及 `smoke_test_pack.py --expect-bundled-addons`；
+>   - 已实测通过 `vsummary-lite-cloud-v0.7.0-lite.7.zip`（`623.4 MB`）、`vsummary-cpu-full-v0.7.0-rc1.zip`（`737.4 MB`）及 `gpu-full` 离线整合包冷启动冒烟门禁（`SMOKE_TEST_PASSED`，`gpu_embedding_available=True`、`faster_whisper_available=True`、`builtin=True`、`restart_required=False`）。
+> - **Phase 5 状态**：按用户确认**暂不实施**，本模块化打包与设置重构专项（Phase 1–4）已全部收官。
 
 在新会话开始接手前，建议按以下顺序快速核对环境：
 

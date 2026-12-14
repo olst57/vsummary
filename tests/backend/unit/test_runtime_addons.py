@@ -818,3 +818,100 @@ def test_installing_and_uninstalling_rag_gpu_syncs_embedding_device_and_conflict
     # 卸载 rag-gpu-cu12 -> embedding_device 回退 "auto"
     manager.uninstall("rag-gpu-cu12")
     assert 'embedding_device = "auto"' in settings_path.read_text(encoding="utf-8")
+
+
+def test_bundled_addons_mount_offline_and_yield_to_user_conflicting_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """离线整合包预装在 <app_root>/runtime/addons/<abi>/ 的扩展应自动挂载，且在用户安装互斥扩展时自动退让。"""
+    from backend.local.runtime_addons_loader import bundled_addons_abi_dir
+
+    abi = current_python_abi()
+    app_root = tmp_path / "app"
+    data_root = tmp_path / "user_data"
+
+    bundled_dir = bundled_addons_abi_dir(app_root, abi)
+    (bundled_dir / "rag-cpu" / "site-packages").mkdir(parents=True)
+    (bundled_dir / "asr-cpu" / "site-packages").mkdir(parents=True)
+    write_installed_state(
+        bundled_dir,
+        {
+            "schema_version": 1,
+            "python_abi": abi,
+            "addons": {
+                "rag-cpu": {
+                    "id": "rag-cpu",
+                    "version": "1.0.0",
+                    "accelerator": "cpu",
+                    "provides": ["fastembed", "onnxruntime"],
+                    "conflicts": ["rag-gpu-cu12"],
+                },
+                "asr-cpu": {
+                    "id": "asr-cpu",
+                    "version": "1.0.0",
+                    "accelerator": "cpu",
+                    "provides": ["faster_whisper", "ctranslate2", "av"],
+                    "conflicts": ["asr-gpu-cu12"],
+                },
+            },
+            "pending_delete": [],
+        },
+    )
+
+    # 场景 1：纯离线首次启动（data_root 无任何用户扩展），自动挂载两个 bundled 扩展
+    fake_sys_path = list(sys.path)
+    monkeypatch.setattr(sys, "path", fake_sys_path)
+    res_offline = bootstrap_runtime_addons(data_root=data_root, app_root=app_root, abi=abi)
+    assert {(m.id, m.source) for m in res_offline.mounted} == {
+        ("rag-cpu", "bundled"),
+        ("asr-cpu", "bundled"),
+    }
+
+    # list_addons 应将预装扩展展示为 builtin=True & active=True，互斥项为 builtin=False
+    manager = RuntimeAddonsManager(
+        root_dir=app_root,
+        data_root=data_root,
+        abi=abi,
+        capabilities_detector=lambda: _cloud_lite_caps(nvidia=True),
+        driver_version_detector=lambda: "560.94",
+        module_exists=lambda _name: False,
+        mounted_ids_provider=lambda: frozenset({"rag-cpu", "asr-cpu"}),
+        mounted_versions_provider=lambda: {"rag-cpu": "1.0.0", "asr-cpu": "1.0.0"},
+    )
+    listing = manager.list_addons()
+    by_id = {item["id"]: item for item in listing["addons"]}
+    assert by_id["rag-cpu"]["builtin"] is True and by_id["rag-cpu"]["active"] is True
+    assert by_id["asr-cpu"]["builtin"] is True and by_id["asr-cpu"]["active"] is True
+    assert by_id["rag-gpu-cu12"]["builtin"] is False and by_id["rag-gpu-cu12"]["active"] is False
+    assert by_id["asr-gpu-cu12"]["builtin"] is False and by_id["asr-gpu-cu12"]["active"] is False
+    assert listing["restart_required"] is False
+
+    # 场景 2：用户在 data_root 安装了互斥的 asr-gpu-cu12 -> 启动期自动屏蔽预装的 asr-cpu
+    user_dir = addons_abi_dir(data_root, abi)
+    (user_dir / "asr-gpu-cu12" / "site-packages").mkdir(parents=True)
+    write_installed_state(
+        user_dir,
+        {
+            "schema_version": 1,
+            "python_abi": abi,
+            "addons": {
+                "asr-gpu-cu12": {
+                    "id": "asr-gpu-cu12",
+                    "version": "1.0.0",
+                    "accelerator": "nvidia",
+                    "provides": ["faster_whisper", "ctranslate2", "av", "nvidia.cublas", "nvidia.cudnn"],
+                    "conflicts": ["asr-cpu"],
+                }
+            },
+            "pending_delete": [],
+        },
+    )
+    reset_loader_state_for_tests()
+    fake_sys_path_2 = list(sys.path)
+    monkeypatch.setattr(sys, "path", fake_sys_path_2)
+    res_override = bootstrap_runtime_addons(data_root=data_root, app_root=app_root, abi=abi)
+    assert {(m.id, m.source) for m in res_override.mounted} == {
+        ("rag-cpu", "bundled"),
+        ("asr-gpu-cu12", "user"),
+    }

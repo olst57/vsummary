@@ -52,7 +52,11 @@ def main() -> None:
     args = parser.parse_args()
 
     configure_event_loop_policy()
-    bootstrap_runtime_addons(data_root=args.managed_data_root, runtime_root=args.runtime_root)
+    bootstrap_runtime_addons(
+        data_root=args.managed_data_root,
+        runtime_root=args.runtime_root,
+        app_root=_repository_root(),
+    )
     if args.managed_mysql_home is None:
         raise RuntimeError("Local server requires --managed-mysql-home.")
 
@@ -87,7 +91,7 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
         if data_root is None:
             data_root = root_dir / "data/local"
 
-    bootstrap_runtime_addons(data_root=data_root, runtime_root=runtime_root)
+    bootstrap_runtime_addons(data_root=data_root, runtime_root=runtime_root, app_root=root_dir)
 
     from backend.video_summary.infrastructure.persistence.file_blob_store import FileBlobStore
     from backend.local.persistence.local_workspace_bootstrap import ensure_local_workspace_before_migration
