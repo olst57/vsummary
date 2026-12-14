@@ -1,8 +1,8 @@
 # VSummary 桌面端轻量化分包、云端/本地配置改造与全功能自选包实施计划书
 
-> **文档状态**：计划定稿（暂未执行后续开发）  
-> **基准分支**：`feat/desktop-shell-m1`（远端已推送至 `c68410c`）  
-> **更新日期**：2026-12-11  
+> **文档状态**：Phase 1–3 全部完成（Phase 2–3 与实测修复验收通过，待提交），待进入 Phase 4 / Phase 5  
+> **基准分支**：`feat/desktop-shell-m1`（本地最新提交 `40d6411`，远端已推送至 `c68410c`）  
+> **更新日期**：2026-12-14  
 > **定位**：作为后续新会话直接接手实施的单一事实来源（Single Source of Truth）。
 
 ---
@@ -11,10 +11,24 @@
 
 ### 1.1 代码库状态
 - **已提交并推送（`c68410c`）**：B1 并排双栏工作台、动效与 GPU 回退开关、桌面壳右键治理与关闭行为持久化（托盘 / 退出）、后端与 MySQL 优雅退出（无 10s 强杀、无 3s 取消 Traceback）。
-- **当前工作区未提交的轻量模式兼容补丁**（已通过单测与冒烟验证，待随 Phase 1 一并整理提交）：
+- **已提交（`6aadaaa`，Phase 1.1 & 1.3 + 轻量模式兼容补丁）**：
   1. `src/backend/video_summary/infrastructure/rag/rag_models.py`：缺少 `fastembed` 时 `find_local_fastembed_model` / `is_downloaded` / `list_models` 优雅降级为未下载，不再抛出 `ModuleNotFoundError`。
   2. `src/backend/video_summary/infrastructure/runtime_capabilities.py`：`faster_whisper_available` 改为真实探测 `find_spec("faster_whisper")`，在云端轻量包环境下返回准确的中文 `unavailable_reason`。
-  3. `src/frontend/src/local-features/workspace/model/LocalWorkspaceEffects.jsx` + `tests/frontend/features/workspace/model/localWorkspaceStartup.test.jsx`：修复启动竞态——等待 `GET /api/settings` 解析后再决定是否拉取本地语音模型列表，彻底消除云端轻量版启动期 `GET /api/asr/faster_whisper/models` 的 400 噪声。
+  3. `src/frontend/src/local-features/workspace/model/LocalWorkspaceEffects.jsx` + `tests/frontend/features/workspace/model/localWorkspaceStartup.test.jsx`：修复启动竞态，消除云端轻量版启动期 `GET /api/asr/faster_whisper/models` 的 400 噪声。
+  4. Phase 1.1 后端云端 Embedding / Rerank 全链路 API 与测试接口（含 `detected_dimensions` 自动回传与固定维度自动回退）及 Phase 1.3 `localSetupHealth.js` 云端就绪判定。
+- **已提交（`40d6411`，Phase 1.2 控制中心设置页方案 A 模块化重构）**：
+  - 将 `WorkspaceSettingsPanel.jsx` 重构为 4 组 7 Tab（`setup` / 偏好与功能 `general`·`summary`·`chat` / 模型与算力 `providers[llm·asr·rag]`·`runtime` / 系统 `system`）+ 12 个 `settings/*` 模块；同步更新深链、旧 Tab 别名兼容、`WorkspaceSettingsControls` 无障碍、保存失败态、挂载单次更新检查、57 项设置回归测试与 `docs/settings-ia.md`。
+- **已完成待提交（Phase 2 按需下载本地运行时扩展引擎）**：
+  - 后端启动期加载器 `src/backend/local/runtime_addons_loader.py`（接入 `src/backend/local/http/server.py` 最早期启动，支持 ABI 校验、`pending_delete` 自动清理、`sys.path` 确定顺序注入与 Windows `os.add_dll_directory` + `PATH` 注册）。
+  - 后端管理与路由层 `src/backend/local/runtime_addons_manager.py` + `src/backend/local/routes/runtime_addons.py`（支持 `env` / `local` / `remote`（含 GitHub 镜像回退） / `builtin_fallback` 清单解析、HTTP `Range` 断点续传、强制 SHA256 校验、防 ZipSlip 安全解压、互斥扩展替换、卸载前活动任务拦截与 DLL 占用延迟删除 `pending_delete`，暴露 `GET /api/runtime-addons`、`POST .../{id}/install`、`POST .../{id}/cancel`、`GET .../{id}/progress` SSE、`DELETE .../{id}`，并在应用增量更新接口加装活动扩展安装拦截）。
+  - 桌面壳无感重启后端 `desktop/internal/shell/app.go` (`App.RestartBackend`) + `desktop/internal/bridge/desktop_bridge.go` (`DesktopBridge.RestartBackend`) + `desktop/cmd/vsummary-desktop/main.go` + `desktopBridge.js` (`restartBackend()`)：同端口 10s 优雅停服 + 重启 + `/api/health` 就绪等待，窗口不关闭。
+  - 前端控制中心 `RuntimeTab.jsx` + `WorkspaceSettingsPanel.jsx` + `localWorkspaceApi.js` + `workspaceSettingsActions.js` + `workspacePageModel.js` + `LocalPanels.jsx`：将 3 张扩展预览卡接驳为真实一键安装 / 实时 SSE 进度条 / 取消下载 / 二次确认卸载 / 桌面端「立即应用」无感重启横幅与浏览器端手动重启提示。
+- **已完成待提交（实机日志回归修复 + Phase 3 工程化打包脚本与发布矩阵）**：
+  - 实机日志 3 项修复：MySQL 统一 `--default-time-zone=+00:00` 与 `--mysqlx=0`（关闭 Windows 33060 监听）+ 连接会话 `SET time_zone = '+00:00'` + Job/SSE/Usage 全链路 UTC 归一化（消除 UTC+8 本机 `+8h` 偏差）；`localWorkspaceApi.js` 的 `toWorkspaceSettings` 边界归一化 `runtimeCapabilities` 为 camelCase（彻底消除设置页 `PUT /api/settings` 后的 `GET /api/asr/faster_whisper/models -> 400` 噪声）。
+  - Phase 3 工程化脚本：`scripts/package/environment.lite.yml`、`scripts/package/settings.lite.toml`、`scripts/package/environment.{cpu,gpu}.yml`（补齐 `deno>=2,<3` 与 `yt-dlp[default]`）、`scripts/package/start.bat.tpl`（修正入口为 `backend.local.http.server`）、`scripts/package/smoke_test_pack.py`、`scripts/package/build_lite_base.ps1`、`scripts/package/build_runtime_addons.ps1`。
+  - 实测产出与门禁验收（`v0.7.0-lite.5` + `addons v1.0.0`）：
+    - 基础包 `vsummary-lite-cloud-v0.7.0-lite.5.zip`：**`623.4 MB`**（解压 `1,906.2 MB`，完整保留 `MySQL 575.5 MB` + 补齐 `deno 2.9.9` & `yt-dlp-ejs 0.9.0`），`smoke_test_pack.py` 全量通过（MySQL UTC `+00:00`、X Plugin 已禁用、0 ICU 警告、优雅退出 `1.80s` / `0 Traceback`）。
+    - 运行时扩展包实测体积：`rag-cpu` **`12.2 MB`**（纯 CPU `onnxruntime 1.24.4` + `fastembed 0.9.1`）、`asr-cpu` **`87.6 MB`**（含 CPU `onnxruntime` 供 Silero VAD）、`asr-gpu-cu12` **`1,277.3 MB`**（含完整 `nvidia/cublas` + `cudnn` + `cuda_runtime`）；3 个扩展包均已在真实 Cloud-Lite Python 上跑通安装、挂载（1/3/6 DLL 目录）、模块导入与能力检测闭环。
 - **仓库中既有的无关未提交文档（严禁覆盖、回滚或误提交）**：
   - `docs/browser-extension.md`（已修改）
   - `docs/desktop-startup-optimization-plan.md`（未跟踪）
@@ -92,7 +106,7 @@ flowchart TD
 
 ## 3. 分阶段实施路线
 
-### Phase 1：云端 Embedding / Rerank 全链路打通 + 设置页与向导重设计
+### Phase 1：云端 Embedding / Rerank 全链路打通 + 设置页与向导重设计（已完成：`6aadaaa`、`40d6411`）
 
 > **目标**：让方案 Y 云端轻量包在 UI 上实现 100% 闭环配置，用户无需手动编辑 `settings.toml` / `.env` 即可用云端服务跑通全部功能（LLM + 语音转写 + 全系列 RAG），并为 Phase 2 的本地运行时下载预留清晰位置。
 
@@ -122,7 +136,14 @@ flowchart TD
    - `POST /api/settings/rag/embedding/test`、`POST /api/settings/rag/rerank/test`。
    - 切换 Embedding provider / model / dimensions 后自动触发 `services.invalidate_agent_workspace_indexes()`，并在前端明确提示“向量模型已变更，需重建知识库索引”。
 
-#### 1.2 前端设置页布局重构与向导改造
+#### 1.2 前端设置页布局重构与向导改造（已完成：`40d6411`）
+> 最终落地采用评审通过的**方案 A（4 组 7 Tab + `providers` 横向三子栏）**，完整现状与键位映射见 `docs/settings-ia.md`：
+> - **独立入口**：`setup`（快速配置，就绪项单行紧凑卡，未就绪云端 LLM/ASR/RAG 统一收敛为纯跳转卡，消除重复表单漂移）
+> - **偏好与功能**：`general`（合入原 `misc` 关闭窗口）、`summary`（补齐 `study_plan`）、`chat`（RAG 证据数联动向量/重排就绪摘要与快捷跳转）
+> - **模型与算力**：`providers`（横向 `tablist` 聚合 `llm` 18 供应商 / `asr` 含 `paraformer-8k-v2` / `rag` 含维度探测回填与 `headerAction` 开关槽）、`runtime`（运行环境总览 + 3 张 Phase 2 扩展预览卡 + 云端轻量只读折叠模型清单 + 离线模型资产归口）
+> - **系统**：`system`（严格互斥的增量更新 / 完整安装包 + 旧版数据迁移 `WorkspaceLegacyMigrationPanel`）
+
+原改造设计要点（已全部对照落地）：
 核心改造文件：
 - `src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel.jsx`
 - `src/frontend/src/local-features/workspace/model/localSetupHealth.js`
@@ -164,7 +185,7 @@ flowchart TD
 
 ---
 
-### Phase 2：按需下载本地运行时扩展引擎（CPU / GPU Add-on Manager）
+### Phase 2：按需下载本地运行时扩展引擎（CPU / GPU Add-on Manager）（已完成）
 
 > **目标**：让基础包用户在设置页内一键下载安装 CPU 或 NVIDIA GPU 本地运行时扩展，无需重新下载整个应用。
 
@@ -236,7 +257,7 @@ flowchart TD
 
 ---
 
-### Phase 3：工程化打包脚本与发布矩阵沉淀
+### Phase 3：工程化打包脚本与发布矩阵沉淀（已完成）
 
 > **目标**：把本地原型脚本正式工程化写入仓库 `scripts/package/`，确保 CI 与本地一键复现、防回退。
 
@@ -373,12 +394,22 @@ flowchart TD
 
 ## 5. 新会话接手检查清单（Next-Session Handoff）
 
-> **阶段进度快照（2026-12-12）**：
-> - **已完成并提交**：云端轻量运行时兼容补丁（`rag_models.py` / `runtime_capabilities.py` / `LocalWorkspaceEffects.jsx`）、**Phase 1.1 后端云端 Embedding / Rerank 全链路 API 与测试接口**（含 `embedding_dimensions` 改可选、固定维度模型 `400/422` 进程级自动回退缓存、`job_worker.py` 精确报错）、**Phase 1.3 `localSetupHealth.js` 云端就绪判定**，以及在现有 Tab 结构内接入的云端 Embedding/Rerank 表单、运行模式预设和本地运行环境状态卡片。
+> **阶段进度快照（2026-12-14）**：
+> - **Phase 1 已全部完成并提交**：
+>   - `6aadaaa`：云端轻量运行时兼容补丁（`rag_models.py` / `runtime_capabilities.py` / `LocalWorkspaceEffects.jsx`）、**Phase 1.1 后端云端 Embedding / Rerank 全链路 API 与测试接口**（含 `embedding_dimensions` 改可选、固定维度模型 `400/422` 进程级自动回退缓存、`job_worker.py` 精确报错）与 **Phase 1.3 `localSetupHealth.js` 云端就绪判定**。
+>   - `40d6411`：**Phase 1.2 控制中心设置页方案 A 模块化重构**（4 组 7 Tab + `settings/*` 12 模块、云端未就绪卡纯跳转收敛、统一 `TestResultBar`/`UnsavedBadge`、补齐 `study_plan`/3 个无 Key 本地供应商/`paraformer-8k-v2`、修复保存失败态与更新检查重复请求、同步 `docs/settings-ia.md`；设置回归测试 57/57 PASS、生产构建通过、实机前后端联调验证通过）。
+> - **Phase 2 已全部完成（待提交）**：
+>   - 后端 `runtime_addons_loader.py` + `runtime_addons_manager.py` + `routes/runtime_addons.py` + `server.py` / `app.py` / `settings.py`；
+>   - 桌面壳 Go `App.RestartBackend` + `DesktopBridge.RestartBackend` + `main.go` 接线；
+>   - 前端 `desktopBridge.js` + `localWorkspaceApi.js` + `workspaceSettingsActions.js` + `workspacePageModel.js` + `LocalPanels.jsx` + `WorkspaceSettingsPanel.jsx` + `RuntimeTab.jsx`；
+>   - 验收：后端 pytest 17/17 PASS（含实机修复：MySQL UTC & `--mysqlx=0`、Job/SSE UTC 对齐）、Go 全量 `go test ./...` & `go build ./...` 全部通过、Node 桌面桥接与 API 测试 46/46 PASS、Vitest 设置与启动测试 14/14 PASS、`verify:workspace-ui-boundary` 与前端生产构建通过。
+> - **Phase 3 已全部完成并补齐 GPU Embedding / Reranker 全链路（待提交）**：
+>   - 固化 `scripts/package/{environment.lite.yml,settings.lite.toml,build_lite_base.ps1,build_runtime_addons.ps1,smoke_test_pack.py}`，同步更新 `environment.{cpu,gpu}.yml`（补齐 `deno>=2,<3` + `yt-dlp[default]`）与 `start.bat.tpl`（`backend.local.http.server`）。
+>   - 新增第 4 个按需运行时扩展 **`rag-gpu-cu12`**（`fastembed` + `onnxruntime-gpu` + CUDA 12 运行库），支持本地 Embedding 与 BGE Reranker GPU 加速；`runtime_addons_loader.py` 强制 `rag-gpu-cu12` 挂载优先级高于 `asr-*` 避免 CPU 版 `onnxruntime` 遮蔽 CUDA；前后端同步补齐 `GPU 就绪`/`CUDA 就绪` 展示、本地 BGE 重排硬件引擎切换与 N 卡直达安装引导；同步修复实测发现的进度条卡 100%、Silero VAD 误杀整段音频重试以及 `faster-whisper` GPU 自动设备配置。
+>   - 已实产 `vsummary-lite-cloud-v0.7.0-lite.6.zip`（`623.4 MB`）与 4 个扩展包（`rag-cpu` `12.2 MB` / `rag-gpu-cu12` `1,769.1 MB` / `asr-cpu` `87.6 MB` / `asr-gpu-cu12` `1,277.3 MB`）+ `runtime-addons-manifest.json`，全部通过 `smoke_test_pack.py`、78 项后端单测、32 项前端 Vitest、46 项 Node 桥接测试，并在 `v0.7.0-lite.6` 上同时挂载 `asr-gpu-cu12` + `rag-gpu-cu12` 实测跑通 `BAAI/bge-small-zh-v1.5` 与 `BAAI/bge-reranker-base` 的 `CUDAExecutionProvider` 真机推理。
 > - **下一步待办**：
->   1. **Phase 1.2 深度重构 — 设置页整体结构与分区重组**（当前仍沿用旧 Tab 划分，需按用户心智重新梳理「语音转写 / 知识检索 / 运行环境与下载 / AI 生成」等分区结构，并同步更新 `workspaceSettingsTabs.test.jsx`）。
->   2. **Phase 2**：本地 CPU / NVIDIA GPU 运行时扩展按需下载引擎（`runtime-addons-manifest.json`、SHA256 校验、断点续传、`sys.path`/`os.add_dll_directory` 注入与桌面壳无感重启后端）。
->   3. **Phase 3 & 4**：固化 `scripts/package/`（保留完整组件、补齐 `deno` + `yt-dlp-ejs`、复位 `VSummary.exe` `Medium` 完整性标签）并产出「全功能自选包」。
+>   1. **Phase 4**：基于 Base + Add-ons 实现 `scripts/package/build_custom_bundle.ps1` 产出「全功能自选离线整合包」。
+>   2. **Phase 5（可并行）**：B 站长视频下载速度观测与并发片段优化实验。
 
 在新会话开始接手前，建议按以下顺序快速核对环境：
 
