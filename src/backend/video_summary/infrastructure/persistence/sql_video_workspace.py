@@ -428,6 +428,8 @@ class SqlVideoWorkspace:
         return None
 
     def save_video_ai_summary(self, series_id: str, video_id: str, *, title: str, content: str, citations=None) -> VideoAiSummaryDTO | None:
+        if not title.strip() or not content.strip():
+            raise ValueError("AI 概括标题和正文不能为空。")
         if self.get_video_title(series_id, video_id) is None:
             return None
         with self._sessions.begin() as session:

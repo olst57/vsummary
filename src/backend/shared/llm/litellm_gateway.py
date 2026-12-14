@@ -86,6 +86,30 @@ class StructuredValidationError(RuntimeError):
         )
 
 
+_UNSET_REASONING_EFFORT = object()
+_MAX_RETRY_PREVIOUS_OUTPUT_CHARS = 16_000
+
+
+def _step_down_reasoning_effort(current: str | None) -> str | None:
+    """在命中输出长度上限被截断时，逐级降低思考强度以释放有效输出额度。"""
+    if current == "high":
+        return "medium"
+    if current == "medium":
+        return "low"
+    return None
+
+
+def _extract_finish_reason(response: Any) -> str | None:
+    """从 litellm 完成响应中提取 choices[0].finish_reason。"""
+    choices = _lookup(response, "choices")
+    if not isinstance(choices, Sequence) or not choices:
+        return None
+    raw = _lookup(choices[0], "finish_reason")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().lower()
+    return None
+
+
 class LiteLLMCompletionGateway:
     """LiteLLM 网关——vsummary 中所有 LLM 调用的唯一入口。
 
@@ -192,6 +216,32 @@ class LiteLLMCompletionGateway:
         Raises:
             RuntimeError: 模型返回缺少 message.content 或不支持 reasoning_effort。
         """
+        content, _ = self._complete_text_with_meta(
+            messages,
+            temperature=temperature,
+            response_format=response_format,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            num_retries=num_retries,
+        )
+        return content
+
+    def _complete_text_with_meta(
+        self,
+        messages: Sequence[dict[str, Any]],
+        *,
+        temperature: float = 0,
+        response_format: dict[str, Any] | type[BaseModel] | None = None,
+        max_tokens: int | None = None,
+        timeout: float | None = None,
+        num_retries: int | None = None,
+        reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+    ) -> tuple[str, str | None]:
+        effective_reasoning_effort = (
+            self._reasoning_effort
+            if reasoning_effort_override is _UNSET_REASONING_EFFORT
+            else reasoning_effort_override
+        )
         request = _build_completion_request(
             model=self._model,
             provider=self._provider,
@@ -203,12 +253,12 @@ class LiteLLMCompletionGateway:
             max_tokens=max_tokens,
             timeout=timeout,
             num_retries=num_retries,
-            reasoning_effort=self._reasoning_effort,
+            reasoning_effort=effective_reasoning_effort,
         )
         call_id = new_ulid()
         started = perf_counter()
         log_llm_event("llm_call_started", call_id=call_id, model=self._model,
-            reasoning_effort=self._reasoning_effort, structured=response_format is not None)
+            reasoning_effort=effective_reasoning_effort, structured=response_format is not None)
         try:
             response = self._completion(**request)
         except Exception as error:
@@ -218,18 +268,21 @@ class LiteLLMCompletionGateway:
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
         usage = _extract_usage(response)
+        finish_reason = _extract_finish_reason(response)
         log_llm_event("llm_call_completed", call_id=call_id, model=self._model,
             elapsed_seconds=round(perf_counter() - started, 3),
-            prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"))
+            prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+            finish_reason=finish_reason)
         self._record_usage(usage)
         content = _extract_completion_content(response)
         if content.strip():
-            return content.strip()
-        log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model)
+            return content.strip(), finish_reason
+        log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model,
+            finish_reason=finish_reason)
         fallback_chunks = list(self.stream_text(messages, temperature=temperature))
         fallback_content = "".join(fallback_chunks).strip()
         if fallback_content:
-            return fallback_content
+            return fallback_content, finish_reason
         raise RuntimeError("模型返回缺少 message.content。")
 
     async def acomplete_text(
@@ -260,6 +313,32 @@ class LiteLLMCompletionGateway:
         Raises:
             RuntimeError: 模型返回缺少 message.content 或不支持 reasoning_effort。
         """
+        content, _ = await self._acomplete_text_with_meta(
+            messages,
+            temperature=temperature,
+            response_format=response_format,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            num_retries=num_retries,
+        )
+        return content
+
+    async def _acomplete_text_with_meta(
+        self,
+        messages: Sequence[dict[str, Any]],
+        *,
+        temperature: float = 0,
+        response_format: dict[str, Any] | type[BaseModel] | None = None,
+        max_tokens: int | None = None,
+        timeout: float | None = None,
+        num_retries: int | None = None,
+        reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+    ) -> tuple[str, str | None]:
+        effective_reasoning_effort = (
+            self._reasoning_effort
+            if reasoning_effort_override is _UNSET_REASONING_EFFORT
+            else reasoning_effort_override
+        )
         request = _build_completion_request(
             model=self._model,
             provider=self._provider,
@@ -271,12 +350,12 @@ class LiteLLMCompletionGateway:
             max_tokens=max_tokens,
             timeout=timeout,
             num_retries=num_retries,
-            reasoning_effort=self._reasoning_effort,
+            reasoning_effort=effective_reasoning_effort,
         )
         call_id = new_ulid()
         started = perf_counter()
         log_llm_event("llm_call_started", call_id=call_id, model=self._model,
-            reasoning_effort=self._reasoning_effort, structured=response_format is not None)
+            reasoning_effort=effective_reasoning_effort, structured=response_format is not None)
         try:
             response = await self._acompletion(**request)
         except Exception as error:
@@ -286,14 +365,17 @@ class LiteLLMCompletionGateway:
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
         usage = _extract_usage(response)
+        finish_reason = _extract_finish_reason(response)
         log_llm_event("llm_call_completed", call_id=call_id, model=self._model,
             elapsed_seconds=round(perf_counter() - started, 3),
-            prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"))
+            prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+            finish_reason=finish_reason)
         self._record_usage(usage)
         content = _extract_completion_content(response)
         if content.strip():
-            return content.strip()
-        log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model)
+            return content.strip(), finish_reason
+        log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model,
+            finish_reason=finish_reason)
         fallback_chunks = [
             chunk
             async for chunk in self.astream_text(
@@ -304,7 +386,7 @@ class LiteLLMCompletionGateway:
         ]
         fallback_content = "".join(fallback_chunks).strip()
         if fallback_content:
-            return fallback_content
+            return fallback_content, finish_reason
         raise RuntimeError("模型返回缺少 message.content。")
 
     def stream_text(
@@ -567,6 +649,9 @@ class LiteLLMCompletionGateway:
         """
         validation_error: str | None = None
         last_raw_text = ""
+        retry_previous_output = ""
+        last_finish_reason: str | None = None
+        current_reasoning_effort = self._reasoning_effort
         last_validation_raw_text = ""
         last_validation_error: ValidationError | None = None
 
@@ -576,17 +661,19 @@ class LiteLLMCompletionGateway:
                 messages=messages,
                 response_model=response_model,
                 validation_error=validation_error,
-                previous_output=last_raw_text,
+                previous_output=retry_previous_output,
             )
             mode_errors: list[str] = []
             for mode_name, structured_messages, response_format in modes:
                 log_llm_event("structured_round_started", model=self._model,
-                    response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name)
+                    response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name,
+                    reasoning_effort=current_reasoning_effort)
                 try:
-                    last_raw_text = self.complete_text(
+                    last_raw_text, last_finish_reason = self._complete_text_with_meta(
                         structured_messages,
                         temperature=temperature,
                         response_format=response_format,
+                        reasoning_effort_override=current_reasoning_effort,
                     )
                     _remember_structured_mode(self._structured_mode_cache_key, mode_name)
                     break
@@ -610,20 +697,42 @@ class LiteLLMCompletionGateway:
                     context=validation_context,
                 )
                 log_llm_event("structured_validation_passed", model=self._model,
-                    response_model=response_model.__name__, round=attempt_index + 1)
+                    response_model=response_model.__name__, round=attempt_index + 1,
+                    finish_reason=last_finish_reason)
                 return validated  # type: ignore[return-value]
             except Exception as error:
                 if isinstance(error, ValidationError):
                     last_validation_raw_text = last_raw_text
                     last_validation_error = error
+                truncated_output = (
+                    last_finish_reason == "length"
+                    or (
+                        not isinstance(error, ValidationError)
+                        and len(last_raw_text) > _MAX_RETRY_PREVIOUS_OUTPUT_CHARS
+                    )
+                )
+                if truncated_output:
+                    retry_previous_output = ""
+                    current_reasoning_effort = _step_down_reasoning_effort(current_reasoning_effort)
+                    validation_error = (
+                        "上一轮输出因达到最大长度上限（finish_reason=length）被截断，导致 JSON 不完整。"
+                        "请精简措辞与思考过程，在长度限制内重新输出完整且合法的 JSON 对象。"
+                        if last_finish_reason == "length"
+                        else f"{describe_validation_error(error)}（上一轮输出过长且未能构成完整 JSON，请精简后重新输出完整 JSON 对象。）"
+                    )
+                else:
+                    retry_previous_output = last_raw_text
+                    validation_error = describe_validation_error(error)
                 log_llm_event("structured_validation_failed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
                     error_type=type(error).__name__,
+                    finish_reason=last_finish_reason,
+                    truncated=truncated_output,
+                    next_reasoning_effort=current_reasoning_effort,
                     fields=[{"location": list(issue["loc"]), "type": issue["type"]}
                         for issue in error.errors(include_input=False, include_url=False)]
                         if isinstance(error, ValidationError) else [],
                     action="fail" if attempt_index == retries else "regenerate")
-                validation_error = describe_validation_error(error)
                 if attempt_index == retries:
                     raise StructuredValidationError(
                         "LiteLLM 结构化请求失败: "
@@ -672,6 +781,9 @@ class LiteLLMCompletionGateway:
         """
         validation_error: str | None = None
         last_raw_text = ""
+        retry_previous_output = ""
+        last_finish_reason: str | None = None
+        current_reasoning_effort = self._reasoning_effort
         last_validation_raw_text = ""
         last_validation_error: ValidationError | None = None
 
@@ -681,19 +793,21 @@ class LiteLLMCompletionGateway:
                 messages=messages,
                 response_model=response_model,
                 validation_error=validation_error,
-                previous_output=last_raw_text,
+                previous_output=retry_previous_output,
             )
             mode_errors: list[str] = []
             for mode_name, structured_messages, response_format in modes:
                 log_llm_event("structured_round_started", model=self._model,
-                    response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name)
+                    response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name,
+                    reasoning_effort=current_reasoning_effort)
                 try:
-                    last_raw_text = await self.acomplete_text(
+                    last_raw_text, last_finish_reason = await self._acomplete_text_with_meta(
                         structured_messages,
                         temperature=temperature,
                         response_format=response_format,
                         timeout=timeout,
                         num_retries=num_retries,
+                        reasoning_effort_override=current_reasoning_effort,
                     )
                     _remember_structured_mode(self._structured_mode_cache_key, mode_name)
                     break
@@ -717,21 +831,43 @@ class LiteLLMCompletionGateway:
                     context=validation_context,
                 )
                 log_llm_event("structured_validation_passed", model=self._model,
-                    response_model=response_model.__name__, round=attempt_index + 1)
+                    response_model=response_model.__name__, round=attempt_index + 1,
+                    finish_reason=last_finish_reason)
                 return validated  # type: ignore[return-value]
             except Exception as error:
                 if isinstance(error, ValidationError):
                     last_validation_raw_text = last_raw_text
                     last_validation_error = error
                 stop_early = stop_retry_on is not None and stop_retry_on(error)
+                truncated_output = (
+                    last_finish_reason == "length"
+                    or (
+                        not isinstance(error, ValidationError)
+                        and len(last_raw_text) > _MAX_RETRY_PREVIOUS_OUTPUT_CHARS
+                    )
+                )
+                if truncated_output:
+                    retry_previous_output = ""
+                    current_reasoning_effort = _step_down_reasoning_effort(current_reasoning_effort)
+                    validation_error = (
+                        "上一轮输出因达到最大长度上限（finish_reason=length）被截断，导致 JSON 不完整。"
+                        "请精简措辞与思考过程，在长度限制内重新输出完整且合法的 JSON 对象。"
+                        if last_finish_reason == "length"
+                        else f"{describe_validation_error(error)}（上一轮输出过长且未能构成完整 JSON，请精简后重新输出完整 JSON 对象。）"
+                    )
+                else:
+                    retry_previous_output = last_raw_text
+                    validation_error = describe_validation_error(error)
                 log_llm_event("structured_validation_failed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
                     error_type=type(error).__name__,
+                    finish_reason=last_finish_reason,
+                    truncated=truncated_output,
+                    next_reasoning_effort=current_reasoning_effort,
                     fields=[{"location": list(issue["loc"]), "type": issue["type"]}
                         for issue in error.errors(include_input=False, include_url=False)]
                         if isinstance(error, ValidationError) else [],
                     action="fail" if attempt_index == retries or stop_early else "regenerate")
-                validation_error = describe_validation_error(error)
                 if attempt_index == retries or stop_early:
                     raise StructuredValidationError(
                         "LiteLLM 结构化请求失败: "

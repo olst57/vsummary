@@ -696,6 +696,96 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
                 acompletion_fn=unused_async_completion,
             )
 
+    def test_structured_length_truncation_drops_previous_output_and_steps_down_reasoning(self) -> None:
+        calls: list[dict[str, object]] = []
+        responses = iter([
+            {
+                "choices": [
+                    {
+                        "message": {"content": '{"answer": "被截断的超大内容' + ('x' * 5000)},
+                        "finish_reason": "length",
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {
+                        "message": {"content": '{"answer": "精简后完整答案", "citations": ["e1"], "used_source_types": ["transcript"]}'},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        ])
+
+        def fake_completion(**kwargs):
+            calls.append(dict(kwargs))
+            return next(responses)
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="test-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="high",
+            completion_fn=fake_completion,
+            acompletion_fn=unused_async_completion,
+        )
+
+        result = gateway.complete_structured(
+            [{"role": "user", "content": "请总结视频"}],
+            response_model=SeriesAnswerPayload,
+        )
+
+        self.assertEqual(result.answer, "精简后完整答案")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].get("reasoning_effort"), "high")
+        self.assertEqual(calls[1].get("reasoning_effort"), "medium")
+        # 第二轮不能把截断的超大原文以 assistant 消息回塞进上下文
+        retry_roles = [msg["role"] for msg in calls[1]["messages"]]
+        self.assertNotIn("assistant", retry_roles)
+        self.assertIn("finish_reason=length", str(calls[1]["messages"][-1]["content"]))
+
+    def test_async_structured_length_truncation_steps_down_reasoning_twice(self) -> None:
+        calls: list[dict[str, object]] = []
+        responses = iter([
+            {"choices": [{"message": {"content": '{"answer": "truncated-1'}, "finish_reason": "length"}]},
+            {"choices": [{"message": {"content": '{"answer": "truncated-2'}, "finish_reason": "length"}]},
+            {
+                "choices": [
+                    {
+                        "message": {"content": '{"answer": "final-ok", "citations": [], "used_source_types": []}'},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        ])
+
+        async def fake_acompletion(**kwargs):
+            calls.append(dict(kwargs))
+            return next(responses)
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="test-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="high",
+            completion_fn=CapturingCompletion("unused"),
+            acompletion_fn=fake_acompletion,
+        )
+
+        result = asyncio.run(
+            gateway.acomplete_structured(
+                [{"role": "user", "content": "请总结视频"}],
+                response_model=SeriesAnswerPayload,
+            )
+        )
+
+        self.assertEqual(result.answer, "final-ok")
+        self.assertEqual([call.get("reasoning_effort") for call in calls], ["high", "medium", "low"])
+        for retry_call in calls[1:]:
+            self.assertNotIn("assistant", [msg["role"] for msg in retry_call["messages"]])
+
 
 class ValueCheckedPayload(BaseModel):
     value: str

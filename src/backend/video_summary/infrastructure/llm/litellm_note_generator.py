@@ -12,7 +12,7 @@ import re
 from threading import Lock
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from backend.video_summary.infrastructure.llm.prompts.notes import build_ai_note_prompt
 from backend.core.citations import CitationReference, CitationSlot
@@ -55,6 +55,17 @@ class AiSummaryPayload(BaseModel):
     markdown: str = Field(min_length=1)
     visual_evidence: list[AiSummaryEvidencePayload] = Field(default_factory=list)
     citations: list[AiSummaryCitationPayload] = Field(default_factory=list)
+
+    @field_validator("markdown")
+    @classmethod
+    def _validate_markdown_has_body(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("AI 概括 markdown 正文不能为空。")
+        first_line, _, rest = stripped.partition("\n")
+        if first_line.strip().startswith("# ") and not rest.strip():
+            raise ValueError("AI 概括 markdown 正文不能为空，不能仅包含标题行。")
+        return value
 
 
 class LiteLLMNoteGenerator:

@@ -24,7 +24,12 @@ def _split_note_title(content: str, *, fallback: str) -> tuple[str, str]:
     if heading.startswith("# "):
         title = heading[2:].strip().strip("#").strip()
         if title:
-            return title, rest.lstrip("\n")
+            body = rest.lstrip("\n")
+            if not body.strip():
+                raise ValueError("AI 概括正文不能为空，不能仅包含标题行。")
+            return title, body
+    if not content.strip():
+        raise ValueError("AI 概括正文不能为空。")
     return fallback, content
 
 
@@ -71,6 +76,3 @@ def _filter_markers(content: str, accepted: set[tuple[int, int]]) -> str:
         previous = marker.end
     parts.append(content[previous:])
     return "".join(parts)
-
-
-    return None

@@ -277,6 +277,21 @@ def test_degraded_citations_preserve_repeated_valid_marker_and_year_brackets() -
     assert [c.id for c in note.citations] == ["1"]
 
 
+@pytest.mark.parametrize(
+    "bad_markdown",
+    [
+        "   \n  ",
+        "# DeepSeek V4.1 发布解读",
+        "# DeepSeek V4.1 发布解读\n\n   \n",
+    ],
+)
+def test_ai_summary_payload_rejects_empty_or_heading_only_markdown(bad_markdown: str) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AiSummaryPayload(markdown=bad_markdown)
+
+
 class _SequencedGateway:
     def __init__(self, payloads: list[AiSummaryPayload]) -> None:
         self._payloads = iter(payloads)

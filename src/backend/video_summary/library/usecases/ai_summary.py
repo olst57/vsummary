@@ -110,6 +110,8 @@ class GenerateVideoAiSummary:
             max_images=generated.note_max_images,
             min_gap_seconds=generated.note_image_min_gap_seconds,
         )
+        if not content.strip():
+            raise ValueError("AI 概括正文不能为空。")
         markers = parse_note_image_markers(content)
         if markers and not multimodal_enabled:
             source = self._workspace.get_video_source(series_id, video_id)

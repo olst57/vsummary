@@ -123,6 +123,8 @@ class ConcurrentAiSummaryRunner:
             max_images=generated.note_max_images,
             min_gap_seconds=generated.note_image_min_gap_seconds,
         )
+        if not content.strip():
+            raise ValueError("AI 概括正文不能为空。")
         if parse_note_image_markers(content):
             report("note_images", "正在为概况添加视频截图")
         materialize_note_frames(
