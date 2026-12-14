@@ -20,3 +20,21 @@ def test_batch_averages_child_progress_and_restores_current_child_history():
     assert snapshot['stage'] == 'generate_ai_summary'
     assert snapshot['finished'] == 1
     assert [event['stage'] for event in snapshot['events']] == ['transcribe', 'generate_ai_summary']
+
+
+def test_single_job_progress_uses_latest_stage_value_instead_of_stale_100_max():
+    now = datetime.now(timezone.utc)
+    job = Item(id='job-1', status='running', cancel_requested=False, failure_detail=None, started_at=now)
+    events = [
+        Item(sequence=1, status='running', stage='download', progress=100.0, detail='下载完成', occurred_at=now),
+        Item(sequence=2, status='running', stage='transcribe', progress=61.6, detail='语音转写中', occurred_at=now),
+        Item(sequence=3, status='running', stage='transcribe', progress=None, detail='整理字幕', occurred_at=now),
+    ]
+
+    class Repository:
+        def latest_for_resource(self, **kwargs): return job
+        def events(self, *args, **kwargs): return events
+
+    snapshot = durable_status(Repository(), workspace_id='ws', resource_id='vid', operations=('generate_summary',))
+    assert snapshot['progress'] == 61.6
+    assert snapshot['stage'] == 'transcribe'

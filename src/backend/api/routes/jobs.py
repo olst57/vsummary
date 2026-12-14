@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timezone
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -154,6 +155,20 @@ async def stream_job_events(
             events = job_repository.events(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
             for event in events:
                 sequence = event.sequence
+                occurred_at = (
+                    event.occurred_at.astimezone(timezone.utc)
+                    if event.occurred_at.tzinfo is not None
+                    else event.occurred_at.replace(tzinfo=timezone.utc)
+                )
+                started_at_utc = (
+                    (
+                        event.started_at.astimezone(timezone.utc)
+                        if event.started_at.tzinfo is not None
+                        else event.started_at.replace(tzinfo=timezone.utc)
+                    )
+                    if event.started_at is not None
+                    else None
+                )
                 payload = {
                     "job_id": job_id,
                     "sequence": event.sequence,
@@ -161,8 +176,8 @@ async def stream_job_events(
                     "stage": event.stage,
                     "progress": event.progress,
                     "detail": event.detail,
-                    "occurred_at": event.occurred_at.isoformat(),
-                    "started_at": event.started_at.timestamp() if event.started_at is not None else None,
+                    "occurred_at": occurred_at.isoformat(),
+                    "started_at": started_at_utc.timestamp() if started_at_utc is not None else None,
                 }
                 yield f"id: {event.sequence}\nevent: progress\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
             # 先读任务状态再取事件，保证看到终态时也已读到同一事务里的完成事件。

@@ -251,6 +251,8 @@ class ManagedLocalMySql:
             f"--port={port}",
             "--bind-address=127.0.0.1",
             "--skip-name-resolve",
+            "--default-time-zone=+00:00",
+            "--mysqlx=0",
             f"--lc-messages-dir={self._mysql_home / 'share'}",
             f"--log-error={self._paths.error_log_path}",
             f"--pid-file={self._paths.pid_path}",
@@ -259,7 +261,7 @@ class ManagedLocalMySql:
             # macOS Unix sockets have short path limits. Keep a private socket
             # directory independent of the (possibly long) workspace path.
             self._socket_directory = tempfile.TemporaryDirectory(prefix="vsummary-mysql-", dir="/tmp")
-            arguments = ["--no-defaults", *arguments, "--mysqlx=0",
+            arguments = ["--no-defaults", *arguments,
                          f"--socket={self._socket_directory.name}/mysql.sock"]
         if init_file is not None:
             arguments.append(f"--init-file={init_file}")

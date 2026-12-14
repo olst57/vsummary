@@ -73,6 +73,9 @@ def create_database_engine(options: DatabaseOptions) -> Engine:
         pool_size=options.pool_size,
         max_overflow=options.max_overflow,
         pool_recycle=options.pool_recycle_seconds,
+        # 强制每个连接会话使用 UTC，确保 MySQL NOW()/CURRENT_TIMESTAMP 与
+        # 后端按 UTC 解释 DATETIME 的契约一致，避免非 UTC 宿主机产生时区偏移。
+        connect_args={"init_command": "SET time_zone = '+00:00'"},
     )
 
 

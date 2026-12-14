@@ -58,7 +58,11 @@ def get_provider_usage(
         ],
         recent=[
             ProviderUsageRecordResponse(
-                created_at=item.created_at.replace(tzinfo=timezone.utc).isoformat(),
+                created_at=(
+                    item.created_at.astimezone(timezone.utc)
+                    if item.created_at.tzinfo is not None
+                    else item.created_at.replace(tzinfo=timezone.utc)
+                ).isoformat(),
                 category=item.category,
                 provider=item.provider,
                 base_url=item.base_url,

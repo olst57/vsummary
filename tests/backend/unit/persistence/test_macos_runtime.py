@@ -121,6 +121,84 @@ class PlatformRuntimeTests(unittest.TestCase):
                     credentials.save_local_mysql_password(path, "password")
             self.assertFalse(path.exists())
 
+    def test_managed_mysql_enforces_utc_and_disables_x_plugin_on_windows(self):
+        with TemporaryDirectory() as directory, patch.object(sys, "platform", "win32"):
+            root = Path(directory)
+            runtime = mysql.ManagedLocalMySql(mysql_home=root / "mysql", data_root=root / "data")
+            runtime._ensure_directories()
+            with patch.object(mysql.subprocess, "Popen") as popen:
+                runtime._start_server(port=33071, init_file=None)
+            args = popen.call_args.args[0]
+            self.assertIn("--default-time-zone=+00:00", args)
+            self.assertIn("--mysqlx=0", args)
+            self.assertIn("--bind-address=127.0.0.1", args)
+
+    def test_database_engine_sets_session_utc_time_zone(self):
+        from backend.video_summary.infrastructure.persistence import database
+
+        options = database.DatabaseOptions(url="mysql+pymysql://u:p@127.0.0.1:3306/vsummary")
+        with patch.object(database, "_require_pymysql"), patch.object(database, "create_engine") as create_engine:
+            database.create_database_engine(options)
+        kwargs = create_engine.call_args.kwargs
+        self.assertEqual(kwargs.get("connect_args"), {"init_command": "SET time_zone = '+00:00'"})
+
+    def test_job_snapshot_and_durable_status_share_identical_utc_timestamps(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from backend.api.adapters.job_status import durable_status
+        from backend.core.jobs import job_snapshot_payload
+
+        # MySQL DATETIME returned by PyMySQL is naive UTC once session time_zone='+00:00'.
+        naive_utc_start = datetime(2026, 12, 14, 11, 30, 32)
+        naive_utc_event = datetime(2026, 12, 14, 11, 31, 2)
+        expected_ts = datetime(2026, 12, 14, 11, 30, 32, tzinfo=timezone.utc).timestamp()
+
+        job = SimpleNamespace(
+            id="job-1",
+            workspace_id="ws-1",
+            actor_id="local-user",
+            parent_job_id=None,
+            resource_type="video",
+            resource_id="vid-1",
+            operation="generate_summary",
+            status="running",
+            attempt_count=1,
+            max_attempts=3,
+            cancel_requested=False,
+            failure_code=None,
+            failure_detail=None,
+            result_content_version=None,
+            created_at=naive_utc_start,
+            started_at=naive_utc_start,
+            finished_at=None,
+            accounting_status="none",
+        )
+        event = SimpleNamespace(
+            sequence=1,
+            status="running",
+            stage="transcribe",
+            progress=40,
+            detail="working",
+            occurred_at=naive_utc_event,
+        )
+
+        class _Repo:
+            def latest_for_resource(self, **_kwargs):
+                return job
+
+            def events(self, *_args, **_kwargs):
+                return [event]
+
+            def children(self, *_args, **_kwargs):
+                return []
+
+        payload = job_snapshot_payload(job)
+        status = durable_status(_Repo(), workspace_id="ws-1", resource_id="vid-1", operations=("generate_summary",))
+        self.assertEqual(payload["started_at"], expected_ts)
+        self.assertEqual(status["started_at"], expected_ts)
+        self.assertEqual(status["elapsed_seconds"], 30.0)
+        self.assertEqual(payload["created_at"], "2026-12-14T11:30:32+00:00")
+
 
 if __name__ == "__main__":
     unittest.main()
