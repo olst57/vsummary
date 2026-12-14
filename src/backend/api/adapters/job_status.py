@@ -17,12 +17,24 @@ def _latest_progress(events):
     return 0
 
 
+def _extract_notices(events) -> list[str]:
+    notices: list[str] = []
+    seen: set[str] = set()
+    for item in events:
+        if item.stage == "reasoning_stepdown" and item.detail:
+            text = str(item.detail).strip()
+            if text and text not in seen:
+                seen.add(text)
+                notices.append(text)
+    return notices
+
+
 def durable_status(repository, *, workspace_id: str, resource_id: str, operations: tuple[str, ...], batch: bool = False, job_id: str | None = None):
     job = repository.get(job_id, workspace_id=workspace_id) if job_id is not None else repository.latest_for_resource(workspace_id=workspace_id, resource_id=resource_id, operations=operations)
     if job_id is not None and (job is None or job.resource_id != resource_id or job.operation not in operations):
         raise LookupError("generation job not found")
     if job is None:
-        return {"status": "idle", "progress": None, "detail": None, "job_id": None}
+        return {"status": "idle", "progress": None, "detail": None, "job_id": None, "notices": []}
     children = repository.children(job.id, workspace_id=workspace_id) if batch else []
     terminal = {"succeeded", "failed", "cancelled"}
     status = "running" if batch and job.status == "waiting_children" else job.status
@@ -37,11 +49,16 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
         else:
             status = "succeeded"
     history = repository.events(job.id, after_sequence=0, workspace_id=workspace_id)
+    notices = _extract_notices(history)
     event = history[-1] if history else None
     progress = 100 if status == "succeeded" else _latest_progress(history)
     detail = f"已结束 {finished}/{len(children)} 个视频任务" if children else job.failure_detail or (event.detail if event else None)
     if children:
         child_histories = [(child, repository.events(child.id, after_sequence=0, workspace_id=workspace_id)) for child in children]
+        for _, child_events in child_histories:
+            for item in _extract_notices(child_events):
+                if item not in notices:
+                    notices.append(item)
         progress = sum(100 if child.status in terminal else
             _latest_progress(events)
             for child, events in child_histories) / len(children)
@@ -56,4 +73,5 @@ def durable_status(repository, *, workspace_id: str, resource_id: str, operation
         "started_at": _as_utc(job.started_at).timestamp() if job.started_at else None,
         "elapsed_seconds": max(0, (_as_utc(event.occurred_at) - _as_utc(job.started_at)).total_seconds()) if event and job.started_at else None,
         "total": len(children), "finished": finished,
+        "notices": notices,
         "events": [{"status": item.status, "stage": item.stage, "detail": item.detail, "progress": item.progress} for item in history]}

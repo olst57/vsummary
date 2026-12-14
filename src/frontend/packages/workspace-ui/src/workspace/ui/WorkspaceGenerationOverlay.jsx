@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircle, X } from "lucide-react";
+import { AlertTriangle, LoaderCircle, X } from "lucide-react";
 import { motion } from "framer-motion";
 
 import { generationStageLabel, visibleGenerationSteps } from "../model/generationSteps";
@@ -65,6 +65,9 @@ export function WorkspaceGenerationOverlay({
   }, [generationSnapshot]);
 
   const elapsedLabel = formatDurationLabel(liveElapsedSeconds, "0秒");
+  const latestNotice = Array.isArray(generationSnapshot?.notices) && generationSnapshot.notices.length > 0
+    ? generationSnapshot.notices[generationSnapshot.notices.length - 1]
+    : null;
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -113,6 +116,17 @@ export function WorkspaceGenerationOverlay({
             <span><span>已耗时</span> {elapsedLabel}</span>
             {runningCount > 1 && <span>有 {runningCount} 项同时进行</span>}
           </div>
+          {latestNotice ? (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="generation-degraded-notice"
+              className="mt-2.5 flex shrink-0 items-start gap-2 rounded-xl border border-warning-border bg-warning-subtle px-3 py-2 text-left text-xs leading-relaxed text-warning"
+            >
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{latestNotice}</span>
+            </div>
+          ) : null}
           <p className="mt-2 shrink-0 text-left text-xs leading-relaxed text-faint">进度随处理步骤更新，AI 阅读和生成内容时可能需要等待。</p>
           <ol ref={stepsRef} aria-label="处理步骤" className="mt-3 flex min-h-0 flex-col gap-1.5 overflow-y-auto overscroll-contain">
             {steps.map((item) => {

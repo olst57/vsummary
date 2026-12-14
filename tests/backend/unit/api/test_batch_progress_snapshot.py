@@ -38,3 +38,24 @@ def test_single_job_progress_uses_latest_stage_value_instead_of_stale_100_max():
     snapshot = durable_status(Repository(), workspace_id='ws', resource_id='vid', operations=('generate_summary',))
     assert snapshot['progress'] == 61.6
     assert snapshot['stage'] == 'transcribe'
+    assert snapshot['notices'] == []
+
+
+def test_durable_status_exposes_reasoning_stepdown_notices_without_disturbing_progress():
+    now = datetime.now(timezone.utc)
+    job = Item(id='job-2', status='succeeded', cancel_requested=False, failure_detail=None, started_at=now)
+    notice = '输出超出长度上限被截断，已临时将思考强度从「高」降至「中」重试（不影响全局设置）'
+    events = [
+        Item(sequence=1, status='running', stage='generate_ai_summary', progress=70.0, detail='生成概括', occurred_at=now),
+        Item(sequence=2, status='running', stage='reasoning_stepdown', progress=None, detail=notice, occurred_at=now),
+        Item(sequence=3, status='succeeded', stage='complete', progress=100.0, detail='任务已完成', occurred_at=now),
+    ]
+
+    class Repository:
+        def latest_for_resource(self, **kwargs): return job
+        def events(self, *args, **kwargs): return events
+
+    snapshot = durable_status(Repository(), workspace_id='ws', resource_id='vid', operations=('generate_video_ai_summary',))
+    assert snapshot['status'] == 'succeeded'
+    assert snapshot['progress'] == 100
+    assert snapshot['notices'] == [notice]

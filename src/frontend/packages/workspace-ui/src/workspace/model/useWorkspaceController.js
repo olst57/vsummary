@@ -151,6 +151,14 @@ export function useWorkspaceController() {
     dispatch({ type: "error_cleared" });
   }
 
+  function onDismissGenerationNotice() {
+    dispatch({ type: "generation_notice_dismissed" });
+  }
+
+  function onRecordGenerationNotice(snapshot, jobId = null) {
+    dispatch({ type: "generation_notice_recorded", snapshot, jobId });
+  }
+
   function onSeekToTime({ seconds, endSeconds = null, chapterTitle = "" } = {}) {
     if (!Number.isFinite(seconds)) {
       return;
@@ -327,6 +335,8 @@ export function useWorkspaceController() {
 
 
     onClearError,
+    onDismissGenerationNotice,
+    onRecordGenerationNotice,
     onSeekToTime,
     onFocusOverviewAtTime,
     onToggleChatDrawer,

@@ -1,7 +1,7 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Captions, LoaderCircle, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Captions, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
 import { WorkspaceVideoScopePane } from "./WorkspaceVideoScopePane";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
@@ -1418,6 +1418,34 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               }}
             />
           ) : null}
+
+          <AnimatePresence>
+            {generation.notice && !generation.showOverlay ? (
+              <motion.div
+                role="status"
+                aria-live="polite"
+                data-testid="generation-degraded-toast"
+                initial={{ opacity: 0, y: -12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -12 }}
+                transition={{ duration: 0.2 }}
+                className="workspace-panel absolute inset-x-3 top-3 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-2xl border border-warning-border bg-warning-subtle px-4 py-3 text-warning shadow-lg"
+              >
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <p className="min-w-0 flex-1 text-xs leading-relaxed font-medium">
+                  {generation.notice.message}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => actions.dismissGenerationNotice?.()}
+                  aria-label="关闭降档提示"
+                  className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-warning/80 transition-colors hover:bg-warning/15 hover:text-warning"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
 
           {/* Loading Overlay when generating AI Summary */}
           <AnimatePresence>

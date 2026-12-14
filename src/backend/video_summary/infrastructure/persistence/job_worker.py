@@ -16,6 +16,7 @@ from backend.core.request_context import bind_workspace_context
 from backend.core.preferences import bind_user_preferences
 from backend.core.metering import bind_resource_budget
 from backend.core.concurrency import RequestLimiter, bind_request_limiter, request_slot
+from backend.shared.llm.litellm_gateway import bind_reasoning_stepdown_listener
 from backend.video_summary.infrastructure.persistence.execution_context import bind_execution_claim, ContentVersionConflictError
 from backend.video_summary.infrastructure.rag.agent_memory.api_models import ModelApiError
 
@@ -33,6 +34,18 @@ from backend.video_summary.infrastructure.persistence.sql_generation_adapters im
 
 
 LOGGER = logging.getLogger(__name__)
+_REASONING_EFFORT_LABELS: dict[str | None, str] = {
+    "high": "高",
+    "medium": "中",
+    "low": "低",
+    None: "关闭",
+}
+
+
+def _format_reasoning_stepdown_notice(previous_effort: str | None, next_effort: str | None) -> str:
+    prev_label = _REASONING_EFFORT_LABELS.get(previous_effort, previous_effort or "默认")
+    next_label = _REASONING_EFFORT_LABELS.get(next_effort, next_effort or "关闭")
+    return f"输出超出长度上限被截断，已临时将思考强度从「{prev_label}」降至「{next_label}」重试（不影响全局设置）"
 
 
 class JobExecutionServices(Protocol):
@@ -251,6 +264,32 @@ class SqlJobWorker:
         cancellation = GenerationCancellationContext(claim.id)
         cancellation.register(TaskHandle(_task=execution_task))
         cancel_watcher = asyncio.create_task(_mirror_progress_cancellation(reporter, cancellation))
+
+        def _on_reasoning_stepdown(
+            previous_effort: str | None,
+            next_effort: str | None,
+            _response_model_name: str,
+            _finish_reason: str,
+        ) -> None:
+            try:
+                reporter.update(
+                    "reasoning_stepdown",
+                    None,
+                    _format_reasoning_stepdown_notice(previous_effort, next_effort),
+                )
+            except Exception:
+                LOGGER.debug("failed to append reasoning_stepdown progress event", exc_info=True)
+
+        with bind_reasoning_stepdown_listener(_on_reasoning_stepdown):
+            await self._execute_owned_body(claim, reporter, heartbeat, cancel_watcher)
+
+    async def _execute_owned_body(
+        self,
+        claim: ClaimedJob,
+        reporter: SqlJobProgressReporter,
+        heartbeat: asyncio.Task,
+        cancel_watcher: asyncio.Task,
+    ) -> None:
         try:
             reporter.raise_if_cancelled()
             services = self._get_execution_services(claim.workspace_id)

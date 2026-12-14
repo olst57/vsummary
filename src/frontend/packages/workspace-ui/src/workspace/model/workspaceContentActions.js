@@ -728,6 +728,9 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
       const videoId = state.selectedVideoId;
       const submitted = await generateVideoAiSummary(seriesId, videoId, template);
       const unsubscribe = subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
+        if (snapshot.notices?.length) {
+          dispatch({ type: "generation_notice_recorded", snapshot, jobId: submitted.jobId });
+        }
         if (snapshot.status === "completed") {
           unsubscribe();
           try {

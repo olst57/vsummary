@@ -36,4 +36,10 @@ describe("generation steps", () => {
     steps = advanceGenerationSteps(steps, event("cancelled", "cancelled"));
     expect(steps.every((step) => step.status === "cancelled")).toBe(true);
   });
+
+  it("keeps running steps active when a reasoning_stepdown notice arrives", () => {
+    let steps = advanceGenerationSteps([], event("generate_ai_summary"));
+    steps = advanceGenerationSteps(steps, event("reasoning_stepdown"));
+    expect(steps.find((step) => step.id === "ai_summary")?.status).toBe("running");
+  });
 });

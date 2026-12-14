@@ -731,12 +731,17 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
             acompletion_fn=unused_async_completion,
         )
 
-        result = gateway.complete_structured(
-            [{"role": "user", "content": "请总结视频"}],
-            response_model=SeriesAnswerPayload,
-        )
+        from backend.shared.llm.litellm_gateway import bind_reasoning_stepdown_listener
+
+        stepdowns: list[tuple] = []
+        with bind_reasoning_stepdown_listener(lambda prev, nxt, model, reason: stepdowns.append((prev, nxt, model, reason))):
+            result = gateway.complete_structured(
+                [{"role": "user", "content": "请总结视频"}],
+                response_model=SeriesAnswerPayload,
+            )
 
         self.assertEqual(result.answer, "精简后完整答案")
+        self.assertEqual(stepdowns, [("high", "medium", "SeriesAnswerPayload", "length")])
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0].get("reasoning_effort"), "high")
         self.assertEqual(calls[1].get("reasoning_effort"), "medium")
@@ -774,14 +779,27 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
             acompletion_fn=fake_acompletion,
         )
 
-        result = asyncio.run(
-            gateway.acomplete_structured(
-                [{"role": "user", "content": "请总结视频"}],
-                response_model=SeriesAnswerPayload,
-            )
-        )
+        from backend.shared.llm.litellm_gateway import bind_reasoning_stepdown_listener
+
+        stepdowns: list[tuple] = []
+
+        async def _run_with_listener():
+            with bind_reasoning_stepdown_listener(lambda prev, nxt, model, reason: stepdowns.append((prev, nxt, model, reason))):
+                return await gateway.acomplete_structured(
+                    [{"role": "user", "content": "请总结视频"}],
+                    response_model=SeriesAnswerPayload,
+                )
+
+        result = asyncio.run(_run_with_listener())
 
         self.assertEqual(result.answer, "final-ok")
+        self.assertEqual(
+            stepdowns,
+            [
+                ("high", "medium", "SeriesAnswerPayload", "length"),
+                ("medium", "low", "SeriesAnswerPayload", "length"),
+            ],
+        )
         self.assertEqual([call.get("reasoning_effort") for call in calls], ["high", "medium", "low"])
         for retry_call in calls[1:]:
             self.assertNotIn("assistant", [msg["role"] for msg in retry_call["messages"]])

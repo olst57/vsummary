@@ -16,9 +16,12 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 from time import perf_counter
 from threading import Lock
 from typing import Any, TypeVar
@@ -86,8 +89,39 @@ class StructuredValidationError(RuntimeError):
         )
 
 
+_LOGGER = logging.getLogger(__name__)
 _UNSET_REASONING_EFFORT = object()
 _MAX_RETRY_PREVIOUS_OUTPUT_CHARS = 16_000
+ReasoningStepDownListener = Callable[[str | None, str | None, str, str], None]
+_REASONING_STEPDOWN_LISTENER: ContextVar[ReasoningStepDownListener | None] = ContextVar(
+    "litellm_reasoning_stepdown_listener",
+    default=None,
+)
+
+
+@contextmanager
+def bind_reasoning_stepdown_listener(listener: ReasoningStepDownListener | None) -> Iterator[None]:
+    """在当前任务上下文中绑定思考深度自动降档通知回调。"""
+    token = _REASONING_STEPDOWN_LISTENER.set(listener)
+    try:
+        yield
+    finally:
+        _REASONING_STEPDOWN_LISTENER.reset(token)
+
+
+def _notify_reasoning_stepdown(
+    previous_effort: str | None,
+    next_effort: str | None,
+    response_model_name: str,
+    finish_reason: str,
+) -> None:
+    listener = _REASONING_STEPDOWN_LISTENER.get()
+    if listener is None:
+        return
+    try:
+        listener(previous_effort, next_effort, response_model_name, finish_reason)
+    except Exception:
+        _LOGGER.warning("reasoning_stepdown listener failed", exc_info=True)
 
 
 def _step_down_reasoning_effort(current: str | None) -> str | None:
@@ -711,6 +745,7 @@ class LiteLLMCompletionGateway:
                         and len(last_raw_text) > _MAX_RETRY_PREVIOUS_OUTPUT_CHARS
                     )
                 )
+                previous_reasoning_effort = current_reasoning_effort
                 if truncated_output:
                     retry_previous_output = ""
                     current_reasoning_effort = _step_down_reasoning_effort(current_reasoning_effort)
@@ -733,6 +768,17 @@ class LiteLLMCompletionGateway:
                         for issue in error.errors(include_input=False, include_url=False)]
                         if isinstance(error, ValidationError) else [],
                     action="fail" if attempt_index == retries else "regenerate")
+                if (
+                    truncated_output
+                    and attempt_index < retries
+                    and current_reasoning_effort != previous_reasoning_effort
+                ):
+                    _notify_reasoning_stepdown(
+                        previous_reasoning_effort,
+                        current_reasoning_effort,
+                        response_model.__name__,
+                        last_finish_reason or "length",
+                    )
                 if attempt_index == retries:
                     raise StructuredValidationError(
                         "LiteLLM 结构化请求失败: "
@@ -846,6 +892,7 @@ class LiteLLMCompletionGateway:
                         and len(last_raw_text) > _MAX_RETRY_PREVIOUS_OUTPUT_CHARS
                     )
                 )
+                previous_reasoning_effort = current_reasoning_effort
                 if truncated_output:
                     retry_previous_output = ""
                     current_reasoning_effort = _step_down_reasoning_effort(current_reasoning_effort)
@@ -868,6 +915,18 @@ class LiteLLMCompletionGateway:
                         for issue in error.errors(include_input=False, include_url=False)]
                         if isinstance(error, ValidationError) else [],
                     action="fail" if attempt_index == retries or stop_early else "regenerate")
+                if (
+                    truncated_output
+                    and attempt_index < retries
+                    and not stop_early
+                    and current_reasoning_effort != previous_reasoning_effort
+                ):
+                    _notify_reasoning_stepdown(
+                        previous_reasoning_effort,
+                        current_reasoning_effort,
+                        response_model.__name__,
+                        last_finish_reason or "length",
+                    )
                 if attempt_index == retries or stop_early:
                     raise StructuredValidationError(
                         "LiteLLM 结构化请求失败: "

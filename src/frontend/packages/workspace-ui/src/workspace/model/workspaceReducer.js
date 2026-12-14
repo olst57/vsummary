@@ -341,6 +341,42 @@ function mergeSettingsKeepingDrafts(currentUi, settings, preserveDrafts) {
   return normalizeUiSettings(merged);
 }
 
+function mergeUniqueNotices(previousNotices, incomingNotices) {
+  const result = [];
+  const seen = new Set();
+  for (const list of [previousNotices, incomingNotices]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        result.push(trimmed);
+      }
+    }
+  }
+  return result;
+}
+
+function resolveNextGenerationNotice(currentNotice, snapshot, jobId = null) {
+  const notices = mergeUniqueNotices(
+    snapshot?.notices,
+    snapshot?.stage === "reasoning_stepdown" && snapshot?.detail ? [snapshot.detail] : null,
+  );
+  if (!notices.length) {
+    return currentNotice ?? null;
+  }
+  const latestMessage = notices[notices.length - 1];
+  if (currentNotice?.message === latestMessage && currentNotice?.jobId === (jobId ?? null)) {
+    return currentNotice;
+  }
+  return {
+    id: `${jobId || "job"}:${latestMessage}`,
+    jobId: jobId ?? null,
+    message: latestMessage,
+  };
+}
+
 function reconcileDurableProgress(state, action) {
   const existing = state.generationTasksByKey?.[action.taskKey];
   if (!action.jobId || action.jobId !== existing?.jobId) return action;
@@ -351,8 +387,10 @@ function reconcileDurableProgress(state, action) {
   if (isTerminalGenerationStatus(previous?.status) && isGenerationSnapshotActive(incoming)) return null;
   const progress = typeof previous?.progress === "number"
     ? Math.max(previous.progress, incoming?.progress ?? 0) : incoming?.progress;
+  const notices = mergeUniqueNotices(previous?.notices, incoming?.notices);
   return {...action, progress, snapshot: {...incoming, progress,
-    startedAt: incoming?.startedAt ?? previous?.startedAt}};
+    startedAt: incoming?.startedAt ?? previous?.startedAt,
+    ...(notices.length ? { notices } : {})}};
 }
 
 export function workspaceReducer(state, action) {
@@ -1049,6 +1087,7 @@ export function workspaceReducer(state, action) {
     case "knowledge_cards_generation_progress_updated":
       return {
         ...state,
+        generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
         knowledgeCardsGenerationProgress: {
           ...action.snapshot,
           startedAt: action.snapshot.startedAt ?? state.knowledgeCardsGenerationProgress?.startedAt,
@@ -1501,6 +1540,7 @@ export function workspaceReducer(state, action) {
             isCurrentSelection && isTerminal ? null : boundedProgress,
           generationSnapshot:
             isCurrentSelection && isTerminal ? null : action.snapshot,
+          generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
           generationTasksByKey: setGenerationTaskForKey(
             state.generationTasksByKey,
             createGenerationTaskRecord({
@@ -1569,6 +1609,7 @@ export function workspaceReducer(state, action) {
             isTerminal && isCurrentSelection ? null : state.generationProgress,
           generationSnapshot:
             isTerminal && isCurrentSelection ? null : state.generationSnapshot,
+          generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
           seriesGenerationQueue:
             action.mode === "series" &&
             matchesSeriesQueueRun(state.seriesGenerationQueue, action) &&
@@ -1966,6 +2007,7 @@ export function workspaceReducer(state, action) {
     case "mindmap_generation_progress_updated":
       return {
         ...state,
+        generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
         mindmapGenerationProgress: {
           ...action.snapshot,
           startedAt: action.snapshot.startedAt ?? state.mindmapGenerationProgress?.startedAt,
@@ -1974,6 +2016,17 @@ export function workspaceReducer(state, action) {
 
     case "mindmap_generation_progress_cleared":
       return { ...state, mindmapGenerationProgress: null };
+    case "generation_notice_recorded":
+      return {
+        ...state,
+        generationNotice: resolveNextGenerationNotice(
+          state.generationNotice,
+          action.snapshot ?? { notices: action.message ? [action.message] : [] },
+          action.jobId,
+        ),
+      };
+    case "generation_notice_dismissed":
+      return { ...state, generationNotice: null };
     default:
       return state;
   }

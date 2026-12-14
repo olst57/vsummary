@@ -483,6 +483,33 @@ function toVideoGenerationSubmission(payload) {
   return { jobId, status };
 }
 
+function extractJobNotices(payload) {
+  const notices = [];
+  const seen = new Set();
+  const push = (value) => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      notices.push(trimmed);
+    }
+  };
+  if (Array.isArray(payload?.notices)) {
+    payload.notices.forEach(push);
+  }
+  if (Array.isArray(payload?.events)) {
+    payload.events.forEach((event) => {
+      if (event?.stage === "reasoning_stepdown") {
+        push(event.detail);
+      }
+    });
+  }
+  if (payload?.stage === "reasoning_stepdown") {
+    push(payload.detail);
+  }
+  return notices;
+}
+
 function toDurableGenerationSnapshot(payload) {
   const status = payload?.status === "succeeded" ? "completed" : payload?.status;
   const detail = typeof payload?.detail === "string" ? payload.detail : null;
@@ -494,6 +521,7 @@ function toDurableGenerationSnapshot(payload) {
       ? null
       : Math.max(0, Date.now() / 1000 - startedAt);
   const progress = typeof payload?.progress === "number" ? payload.progress : null;
+  const notices = extractJobNotices(payload);
   return {
     status: typeof status === "string" ? status : "failed",
     sequence: Number.isInteger(payload?.sequence) ? payload.sequence : null,
@@ -505,6 +533,7 @@ function toDurableGenerationSnapshot(payload) {
     elapsedSeconds,
     estimatedTotalSeconds: null,
     remainingSeconds: null,
+    notices,
     steps: restoreGenerationSteps(payload),
   };
 }
@@ -571,22 +600,31 @@ function subscribeDurableJobProgress(jobId, listener) {
   let steps = [];
   let progress = null;
   let latestSnapshot = null;
+  const notices = [];
+  const seenNotices = new Set();
 
   eventSource.addEventListener("progress", (event) => {
     let payload;
     try {
       payload = JSON.parse(event.data);
     } catch {
-      listener({ status: "failed", stage: "failed", progress: null, detail: null, error: "生成进度数据格式错误" });
+      listener({ status: "failed", stage: "failed", progress: null, detail: null, error: "生成进度数据格式错误", notices: [...notices] });
       terminal = true;
       eventSource.close();
       return;
     }
     const snapshot = toDurableGenerationSnapshot(payload);
+    (snapshot.notices ?? []).forEach((item) => {
+      if (!seenNotices.has(item)) {
+        seenNotices.add(item);
+        notices.push(item);
+      }
+    });
     steps = advanceGenerationSteps(steps, snapshot);
     if (snapshot.progress != null) progress = Math.max(progress ?? 0, snapshot.progress);
     snapshot.steps = steps;
     snapshot.progress = progress;
+    snapshot.notices = [...notices];
     latestSnapshot = snapshot;
     listener(snapshot);
     if (snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "cancelled") {
@@ -599,11 +637,11 @@ function subscribeDurableJobProgress(jobId, listener) {
     if (terminal) return;
     if (eventSource.readyState === transport.CLOSED) {
       terminal = true;
-      listener({ status: "failed", stage: "failed", progress: null, detail: null, error: "生成进度连接已关闭" });
+      listener({ status: "failed", stage: "failed", progress: null, detail: null, error: "生成进度连接已关闭", notices: [...notices] });
       return;
     }
     listener({ ...latestSnapshot, status: "running", stage: "reconnecting", progress, steps,
-      detail: "正在同步生成进度...", error: null });
+      notices: [...notices], detail: "正在同步生成进度...", error: null });
   };
 
   return () => {
@@ -830,6 +868,7 @@ function toProgressSnapshot(payload) {
       typeof payload.estimated_total_seconds === "number" ? payload.estimated_total_seconds : null,
     remainingSeconds: typeof payload.remaining_seconds === "number" ? payload.remaining_seconds : null,
     updatedAt: typeof payload.updated_at === "number" ? payload.updated_at : null,
+    notices: extractJobNotices(payload),
     steps: restoreGenerationSteps(payload),
   };
 }

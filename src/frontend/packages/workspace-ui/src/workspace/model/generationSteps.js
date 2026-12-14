@@ -20,6 +20,7 @@ const STEPS = [
 ];
 
 export function generationStageLabel(stage) {
+  if (stage === "reasoning_stepdown") return "调整思考深度重试";
   if (stage === "understand_frames") return "识别画面并生成概括";
   if (stage === "finalize_ai_summary") return "等待概括生成";
   if (stage === "ai_summary_completed") return "概括已生成";

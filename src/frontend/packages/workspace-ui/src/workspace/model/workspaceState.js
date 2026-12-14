@@ -437,6 +437,7 @@ export function createInitialWorkspaceState({storage=window.localStorage,ui={},p
     generationTasksByKey: {},
     generationProgress: null,
     generationSnapshot: null,
+    generationNotice: null,
     mindmapGenerationProgress: null,
     downloadingVideoKey: null,
     videoDownloadProgress: null,

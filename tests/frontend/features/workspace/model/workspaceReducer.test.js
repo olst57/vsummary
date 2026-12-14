@@ -547,4 +547,57 @@ describe("workspaceReducer completed video generation refresh", () => {
     expect(nextState.aiSummary).toEqual({ title: "Video 2" });
     expect(nextState.tools).toEqual({ aiSummary: { generated: false } });
   });
+
+  it("keeps reasoning stepdown generation notice visible after completion until dismissed", () => {
+    const noticeText = "输出超出长度上限被截断，已临时将思考强度从「高」降至「中」重试（不影响全局设置）";
+    const initial = {
+      ...createInitialWorkspaceState({}),
+      selectedSeriesId: "series-a",
+      selectedVideoId: "video-1",
+      selectedContextType: "video",
+    };
+
+    const duringStepdown = workspaceReducer(initial, {
+      type: "generation_progress_updated",
+      taskKey: "video:series-a:video-1",
+      mode: "video",
+      seriesId: "series-a",
+      videoId: "video-1",
+      jobId: "job-99",
+      progress: 70,
+      snapshot: {
+        status: "running",
+        sequence: 2,
+        stage: "reasoning_stepdown",
+        progress: 70,
+        detail: noticeText,
+        notices: [noticeText],
+      },
+    });
+    expect(duringStepdown.generationNotice?.message).toBe(noticeText);
+    expect(duringStepdown.generationSnapshot?.notices).toEqual([noticeText]);
+
+    const afterCompleted = workspaceReducer(duringStepdown, {
+      type: "generation_progress_updated",
+      taskKey: "video:series-a:video-1",
+      mode: "video",
+      seriesId: "series-a",
+      videoId: "video-1",
+      jobId: "job-99",
+      progress: 100,
+      snapshot: {
+        status: "completed",
+        sequence: 3,
+        stage: "complete",
+        progress: 100,
+        detail: "任务已完成",
+        notices: [],
+      },
+    });
+    expect(afterCompleted.generationSnapshot).toBeNull();
+    expect(afterCompleted.generationNotice?.message).toBe(noticeText);
+
+    const dismissed = workspaceReducer(afterCompleted, { type: "generation_notice_dismissed" });
+    expect(dismissed.generationNotice).toBeNull();
+  });
 });
