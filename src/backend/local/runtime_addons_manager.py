@@ -57,7 +57,7 @@ from backend.video_summary.infrastructure.runtime_capabilities import (
 logger = logging.getLogger(__name__)
 
 MANIFEST_ENV_VAR = "VSUMMARY_RUNTIME_ADDONS_MANIFEST"
-DEFAULT_MANIFEST_URL = "https://github.com/alpha03123/vsummary/releases/latest/download/runtime-addons-manifest.json"
+DEFAULT_MANIFEST_URL = "https://github.com/olst57/vsummary/releases/latest/download/runtime-addons-manifest.json"
 DEFAULT_GITHUB_MIRRORS = (
     "https://ghfast.top/",
     "https://gh-proxy.com/",
