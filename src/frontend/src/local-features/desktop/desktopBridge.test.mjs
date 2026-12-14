@@ -412,3 +412,20 @@ test("getCloseBehavior and setCloseBehavior forward valid modes and ignore inval
     { method: "DesktopBridge.SetCloseBehavior", args: ["tray"] },
   ]);
 });
+
+test("restartBackend invokes DesktopBridge.RestartBackend and degrades cleanly outside desktop", async () => {
+  const outside = await createDesktopBridge(undefined).restartBackend();
+  assert.equal(outside.ok, false);
+  assert.equal(outside.supported, false);
+
+  const { win, calls } = createFakeWindow({ callImpl: () => null });
+  const okResult = await createDesktopBridge(win).restartBackend();
+  assert.deepEqual(okResult, { ok: true, supported: true });
+  assert.deepEqual(calls, [{ method: "DesktopBridge.RestartBackend", args: [] }]);
+
+  const failing = createFakeWindow({ callImpl: () => Promise.reject(new Error("health check failed")) });
+  const errResult = await createDesktopBridge(failing.win).restartBackend();
+  assert.equal(errResult.ok, false);
+  assert.equal(errResult.supported, true);
+  assert.match(errResult.message, /health check failed/);
+});

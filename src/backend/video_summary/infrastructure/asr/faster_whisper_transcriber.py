@@ -10,12 +10,15 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import sys
 from pathlib import Path
 from typing import Callable
 
 from backend.video_summary.domain.models import Transcript, TranscriptSegment
+
+logger = logging.getLogger(__name__)
 
 _CUDA_DLL_HANDLES: list[object] = []
 _CUDA_DLL_DIRS_READY = False
@@ -62,6 +65,7 @@ class FasterWhisperTranscriber:
         resolved_device = _resolve_device(device)
         if resolved_device == "cuda":
             _ensure_windows_cuda_dll_dirs()
+        resolved_compute_type = _resolve_compute_type(compute_type, resolved_device)
 
         self.cache_identity = "|".join(
             [
@@ -69,7 +73,7 @@ class FasterWhisperTranscriber:
                 type(self).__qualname__,
                 str(model_size),
                 resolved_device,
-                compute_type,
+                resolved_compute_type,
                 transcription_mode,
                 language,
                 initial_prompt,
@@ -88,7 +92,7 @@ class FasterWhisperTranscriber:
         self._model = WhisperModel(
             model_size,
             device=resolved_device,
-            compute_type=compute_type,
+            compute_type=resolved_compute_type,
         )
 
     def transcribe(
@@ -118,16 +122,41 @@ class FasterWhisperTranscriber:
             包含语言与 `TranscriptSegment` 列表的领域 `Transcript`。
         """
         output_stem.parent.mkdir(parents=True, exist_ok=True)
+        detected_language, segments, total_duration = self._run_transcribe_pass(
+            audio_path,
+            vad_filter=True,
+            on_progress=on_progress,
+        )
+        if not segments and total_duration and total_duration > 0:
+            logger.warning(
+                "faster_whisper: VAD returned 0 speech segments for %.2fs audio (%s); retrying with vad_filter=False",
+                total_duration,
+                audio_path.name,
+            )
+            detected_language, segments, _ = self._run_transcribe_pass(
+                audio_path,
+                vad_filter=False,
+                on_progress=on_progress,
+            )
+        return Transcript(language=detected_language, segments=segments)
+
+    def _run_transcribe_pass(
+        self,
+        audio_path: Path,
+        *,
+        vad_filter: bool,
+        on_progress: Callable[[float], None] | None,
+    ) -> tuple[str, list[TranscriptSegment], float]:
         segments_iter, info = self._model.transcribe(
             str(audio_path),
             language=self._language,
-            vad_filter=True,
+            vad_filter=vad_filter,
             **self._decode_options,
         )
-        total_duration = getattr(info, "duration", None)
+        total_duration = float(getattr(info, "duration", 0.0) or 0.0)
         detected_language = getattr(info, "language", self._language) or self._configured_language
         normalize_chinese = detected_language == _CHINESE_LANGUAGE_CODE
-        segments = []
+        segments: list[TranscriptSegment] = []
         for segment in segments_iter:
             if not segment.text.strip():
                 continue
@@ -138,9 +167,9 @@ class FasterWhisperTranscriber:
                     text=self._normalize_segment_text(segment.text, normalize_chinese),
                 ),
             )
-            if on_progress is not None and total_duration:
-                on_progress(float(segment.end) / float(total_duration))
-        return Transcript(language=detected_language, segments=segments)
+            if on_progress is not None and total_duration > 0:
+                on_progress(float(segment.end) / total_duration)
+        return detected_language, segments, total_duration
 
     def _normalize_segment_text(self, text: str, normalize_chinese: bool) -> str:
         normalized = text.strip()
@@ -162,16 +191,45 @@ def _load_chinese_simplifier() -> Callable[[str], str]:
 def _resolve_device(device: str) -> str:
     """把 settings 中的设备字符串归一化为 faster-whisper 接受的 `cuda` / `cpu`。
 
-    `auto` 时调用 `nvidia-smi` 探测 NVIDIA runtime 是否可用；`gpu` / `cuda`
+    `auto` 时要求同时满足 NVIDIA 驱动可用且本地 CUDA 运行库就绪（避免仅安装
+    `asr-cpu` 时在 N 卡机器上误选 `cuda` 触发缺 DLL 崩溃）；`gpu` / `cuda`
     时强制要求可用，否则抛 `RuntimeError`；其余值一律回落为 `cpu`。
     """
     if device == "auto":
-        return "cuda" if _is_nvidia_gpu_available() else "cpu"
+        if _is_nvidia_gpu_available() and _has_cuda_runtime_for_whisper():
+            return "cuda"
+        return "cpu"
     if device in {"gpu", "cuda"}:
         if not _is_nvidia_gpu_available():
             raise RuntimeError("GPU mode requested, but NVIDIA runtime is not available.")
         return "cuda"
     return "cpu"
+
+
+def _resolve_compute_type(compute_type: str, resolved_device: str) -> str:
+    """按解析后的设备为 `default` / `auto` 或不兼容精度选择安全计算类型。"""
+    normalized = (compute_type or "").strip().lower()
+    if resolved_device == "cuda":
+        if normalized in {"", "default", "auto"}:
+            return "float16"
+        return compute_type
+    if normalized in {"", "default", "auto", "float16"}:
+        return "int8"
+    return compute_type
+
+
+def _has_cuda_runtime_for_whisper() -> bool:
+    """检查当前 Python 进程是否具备 CTranslate2 CUDA 转写所需的动态库与设备。"""
+    if sys.platform == "win32":
+        if not _discover_nvidia_bin_dirs():
+            return False
+        _ensure_windows_cuda_dll_dirs()
+    try:
+        import ctranslate2
+
+        return int(ctranslate2.get_cuda_device_count()) > 0
+    except Exception:
+        return False
 
 
 def _is_nvidia_gpu_available() -> bool:

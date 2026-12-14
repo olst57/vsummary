@@ -35,6 +35,8 @@ type DesktopBridge struct {
 	ConsumePendingDrop func() *PendingFileDrop
 	// RequestUpdateExitFn is wired by main.go to shell.App.QuitForUpdate.
 	RequestUpdateExitFn func(delay time.Duration) error
+	// RestartBackendFn is wired by main.go to shell.App.RestartBackend.
+	RestartBackendFn func() error
 	// GetCloseBehaviorFn / SetCloseBehaviorFn are wired by main.go to shell.App.
 	GetCloseBehaviorFn func() string
 	SetCloseBehaviorFn func(behavior string) (string, error)
@@ -230,6 +232,15 @@ func (b *DesktopBridge) RequestUpdateExit(delaySeconds int) error {
 		return errors.New("request update exit is not configured")
 	}
 	return b.RequestUpdateExitFn(time.Duration(delaySeconds) * time.Second)
+}
+
+// RestartBackend gracefully restarts the supervised Python backend without
+// closing the desktop window so newly installed/removed runtime addons take effect.
+func (b *DesktopBridge) RestartBackend() error {
+	if b.RestartBackendFn == nil {
+		return errors.New("restart backend is not configured")
+	}
+	return b.RestartBackendFn()
 }
 
 // GetCloseBehavior returns the active window-close behavior ("tray" or "quit").

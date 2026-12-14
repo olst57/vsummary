@@ -117,6 +117,12 @@ export function WorkspaceSettingsPanel({
   onCancelFasterWhisperModelDownload,
   onDownloadRagModel,
   onCancelRagModelDownload,
+  onLoadRuntimeAddons,
+  onInstallRuntimeAddon,
+  onCancelRuntimeAddonInstall,
+  onUninstallRuntimeAddon,
+  onSubscribeRuntimeAddonProgress,
+  onRestartRuntimeBackend,
   onCheckApplicationUpdate,
   onScheduleApplicationUpdate,
   onSelectLegacyMigrationSource,
@@ -161,6 +167,16 @@ export function WorkspaceSettingsPanel({
   });
   const [showUpdateConfirm, setShowUpdateConfirm] = useState(false);
   const [restartCountdown, setRestartCountdown] = useState(null);
+  const [runtimeAddonsState, setRuntimeAddonsState] = useState({
+    loading: false,
+    data: null,
+    error: null,
+    mutatingId: null,
+    restarting: false,
+    restartError: null,
+    actionNotice: null,
+  });
+  const addonUnsubscribersRef = useRef(new Map());
 
   const contentScrollerRef = useRef(null);
   const resetConfirmRef = useRef(null);
@@ -210,14 +226,307 @@ export function WorkspaceSettingsPanel({
 
   const onCheckApplicationUpdateRef = useRef(onCheckApplicationUpdate);
   onCheckApplicationUpdateRef.current = onCheckApplicationUpdate;
+  const onLoadRuntimeAddonsRef = useRef(onLoadRuntimeAddons);
+  onLoadRuntimeAddonsRef.current = onLoadRuntimeAddons;
+  const onSubscribeRuntimeAddonProgressRef = useRef(onSubscribeRuntimeAddonProgress);
+  onSubscribeRuntimeAddonProgressRef.current = onSubscribeRuntimeAddonProgress;
   const panelMountedRef = useRef(true);
 
   useEffect(() => {
     panelMountedRef.current = true;
     return () => {
       panelMountedRef.current = false;
+      for (const unsubscribe of addonUnsubscribersRef.current.values()) {
+        try {
+          unsubscribe?.();
+        } catch {
+          // Best-effort SSE cleanup on panel unmount.
+        }
+      }
+      addonUnsubscribersRef.current.clear();
     };
   }, []);
+
+  const loadRuntimeAddonsList = useCallback(async ({ refresh = false } = {}) => {
+    const loader = onLoadRuntimeAddonsRef.current;
+    if (typeof loader !== "function") {
+      return null;
+    }
+    setRuntimeAddonsState((current) => ({
+      ...current,
+      loading: true,
+      error: null,
+    }));
+    try {
+      const data = await loader({ refresh });
+      if (!panelMountedRef.current) {
+        return null;
+      }
+      setRuntimeAddonsState((current) => ({
+        ...current,
+        loading: false,
+        data,
+        error: null,
+      }));
+      return data;
+    } catch (error) {
+      if (!panelMountedRef.current) {
+        return null;
+      }
+      setRuntimeAddonsState((current) => ({
+        ...current,
+        loading: false,
+        error: error instanceof Error ? error.message : "加载运行时扩展列表失败",
+      }));
+      return null;
+    }
+  }, []);
+
+  const attachRuntimeAddonStream = useCallback(
+    (addonId) => {
+      const subscribe = onSubscribeRuntimeAddonProgressRef.current;
+      if (typeof subscribe !== "function" || addonUnsubscribersRef.current.has(addonId)) {
+        return;
+      }
+      const unsubscribe = subscribe(addonId, (snapshot) => {
+        if (!panelMountedRef.current) {
+          return;
+        }
+        setRuntimeAddonsState((current) => {
+          if (!current.data?.addons) {
+            return current;
+          }
+          return {
+            ...current,
+            data: {
+              ...current.data,
+              addons: current.data.addons.map((addon) =>
+                addon.id === addonId
+                  ? {
+                      ...addon,
+                      taskStatus: snapshot.status,
+                      taskStage: snapshot.stage ?? addon.taskStage,
+                      progress:
+                        typeof snapshot.progress === "number" ? snapshot.progress : addon.progress,
+                      detail: snapshot.detail ?? addon.detail,
+                      error: snapshot.error ?? null,
+                    }
+                  : addon,
+              ),
+            },
+          };
+        });
+        if (["completed", "failed", "cancelled"].includes(snapshot.status)) {
+          const closer = addonUnsubscribersRef.current.get(addonId);
+          addonUnsubscribersRef.current.delete(addonId);
+          try {
+            closer?.();
+          } catch {
+            // Ignore stream cleanup errors.
+          }
+          void loadRuntimeAddonsList({ refresh: false });
+        }
+      });
+      addonUnsubscribersRef.current.set(addonId, unsubscribe);
+    },
+    [loadRuntimeAddonsList],
+  );
+
+  useEffect(() => {
+    void loadRuntimeAddonsList({ refresh: false });
+  }, [loadRuntimeAddonsList]);
+
+  useEffect(() => {
+    const addons = runtimeAddonsState.data?.addons;
+    if (!Array.isArray(addons)) {
+      return;
+    }
+    for (const addon of addons) {
+      if (addon.taskStatus === "running" || addon.taskStatus === "cancelling") {
+        attachRuntimeAddonStream(addon.id);
+      }
+    }
+  }, [runtimeAddonsState.data?.addons, attachRuntimeAddonStream]);
+
+  const handleInstallRuntimeAddon = useCallback(
+    async (addonId) => {
+      if (typeof onInstallRuntimeAddon !== "function") {
+        return;
+      }
+      setRuntimeAddonsState((current) => ({
+        ...current,
+        mutatingId: addonId,
+        actionNotice: null,
+        error: null,
+      }));
+      try {
+        await onInstallRuntimeAddon(addonId);
+        if (!panelMountedRef.current) {
+          return;
+        }
+        setRuntimeAddonsState((current) => ({
+          ...current,
+          mutatingId: null,
+          data: current.data
+            ? {
+                ...current.data,
+                addons: current.data.addons.map((addon) =>
+                  addon.id === addonId
+                    ? {
+                        ...addon,
+                        taskStatus: "running",
+                        taskStage: "prepare",
+                        progress: 0,
+                        detail: "正在启动下载...",
+                        error: null,
+                      }
+                    : addon,
+                ),
+              }
+            : current.data,
+        }));
+        attachRuntimeAddonStream(addonId);
+      } catch (error) {
+        if (!panelMountedRef.current) {
+          return;
+        }
+        setRuntimeAddonsState((current) => ({
+          ...current,
+          mutatingId: null,
+          actionNotice: {
+            tone: "danger",
+            message: error instanceof Error ? error.message : "启动扩展安装失败",
+          },
+        }));
+      }
+    },
+    [onInstallRuntimeAddon, attachRuntimeAddonStream],
+  );
+
+  const handleCancelRuntimeAddonInstall = useCallback(
+    async (addonId) => {
+      if (typeof onCancelRuntimeAddonInstall !== "function") {
+        return;
+      }
+      setRuntimeAddonsState((current) => ({
+        ...current,
+        mutatingId: addonId,
+      }));
+      try {
+        await onCancelRuntimeAddonInstall(addonId);
+        if (!panelMountedRef.current) {
+          return;
+        }
+        setRuntimeAddonsState((current) => ({
+          ...current,
+          mutatingId: null,
+          data: current.data
+            ? {
+                ...current.data,
+                addons: current.data.addons.map((addon) =>
+                  addon.id === addonId
+                    ? { ...addon, taskStatus: "cancelling", detail: "正在取消下载..." }
+                    : addon,
+                ),
+              }
+            : current.data,
+        }));
+      } catch (error) {
+        if (!panelMountedRef.current) {
+          return;
+        }
+        setRuntimeAddonsState((current) => ({
+          ...current,
+          mutatingId: null,
+          actionNotice: {
+            tone: "danger",
+            message: error instanceof Error ? error.message : "取消扩展下载失败",
+          },
+        }));
+      }
+    },
+    [onCancelRuntimeAddonInstall],
+  );
+
+  const handleUninstallRuntimeAddon = useCallback(
+    async (addonId) => {
+      if (typeof onUninstallRuntimeAddon !== "function") {
+        return;
+      }
+      setRuntimeAddonsState((current) => ({
+        ...current,
+        mutatingId: addonId,
+        actionNotice: null,
+      }));
+      try {
+        const result = await onUninstallRuntimeAddon(addonId);
+        if (!panelMountedRef.current) {
+          return;
+        }
+        setRuntimeAddonsState((current) => ({
+          ...current,
+          mutatingId: null,
+          actionNotice: result?.message ? { tone: "info", message: result.message } : null,
+        }));
+        await loadRuntimeAddonsList({ refresh: false });
+      } catch (error) {
+        if (!panelMountedRef.current) {
+          return;
+        }
+        setRuntimeAddonsState((current) => ({
+          ...current,
+          mutatingId: null,
+          actionNotice: {
+            tone: "danger",
+            message: error instanceof Error ? error.message : "卸载扩展失败",
+          },
+        }));
+      }
+    },
+    [onUninstallRuntimeAddon, loadRuntimeAddonsList],
+  );
+
+  const handleRestartRuntimeBackend = useCallback(async () => {
+    if (typeof onRestartRuntimeBackend !== "function") {
+      return;
+    }
+    setRuntimeAddonsState((current) => ({
+      ...current,
+      restarting: true,
+      restartError: null,
+      actionNotice: null,
+    }));
+    try {
+      const result = await onRestartRuntimeBackend();
+      if (!panelMountedRef.current) {
+        return;
+      }
+      if (!result?.ok) {
+        setRuntimeAddonsState((current) => ({
+          ...current,
+          restarting: false,
+          restartError: result?.message || "后台服务重启失败，请手动重启应用。",
+        }));
+        return;
+      }
+      setRuntimeAddonsState((current) => ({
+        ...current,
+        restarting: false,
+        restartError: null,
+        actionNotice: { tone: "success", message: "后台服务已重启，新的本地运行环境已生效。" },
+      }));
+      await loadRuntimeAddonsList({ refresh: false });
+    } catch (error) {
+      if (!panelMountedRef.current) {
+        return;
+      }
+      setRuntimeAddonsState((current) => ({
+        ...current,
+        restarting: false,
+        restartError: error instanceof Error ? error.message : "后台服务重启失败，请手动重启应用。",
+      }));
+    }
+  }, [onRestartRuntimeBackend, loadRuntimeAddonsList]);
 
   const checkApplicationUpdate = useCallback(async () => {
     const checkFn = onCheckApplicationUpdateRef.current;
@@ -442,9 +751,17 @@ export function WorkspaceSettingsPanel({
           ? modelDownloadProgress
           : null;
 
+  const hasActiveAddonInstall = Boolean(
+    runtimeAddonsState.data?.addons?.some(
+      (addon) => addon.taskStatus === "running" || addon.taskStatus === "cancelling",
+    ),
+  );
+  const hasAddonRestartPending = Boolean(runtimeAddonsState.data?.restartRequired);
+
   const hasActiveRuntimeDownload =
     activeModelDownloadEntries.length > 0 ||
     Boolean(downloadingRagModelKey) ||
+    hasActiveAddonInstall ||
     fasterWhisperModels.some(
       (model) => model.status === "running" || model.status === "cancelling",
     ) ||
@@ -476,9 +793,15 @@ export function WorkspaceSettingsPanel({
       return null;
     }
     if (tabId === "runtime") {
-      return hasActiveRuntimeDownload ? (
-        <span className="h-2 w-2 animate-pulse rounded-full bg-accent" aria-label="模型下载中" />
-      ) : null;
+      if (hasActiveRuntimeDownload) {
+        return (
+          <span className="h-2 w-2 animate-pulse rounded-full bg-accent" aria-label="模型或扩展下载中" />
+        );
+      }
+      if (hasAddonRestartPending) {
+        return <span className="h-2 w-2 rounded-full bg-warning" aria-label="运行环境待重启生效" />;
+      }
+      return null;
     }
     if (tabId === "system") {
       return ["available", "applying", "completed"].includes(applicationUpdate.status) ? (
@@ -632,6 +955,14 @@ export function WorkspaceSettingsPanel({
                 onDownloadFasterWhisperModel={onDownloadFasterWhisperModel}
                 onDownloadRagModel={onDownloadRagModel}
                 onCancelRagModelDownload={onCancelRagModelDownload}
+                isDesktopRuntime={isDesktopRuntime}
+                runtimeAddonsState={runtimeAddonsState}
+                canManageRuntimeAddons={typeof onLoadRuntimeAddons === "function"}
+                onRefreshRuntimeAddons={() => void loadRuntimeAddonsList({ refresh: true })}
+                onInstallRuntimeAddon={handleInstallRuntimeAddon}
+                onCancelRuntimeAddonInstall={handleCancelRuntimeAddonInstall}
+                onUninstallRuntimeAddon={handleUninstallRuntimeAddon}
+                onRestartRuntimeBackend={handleRestartRuntimeBackend}
                 onNavigate={navigateTo}
                 onCommitFields={commitFields}
               />
@@ -724,6 +1055,7 @@ export function WorkspaceSettingsPanel({
                 ragAdvancedProps={{
                   ui,
                   ragModels,
+                  runtimeCapabilities,
                   fastembedAvailable,
                   gpuEmbeddingAvailable,
                   unavailableReason,
@@ -766,6 +1098,14 @@ export function WorkspaceSettingsPanel({
                 onCancelFasterWhisperModelDownload={onCancelFasterWhisperModelDownload}
                 onDownloadRagModel={onDownloadRagModel}
                 onCancelRagModelDownload={onCancelRagModelDownload}
+                isDesktopRuntime={isDesktopRuntime}
+                runtimeAddonsState={runtimeAddonsState}
+                canManageRuntimeAddons={typeof onLoadRuntimeAddons === "function"}
+                onRefreshRuntimeAddons={() => void loadRuntimeAddonsList({ refresh: true })}
+                onInstallRuntimeAddon={handleInstallRuntimeAddon}
+                onCancelRuntimeAddonInstall={handleCancelRuntimeAddonInstall}
+                onUninstallRuntimeAddon={handleUninstallRuntimeAddon}
+                onRestartRuntimeBackend={handleRestartRuntimeBackend}
                 onNavigate={navigateTo}
                 onCommitFields={commitFields}
               />

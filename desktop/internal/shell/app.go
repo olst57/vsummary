@@ -92,6 +92,13 @@ type App struct {
 	// detachPage is a test seam; nil hides the window and navigates WebView2 to blank HTML.
 	detachPage func()
 
+	// restarting serializes RestartBackend calls so concurrent clicks cannot
+	// tear down and spawn overlapping supervisors.
+	restarting atomic.Bool
+	// startBackendFn / waitHealthyFn are test seams for RestartBackend.
+	startBackendFn func() error
+	waitHealthyFn  func(time.Duration) error
+
 	// WebView2 guard seams: nil means the production implementation.
 	webViewAvailable  func() bool
 	showWebViewDialog func(WebViewGuide) WebViewAction
@@ -1023,6 +1030,55 @@ func (a *App) shutdownBackend(grace time.Duration) {
 		return
 	}
 	a.Shutdown(grace)
+}
+
+func (a *App) runStartBackend() error {
+	if a.startBackendFn != nil {
+		return a.startBackendFn()
+	}
+	return a.startBackend()
+}
+
+func (a *App) runWaitHealthy(timeout time.Duration) error {
+	if a.waitHealthyFn != nil {
+		return a.waitHealthyFn(timeout)
+	}
+	return a.waitHealthy(timeout)
+}
+
+// RestartBackend gracefully stops the supervised Python backend (and its
+// managed MySQL) and starts a fresh instance on the same port without closing
+// the window. Newly installed or uninstalled runtime addons take effect when
+// the new backend initializes.
+func (a *App) RestartBackend() error {
+	if a.quitting.Load() {
+		return errors.New("application is quitting")
+	}
+	if !a.opts.LaunchBackend {
+		return errors.New("backend restart is only available in managed desktop mode")
+	}
+	if !a.restarting.CompareAndSwap(false, true) {
+		return errors.New("backend restart is already in progress")
+	}
+	defer a.restarting.Store(false)
+
+	started := time.Now()
+	a.opts.Log.Printf("restart-backend: requested")
+	a.shutdownBackend(10 * time.Second)
+	if a.quitting.Load() {
+		return errors.New("application is quitting")
+	}
+	if err := a.runStartBackend(); err != nil {
+		a.opts.Log.Printf("restart-backend: start failed: %v", err)
+		return fmt.Errorf("restart backend start: %w", err)
+	}
+	if err := a.runWaitHealthy(45 * time.Second); err != nil {
+		a.opts.Log.Printf("restart-backend: health check failed: %v", err)
+		a.logBackendFailureTail(30)
+		return fmt.Errorf("restart backend health check: %w", err)
+	}
+	a.opts.Log.Printf("restart-backend: ready in %s", time.Since(started).Round(time.Millisecond))
+	return nil
 }
 
 func (a *App) quitApplication() {

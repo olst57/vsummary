@@ -50,8 +50,11 @@ function isCancelledDownloadStatus(payload) {
 }
 
 function canLoadLocalAsrModels(provider, runtimeCapabilities) {
+  const fasterWhisperDisabled =
+    runtimeCapabilities?.fasterWhisperAvailable === false
+    || runtimeCapabilities?.faster_whisper_available === false;
   return provider !== "aliyun_bailian" && (
-    provider !== "faster_whisper" || runtimeCapabilities?.fasterWhisperAvailable !== false
+    provider !== "faster_whisper" || !fasterWhisperDisabled
   );
 }
 
@@ -60,7 +63,7 @@ function scheduleFailureClear(dispatch, action) {
 }
 
 export function createWorkspaceSettingsActions({ state, dispatch, api, coreApi }) {
-const {cancelRagModelDownload,cancelFasterWhisperModelDownload,discoverProviderModels,downloadFasterWhisperModel,downloadRagModel,loadApplicationUpdateStatus,loadAsrApiKey,loadRagEmbeddingApiKey,loadRagRerankApiKey,loadFasterWhisperModels,loadOpenaiApiKey,loadRagModels,testAsrSettings,testRagEmbeddingSettings,testRagRerankSettings,testProviderSettings,updateProviderSettings,updateWorkspaceSettings,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun}=api;
+const {cancelRagModelDownload,cancelFasterWhisperModelDownload,discoverProviderModels,downloadFasterWhisperModel,downloadRagModel,loadApplicationUpdateStatus,loadAsrApiKey,loadRagEmbeddingApiKey,loadRagRerankApiKey,loadFasterWhisperModels,loadOpenaiApiKey,loadRagModels,loadWorkspaceSettings,loadRuntimeAddons,installRuntimeAddon,cancelRuntimeAddonInstall,uninstallRuntimeAddon,subscribeRuntimeAddonProgress,restartDesktopBackend,testAsrSettings,testRagEmbeddingSettings,testRagRerankSettings,testProviderSettings,updateProviderSettings,updateWorkspaceSettings,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun}=api;
 const {subscribeDurableJobProgress}=coreApi;
 const resetUiSettings=()=>({...defaultLocalUiSettings});
   const currentAsrProvider = () => state.ui.asrProvider || "faster_whisper";
@@ -91,6 +94,72 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
 
   async function onScheduleApplicationUpdate() {
     return scheduleApplicationUpdate();
+  }
+
+  async function onLoadRuntimeAddons(options) {
+    if (typeof loadRuntimeAddons !== "function") {
+      return null;
+    }
+    return loadRuntimeAddons(options);
+  }
+
+  async function onInstallRuntimeAddon(addonId) {
+    if (typeof installRuntimeAddon !== "function") {
+      throw new Error("运行时扩展安装接口不可用");
+    }
+    return installRuntimeAddon(addonId);
+  }
+
+  async function onCancelRuntimeAddonInstall(addonId) {
+    if (typeof cancelRuntimeAddonInstall !== "function") {
+      throw new Error("运行时扩展取消接口不可用");
+    }
+    return cancelRuntimeAddonInstall(addonId);
+  }
+
+  async function onUninstallRuntimeAddon(addonId) {
+    if (typeof uninstallRuntimeAddon !== "function") {
+      throw new Error("运行时扩展卸载接口不可用");
+    }
+    return uninstallRuntimeAddon(addonId);
+  }
+
+  function onSubscribeRuntimeAddonProgress(addonId, listener) {
+    if (typeof subscribeRuntimeAddonProgress !== "function") {
+      return () => {};
+    }
+    return subscribeRuntimeAddonProgress(addonId, listener);
+  }
+
+  async function onRestartRuntimeBackend() {
+    if (typeof restartDesktopBackend !== "function") {
+      return { ok: false, supported: false, message: "仅桌面端支持一键重启后台服务，请手动重启本地服务以生效。" };
+    }
+    const result = await restartDesktopBackend();
+    if (!result?.ok) {
+      return result;
+    }
+    try {
+      if (typeof loadWorkspaceSettings === "function") {
+        const refreshed = await loadWorkspaceSettings();
+        dispatch({
+          type: "workspace_settings_loaded",
+          preserveDrafts: true,
+          settings: refreshed,
+        });
+        if (canLoadLocalAsrModels(refreshed.asrProvider, refreshed.runtimeCapabilities)) {
+          const asrModels = await loadFasterWhisperModels(refreshed.asrProvider);
+          dispatch({ type: "faster_whisper_models_loaded", models: asrModels });
+        }
+      }
+      if (typeof loadRagModels === "function") {
+        const rag = await loadRagModels();
+        dispatch({ type: "rag_models_loaded", models: rag });
+      }
+    } catch {
+      // Restart succeeded; individual refresh errors will recover on next fetch.
+    }
+    return result;
   }
 
   function onChangeProviderUsageRange(range) {
@@ -863,6 +932,12 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     onCancelFasterWhisperModelDownload,
     onDownloadRagModel,
     onCancelRagModelDownload,
+    onLoadRuntimeAddons,
+    onInstallRuntimeAddon,
+    onCancelRuntimeAddonInstall,
+    onUninstallRuntimeAddon,
+    onSubscribeRuntimeAddonProgress,
+    onRestartRuntimeBackend,
   };
 }
 

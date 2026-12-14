@@ -498,8 +498,12 @@ class SettingsService:
         )
         if normalized_rerank_provider is not None and normalized_rerank_provider not in {"fastembed", "api"}:
             raise SettingsValidationError(f"unsupported rag rerank provider '{normalized_rerank_provider}'")
-        if (
+        uses_local_fastembed = (
             (normalized_embedding_provider or "fastembed") == "fastembed"
+            or (rag_rerank_enabled and (normalized_rerank_provider or "fastembed") == "fastembed")
+        )
+        if (
+            uses_local_fastembed
             and normalized_embedding_device in {"gpu", "cuda"}
             and not capabilities.gpu_embedding_available
         ):

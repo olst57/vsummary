@@ -35,6 +35,12 @@ export function LocalSettingsPanel({page}){const {shell:{state,ui},generation,ac
                   onCancelFasterWhisperModelDownload={actions.cancelFasterWhisperModelDownload}
                   onDownloadRagModel={actions.downloadRagModel}
                   onCancelRagModelDownload={actions.cancelRagModelDownload}
+                  onLoadRuntimeAddons={actions.loadRuntimeAddons}
+                  onInstallRuntimeAddon={actions.installRuntimeAddon}
+                  onCancelRuntimeAddonInstall={actions.cancelRuntimeAddonInstall}
+                  onUninstallRuntimeAddon={actions.uninstallRuntimeAddon}
+                  onSubscribeRuntimeAddonProgress={actions.subscribeRuntimeAddonProgress}
+                  onRestartRuntimeBackend={actions.restartRuntimeBackend}
                   onCheckApplicationUpdate={actions.checkApplicationUpdate}
                   onScheduleApplicationUpdate={actions.scheduleApplicationUpdate}
                   onSelectLegacyMigrationSource={actions.selectLegacyMigrationSource}

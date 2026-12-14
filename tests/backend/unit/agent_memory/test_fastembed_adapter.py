@@ -90,6 +90,67 @@ class FastEmbedEmbeddingTests(unittest.TestCase):
                     [str(package_dirs[0]), str(package_dirs[1]), str(system_cuda_dir)],
                 )
 
+    def test_resolve_fastembed_device_auto_prefers_gpu_when_cuda_provider_available(self) -> None:
+        with patch("onnxruntime.get_available_providers", return_value=["CUDAExecutionProvider", "CPUExecutionProvider"]):
+            self.assertEqual(fastembed_adapter.resolve_fastembed_device("auto"), "gpu")
+        with patch("onnxruntime.get_available_providers", return_value=["CPUExecutionProvider"]):
+            self.assertEqual(fastembed_adapter.resolve_fastembed_device("auto"), "cpu")
+
+    def test_iter_cuda_dll_dirs_discovers_addon_sys_path_nvidia_bins(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            addon_site = Path(temp_dir) / "addons" / "rag-gpu-cu12" / "site-packages"
+            cublas_bin = addon_site / "nvidia" / "cublas" / "bin"
+            cudnn_bin = addon_site / "nvidia" / "cudnn" / "bin"
+            cublas_bin.mkdir(parents=True)
+            cudnn_bin.mkdir(parents=True)
+
+            with patch.object(fastembed_adapter.sys, "path", [str(addon_site)]):
+                found = [path.resolve() for path in fastembed_adapter._iter_python_environment_cuda_dll_dirs()]
+
+            self.assertIn(cublas_bin.resolve(), found)
+            self.assertIn(cudnn_bin.resolve(), found)
+
+    def test_bge_reranker_gpu_prepares_cuda_and_validates_provider(self) -> None:
+        from backend.video_summary.infrastructure.rag.agent_memory import pinpoint
+
+        created: list[dict] = []
+
+        class _FakeTextCrossEncoder:
+            def __init__(self, *, model_name: str, cache_dir=None, providers=None, **kwargs) -> None:
+                created.append({"model_name": model_name, "cache_dir": cache_dir, "providers": providers, "kwargs": kwargs})
+                self.model = _FakeFastEmbedInnerModel(["CUDAExecutionProvider", "CPUExecutionProvider"])
+
+            def rerank(self, query: str, documents: list[str]):
+                del query
+                return [float(i + 1) for i in range(len(documents))]
+
+        with (
+            patch("onnxruntime.get_available_providers", return_value=["CUDAExecutionProvider", "CPUExecutionProvider"]),
+            patch.object(pinpoint, "_load_text_cross_encoder_cls", return_value=_FakeTextCrossEncoder),
+            patch.object(fastembed_adapter, "prepare_cuda_runtime") as prepare,
+        ):
+            reranker = pinpoint.BGEReranker(device="auto")
+            model = reranker._model
+            self.assertIsNotNone(model)
+
+        self.assertEqual(created[-1]["providers"], ["CUDAExecutionProvider"])
+        self.assertNotIn("cuda", created[-1]["kwargs"])
+        prepare.assert_called_once_with()
+
+    def test_bge_reranker_gpu_rejects_missing_cuda_provider(self) -> None:
+        from backend.video_summary.infrastructure.rag.agent_memory import pinpoint
+
+        with (
+            patch("onnxruntime.get_available_providers", return_value=["CPUExecutionProvider"]),
+            patch.object(pinpoint, "_load_text_cross_encoder_cls") as load_cls,
+        ):
+            reranker = pinpoint.BGEReranker(device="gpu")
+            with self.assertRaises(UserVisibleError) as caught:
+                _ = reranker._model
+
+        self.assertEqual(caught.exception.code, "rag_cuda_unavailable")
+        load_cls.assert_not_called()
+
 
 class _FakeTextEmbedding:
     created = []

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { WorkspaceSettingsPanel } from "../../src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel";
 import { normalizeUiSettings } from "../../src/frontend/src/local-features/workspace/model/localUiNormalizer";
@@ -338,5 +338,234 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
 
     expect(firstCheck).toHaveBeenCalledTimes(1);
     expect(secondCheck).not.toHaveBeenCalled();
+  });
+
+  it("wires Phase 2 runtime addon install, SSE progress, restart banner, and two-step uninstall", async () => {
+    let progressListener = null;
+    const onLoadRuntimeAddons = vi
+      .fn()
+      .mockResolvedValueOnce({
+        pythonAbi: "cp311-win_amd64",
+        addonsDir: "D:\\VSummary\\addons\\cp311-win_amd64",
+        manifestSource: "remote",
+        manifestError: null,
+        restartRequired: false,
+        pendingDelete: [],
+        addons: [
+          {
+            id: "rag-cpu",
+            name: "本地知识检索运行时 (CPU)",
+            description: "FastEmbed 向量化与 BGE 重排",
+            version: "1.0.0",
+            installedVersion: null,
+            accelerator: "cpu",
+            minDriver: null,
+            sizeBytes: 85_000_000,
+            provides: ["fastembed", "onnxruntime"],
+            conflicts: [],
+            installed: false,
+            active: false,
+            builtin: false,
+            pendingDelete: false,
+            restartRequired: false,
+            downloadAvailable: true,
+            hardwareSupported: true,
+            hardwareReason: null,
+            recommended: true,
+            taskStatus: "idle",
+            taskStage: null,
+            progress: null,
+            detail: null,
+            error: null,
+          },
+          {
+            id: "asr-gpu-cu12",
+            name: "本地语音转写加速运行时 (NVIDIA CUDA 12)",
+            description: "Faster-Whisper NVIDIA GPU 加速",
+            version: "1.0.0",
+            installedVersion: null,
+            accelerator: "nvidia",
+            minDriver: "525.60",
+            sizeBytes: 460_000_000,
+            provides: ["faster_whisper", "nvidia.cublas"],
+            conflicts: ["asr-cpu"],
+            installed: false,
+            active: false,
+            builtin: false,
+            pendingDelete: false,
+            restartRequired: false,
+            downloadAvailable: true,
+            hardwareSupported: false,
+            hardwareReason: "未检测到可用 NVIDIA 显卡或 CUDA 驱动。",
+            recommended: false,
+            taskStatus: "idle",
+            taskStage: null,
+            progress: null,
+            detail: null,
+            error: null,
+          },
+        ],
+      })
+      .mockResolvedValue({
+        pythonAbi: "cp311-win_amd64",
+        addonsDir: "D:\\VSummary\\addons\\cp311-win_amd64",
+        manifestSource: "remote",
+        manifestError: null,
+        restartRequired: true,
+        pendingDelete: [],
+        addons: [
+          {
+            id: "rag-cpu",
+            name: "本地知识检索运行时 (CPU)",
+            description: "FastEmbed 向量化与 BGE 重排",
+            version: "1.0.0",
+            installedVersion: "1.0.0",
+            accelerator: "cpu",
+            minDriver: null,
+            sizeBytes: 85_000_000,
+            provides: ["fastembed", "onnxruntime"],
+            conflicts: [],
+            installed: true,
+            active: false,
+            builtin: false,
+            pendingDelete: false,
+            restartRequired: true,
+            downloadAvailable: true,
+            hardwareSupported: true,
+            hardwareReason: null,
+            recommended: false,
+            taskStatus: "completed",
+            taskStage: "completed",
+            progress: 100,
+            detail: "安装完成",
+            error: null,
+          },
+        ],
+      });
+
+    const onInstallRuntimeAddon = vi.fn().mockResolvedValue({ addon_id: "rag-cpu", status: "running" });
+    const onCancelRuntimeAddonInstall = vi.fn().mockResolvedValue({ addon_id: "rag-cpu", status: "cancelling" });
+    const onUninstallRuntimeAddon = vi.fn().mockResolvedValue({
+      addon_id: "rag-cpu",
+      uninstalled: true,
+      pending_delete: false,
+      restart_required: false,
+      message: "已卸载并清理磁盘空间。",
+    });
+    const onSubscribeRuntimeAddonProgress = vi.fn((_addonId, listener) => {
+      progressListener = listener;
+      return vi.fn();
+    });
+    const onRestartRuntimeBackend = vi.fn().mockResolvedValue({ ok: true, supported: true });
+
+    renderPanel({
+      initialTab: "runtime",
+      uiOverrides: {
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "unknown",
+          fasterWhisperAvailable: false,
+          gpuEmbeddingAvailable: false,
+          fastembedAvailable: false,
+          onnxruntimeAvailable: false,
+          unavailableReason: "cloud-lite",
+        },
+      },
+      props: {
+        onLoadRuntimeAddons,
+        onInstallRuntimeAddon,
+        onCancelRuntimeAddonInstall,
+        onUninstallRuntimeAddon,
+        onSubscribeRuntimeAddonProgress,
+        onRestartRuntimeBackend,
+      },
+    });
+
+    expect(await screen.findByText("cp311-win_amd64")).toBeInTheDocument();
+    expect(screen.getByText("未检测到可用 NVIDIA 显卡或 CUDA 驱动。")).toBeInTheDocument();
+
+    const installButtons = screen.getAllByRole("button", { name: "一键安装" });
+    expect(installButtons[0]).toBeEnabled();
+    expect(installButtons[1]).toBeDisabled();
+
+    fireEvent.click(installButtons[0]);
+    expect(onInstallRuntimeAddon).toHaveBeenCalledWith("rag-cpu");
+
+    await waitFor(() => {
+      expect(onSubscribeRuntimeAddonProgress).toHaveBeenCalledWith("rag-cpu", expect.any(Function));
+    });
+
+    act(() => {
+      progressListener({ status: "running", stage: "download", progress: 45, detail: "正在下载… 38.0 / 85.0 MB" });
+    });
+    expect(screen.getByText("45%")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消下载" })).toBeInTheDocument();
+
+    act(() => {
+      progressListener({ status: "completed", stage: "completed", progress: 100, detail: "安装完成" });
+    });
+
+    expect(await screen.findByText(/运行环境已变更/)).toBeInTheDocument();
+    expect(screen.getByText("待重启生效")).toBeInTheDocument();
+
+    // Two-step uninstall
+    fireEvent.click(screen.getByRole("button", { name: "卸载" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认卸载" }));
+    await waitFor(() => {
+      expect(onUninstallRuntimeAddon).toHaveBeenCalledWith("rag-cpu");
+    });
+  });
+
+  it("shows hardware engine for local BGE reranker with cloud embedding and links NVIDIA users to runtime tab", () => {
+    renderPanel({
+      initialTab: "providers#rag",
+      uiOverrides: {
+        ragEmbeddingProvider: "openai_compatible",
+        ragRerankEnabled: true,
+        ragRerankProvider: "fastembed",
+        ragEmbeddingDevice: "cpu",
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "nvidia",
+          nvidiaCudaAvailable: true,
+          fasterWhisperAvailable: true,
+          gpuEmbeddingAvailable: false,
+          fastembedAvailable: true,
+          onnxruntimeAvailable: true,
+          unavailableReason: "已检测到 NVIDIA 显卡，但当前 ONNX 运行时为 CPU 版本。",
+        },
+      },
+    });
+
+    // Open advanced settings inside providers#rag
+    fireEvent.click(screen.getByText("高级设置"));
+    expect(screen.getByText("检索与重排硬件引擎")).toBeInTheDocument();
+    const installLink = screen.getByRole("button", { name: /前往安装 GPU 检索扩展/ });
+    expect(installLink).toBeInTheDocument();
+
+    fireEvent.click(installLink);
+    expect(screen.getByRole("heading", { name: "本地环境与模型" })).toBeInTheDocument();
+  });
+
+  it("shows GPU 就绪 and CUDA 就绪 pills on RuntimeTab when gpuEmbeddingAvailable is true", () => {
+    renderPanel({
+      initialTab: "runtime",
+      uiOverrides: {
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "nvidia",
+          nvidiaCudaAvailable: true,
+          fasterWhisperAvailable: true,
+          gpuEmbeddingAvailable: true,
+          fastembedAvailable: true,
+          onnxruntimeAvailable: true,
+          unavailableReason: "",
+        },
+      },
+    });
+
+    expect(screen.getByText("GPU 就绪")).toBeInTheDocument();
+    expect(screen.getByText("CUDA 就绪")).toBeInTheDocument();
+    expect(screen.getByText("支持本地 GPU 向量化与 BGE 重排")).toBeInTheDocument();
   });
 });

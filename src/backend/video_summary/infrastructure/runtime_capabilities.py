@@ -44,7 +44,7 @@ def detect_runtime_capabilities() -> RuntimeCapabilities:
     if not has_faster_whisper and not has_onnxruntime:
         unavailable_reason = "当前为云端轻量版运行环境，未内置本地推理运行时（faster-whisper / ONNX Runtime）；请使用云端服务或安装本地运行环境。"
     elif local_cuda_available and not gpu_embedding_available:
-        unavailable_reason = "检测到 NVIDIA 显卡，但当前 Python 的 ONNX Runtime 不支持 CUDA；检索模型请使用 CPU 或安装 GPU 运行环境。"
+        unavailable_reason = "检测到 NVIDIA 显卡，但当前安装的是 CPU 版 ONNX Runtime；如需让本地 Embedding 与重排使用 GPU，请在「本地环境与模型」安装 GPU 检索加速扩展。"
     return RuntimeCapabilities(
         platform=system_name,
         accelerator=accelerator,

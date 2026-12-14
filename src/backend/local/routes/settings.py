@@ -58,6 +58,9 @@ def apply_application_update(request: Request, container: ApiContainerDep) -> Ap
         migration = getattr(request.app.state, "legacy_migration_service", None)
         if migration is not None and migration.is_active():
             raise ApplicationUpdateError("旧版数据迁移正在进行，请完成或暂停后再更新。")
+        addons_manager = getattr(request.app.state, "runtime_addons_manager", None)
+        if addons_manager is not None and addons_manager.has_active_tasks():
+            raise ApplicationUpdateError("本地运行环境扩展正在安装，请完成或取消后再更新。")
         status = get_update_status(container.root_dir)
         if status["installation_kind"] != "pack":
             raise ApplicationUpdateError("源码版不支持自动更新。")

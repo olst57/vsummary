@@ -388,3 +388,45 @@ test("scheduleApplicationUpdate swallows a failing exit handshake", async () => 
   });
   assert.deepEqual(bridgeCalls, [{ method: "requestUpdateExit", delaySeconds: 3 }]);
 });
+
+test("loadWorkspaceSettings and updateWorkspaceSettings normalize runtime_capabilities to camelCase", async () => {
+  const snakePayload = {
+    theme: "light",
+    show_takeaways: true,
+    transcript_enhancement_enabled: false,
+    asr_provider: "aliyun_bailian",
+    asr_model_quality: "large-v3-turbo",
+    transcription_mode: "accurate",
+    asr_cloud_model: "paraformer-v2",
+    asr_base_url: "https://dashscope.aliyuncs.com",
+    has_asr_api_key: true,
+    asr_api_key_masked: "sk-****",
+    runtime_capabilities: {
+      platform: "windows",
+      accelerator: "nvidia",
+      faster_whisper_available: false,
+      gpu_embedding_available: false,
+      fastembed_available: false,
+      onnxruntime_available: false,
+      unavailable_reason: "cloud-lite",
+    },
+  };
+  const { api: coreApi } = createCoreApi(() => snakePayload);
+  const { bridge } = createBridge({ desktop: false });
+  const api = createLocalWorkspaceApi(coreApi, { desktopBridge: bridge });
+
+  const loaded = await api.loadWorkspaceSettings();
+  assert.deepEqual(loaded.runtimeCapabilities, {
+    platform: "windows",
+    accelerator: "nvidia",
+    fasterWhisperAvailable: false,
+    gpuEmbeddingAvailable: false,
+    fastembedAvailable: false,
+    onnxruntimeAvailable: false,
+    unavailableReason: "cloud-lite",
+  });
+
+  const saved = await api.updateWorkspaceSettings(loaded);
+  assert.equal(saved.runtimeCapabilities.fasterWhisperAvailable, false);
+  assert.equal(saved.runtimeCapabilities.fastembedAvailable, false);
+});

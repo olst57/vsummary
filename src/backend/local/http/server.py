@@ -14,6 +14,7 @@ from backend.core.workspace_events import WORKSPACE_EVENTS
 from backend.local.composition import build_local_container
 from backend.local.http.app import create_app
 from backend.local.persistence.managed_mysql import ManagedLocalMySqlPathError
+from backend.local.runtime_addons_loader import bootstrap_runtime_addons
 
 #: Bound how long Uvicorn waits for open HTTP/SSE connections on exit so the
 #: Go desktop shell's 10s grace budget always leaves plenty of time for
@@ -51,6 +52,7 @@ def main() -> None:
     args = parser.parse_args()
 
     configure_event_loop_policy()
+    bootstrap_runtime_addons(data_root=args.managed_data_root, runtime_root=args.runtime_root)
     if args.managed_mysql_home is None:
         raise RuntimeError("Local server requires --managed-mysql-home.")
 
@@ -84,6 +86,8 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
             raise FileNotFoundError(f"Runtime settings are missing: {root_dir / 'config/settings.toml'}")
         if data_root is None:
             data_root = root_dir / "data/local"
+
+    bootstrap_runtime_addons(data_root=data_root, runtime_root=runtime_root)
 
     from backend.video_summary.infrastructure.persistence.file_blob_store import FileBlobStore
     from backend.local.persistence.local_workspace_bootstrap import ensure_local_workspace_before_migration
@@ -119,7 +123,7 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
         WORKSPACE_EVENTS.reset_shutdown()
         yield _LocalUvicornServer(
             uvicorn.Config(
-                create_app(container, frontend_root=repository_root),
+                create_app(container, frontend_root=repository_root, data_root=data_root),
                 host=host,
                 port=port,
                 timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS,

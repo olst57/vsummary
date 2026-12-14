@@ -1209,3 +1209,74 @@ func TestVerifyStartupTargetReportsUnreachablePage(t *testing.T) {
 		}
 	}
 }
+
+func TestRestartBackendRunsShutdownStartAndHealthInOrder(t *testing.T) {
+	app := New(Options{LaunchBackend: true})
+	var events []string
+	var graceGot time.Duration
+	app.shutdown = func(grace time.Duration) {
+		graceGot = grace
+		events = append(events, "shutdown")
+	}
+	app.startBackendFn = func() error {
+		events = append(events, "start")
+		return nil
+	}
+	app.waitHealthyFn = func(timeout time.Duration) error {
+		events = append(events, "healthy")
+		return nil
+	}
+
+	if err := app.RestartBackend(); err != nil {
+		t.Fatalf("RestartBackend: %v", err)
+	}
+	if graceGot != 10*time.Second {
+		t.Fatalf("shutdown grace = %s, want 10s", graceGot)
+	}
+	want := "shutdown,start,healthy"
+	if got := strings.Join(events, ","); got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+}
+
+func TestRestartBackendGuardsModeConcurrencyAndErrors(t *testing.T) {
+	unmanaged := New(Options{LaunchBackend: false})
+	if err := unmanaged.RestartBackend(); err == nil || !strings.Contains(err.Error(), "managed desktop mode") {
+		t.Fatalf("unmanaged RestartBackend = %v, want managed desktop mode error", err)
+	}
+
+	app := New(Options{LaunchBackend: true})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	app.shutdown = func(time.Duration) {
+		close(entered)
+		<-release
+	}
+	app.startBackendFn = func() error { return nil }
+	app.waitHealthyFn = func(time.Duration) error { return nil }
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- app.RestartBackend()
+	}()
+	<-entered
+
+	if err := app.RestartBackend(); err == nil || !strings.Contains(err.Error(), "already in progress") {
+		t.Fatalf("concurrent RestartBackend = %v, want already in progress error", err)
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first RestartBackend = %v, want nil", err)
+	}
+
+	// Health check failure propagates error and releases the restarting guard.
+	app.shutdown = func(time.Duration) {}
+	app.waitHealthyFn = func(time.Duration) error { return errors.New("boom") }
+	if err := app.RestartBackend(); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("failed RestartBackend = %v, want boom", err)
+	}
+	app.waitHealthyFn = func(time.Duration) error { return nil }
+	if err := app.RestartBackend(); err != nil {
+		t.Fatalf("subsequent RestartBackend after failure = %v, want nil", err)
+	}
+}

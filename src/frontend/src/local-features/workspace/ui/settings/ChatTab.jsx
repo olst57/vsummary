@@ -10,6 +10,7 @@ import { JumpLink, SectionLabel, StatusPill } from "./settingsUi";
 export function RagAdvancedSection({
   ui,
   ragModels = [],
+  runtimeCapabilities = null,
   fastembedAvailable,
   gpuEmbeddingAvailable,
   unavailableReason,
@@ -43,7 +44,15 @@ export function RagAdvancedSection({
       ? "重排待配置"
       : "重排未启用";
   const hits = Number(ui.ragMaxHits) || 1;
-  const showHardwareRow = showHardware && ui.ragEmbeddingProvider === "fastembed";
+  const usesLocalFastembed =
+    ui.ragEmbeddingProvider === "fastembed" ||
+    (ui.ragRerankEnabled && ui.ragRerankProvider === "fastembed");
+  const showHardwareRow = showHardware && usesLocalFastembed;
+  const effectiveCapabilities = runtimeCapabilities ?? ui.runtimeCapabilities ?? null;
+  const hasNvidiaGpuWithoutOrtGpu =
+    !gpuEmbeddingAvailable &&
+    (effectiveCapabilities?.accelerator === "nvidia" ||
+      effectiveCapabilities?.nvidiaCudaAvailable === true);
 
   if (!showHardwareRow && !showEvidence) return null;
 
@@ -51,26 +60,35 @@ export function RagAdvancedSection({
     <WorkspaceAdvancedSettings>
       {showHardwareRow ? (
         <WorkspaceSettingRow
-          title="检索硬件引擎"
-          description={`选择本地 FastEmbed 向量检索的硬件计算引擎（CPU / GPU / 自动）。${
-            gpuEmbeddingAvailable ? "" : "（当前环境未检测到可用 GPU，GPU 选项不可用。）"
+          title="检索与重排硬件引擎"
+          description={`同时控制本地 FastEmbed 向量检索与 BGE 重排的硬件计算引擎（CPU / GPU / 自动）。${
+            gpuEmbeddingAvailable
+              ? "当前已启用 NVIDIA CUDA GPU 加速。"
+              : `（${unavailableReason || "当前环境未检测到可用 GPU 运行时，GPU 选项不可用。"}）`
           }`}
         >
-          <WorkspaceSegmentedControl
-            value={ui.ragEmbeddingDevice}
-            ariaLabel="检索硬件引擎"
-            options={[
-              { id: "cpu", label: "CPU" },
-              {
-                id: "gpu",
-                label: "GPU",
-                disabled: !gpuEmbeddingAvailable,
-                disabledReason: unavailableReason,
-              },
-              { id: "auto", label: "自动" },
-            ]}
-            onChange={(nextValue) => onChangeSetting("ragEmbeddingDevice", nextValue)}
-          />
+          <div className="flex flex-col items-start gap-2 sm:items-end">
+            <WorkspaceSegmentedControl
+              value={ui.ragEmbeddingDevice}
+              ariaLabel="检索与重排硬件引擎"
+              options={[
+                { id: "cpu", label: "CPU" },
+                {
+                  id: "gpu",
+                  label: "GPU",
+                  disabled: !gpuEmbeddingAvailable,
+                  disabledReason: unavailableReason,
+                },
+                { id: "auto", label: "自动" },
+              ]}
+              onChange={(nextValue) => onChangeSetting("ragEmbeddingDevice", nextValue)}
+            />
+            {hasNvidiaGpuWithoutOrtGpu && typeof onNavigate === "function" ? (
+              <JumpLink onClick={() => onNavigate("runtime")}>
+                前往安装 GPU 检索扩展
+              </JumpLink>
+            ) : null}
+          </div>
         </WorkspaceSettingRow>
       ) : null}
 

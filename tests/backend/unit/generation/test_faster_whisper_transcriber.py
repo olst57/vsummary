@@ -115,6 +115,27 @@ class FasterWhisperTranscriberTests(unittest.TestCase):
         self.assertEqual(transcript.language, "en")
         self.assertEqual(transcript.full_text, "English transcript")
 
+    def test_vad_zero_speech_on_non_empty_audio_retries_without_vad(self) -> None:
+        transcriber = self._build_transcriber()
+        calls: list[bool] = []
+
+        def fake_transcribe(_audio_path: str, **kwargs):
+            vad_enabled = bool(kwargs.get("vad_filter"))
+            calls.append(vad_enabled)
+            if vad_enabled:
+                return iter([]), _transcription_info(duration=92.2, language="en")
+            return iter([_segment("恢复出的语音内容")]), _transcription_info(duration=92.2, language="zh")
+
+        with patch.object(transcriber._model, "transcribe", side_effect=fake_transcribe), patch(
+            "backend.video_summary.infrastructure.asr.faster_whisper_transcriber._load_chinese_simplifier",
+            return_value=lambda text: text,
+        ):
+            transcript = transcriber.transcribe(Path("audio.wav"), Path("transcript"))
+
+        self.assertEqual(calls, [True, False])
+        self.assertEqual(transcript.language, "zh")
+        self.assertEqual(transcript.full_text, "恢复出的语音内容")
+
     def _build_transcriber(self) -> FasterWhisperTranscriber:
         fake_module = types.ModuleType("faster_whisper")
         fake_module.WhisperModel = FakeWhisperModel

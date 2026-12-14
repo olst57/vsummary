@@ -22,6 +22,12 @@ GET_VIDEO_TRANSCRIPT_TOOL_NAME = "get_video_transcript"
 VIDEO_SEEK_TOOL_NAME = "video_seek"
 
 
+def _load_text_cross_encoder_cls():
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    return TextCrossEncoder
+
+
 class SemanticScorer:
     """对一批候选文本相对同一查询给出相关性得分的抽象。
 
@@ -66,21 +72,35 @@ class BGEReranker(SemanticScorer):
         """懒加载 FastEmbed CrossEncoder 实例。
 
         根据 `device` 决定使用 CUDAExecutionProvider 还是 CPUExecutionProvider；
-        模型仅在首次访问时构建。
+        GPU 模式下预加载 CUDA DLL 并校验 CUDAExecutionProvider 确实已激活。
         """
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
+        from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import (
+            ensure_cuda_execution_provider_available,
+            prepare_cuda_runtime,
+            require_cuda_provider,
+            resolve_fastembed_device,
+        )
+
+        resolved_device = resolve_fastembed_device(self.device)
+        if resolved_device == "gpu":
+            ensure_cuda_execution_provider_available()
+            prepare_cuda_runtime()
+
+        TextCrossEncoder = _load_text_cross_encoder_cls()
 
         kwargs: dict[str, object] = {"model_name": self.model_name}
         if self.cache_dir is not None:
             kwargs["cache_dir"] = self.cache_dir
         if self.model_path is not None:
             kwargs["specific_model_path"] = self.model_path
-        if _normalize_reranker_device(self.device) == "gpu":
+        if resolved_device == "gpu":
             kwargs["providers"] = ["CUDAExecutionProvider"]
-            kwargs["cuda"] = True
         else:
             kwargs["providers"] = ["CPUExecutionProvider"]
-        return TextCrossEncoder(**kwargs)
+        model = TextCrossEncoder(**kwargs)
+        if resolved_device == "gpu":
+            require_cuda_provider(model)
+        return model
 
     def score(self, *, query: str, texts: list[str]) -> list[float]:
         """对候选文本跑重排序并把原始分数映射到 0-1 区间（sigmoid）。
@@ -476,10 +496,9 @@ def _sigmoid(value: float) -> float:
 
 def _normalize_reranker_device(device: str) -> str:
     """把用户传入的设备字符串归一化为内部 `cpu` / `gpu` 标识。"""
-    normalized = device.strip().lower()
-    if normalized in {"gpu", "cuda"}:
-        return "gpu"
-    return "cpu"
+    from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import resolve_fastembed_device
+
+    return resolve_fastembed_device(device)
 
 
 def _append_pinpoint_trace(debug_trace: dict[str, object], entry: dict[str, object]) -> None:

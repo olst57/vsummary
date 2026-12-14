@@ -252,6 +252,30 @@ export function createDesktopBridge(win = typeof window !== "undefined" ? window
         return false;
       }
     },
+    /**
+     * Ask the desktop shell to gracefully stop and restart the Python backend
+     * (and managed MySQL) on the same port without closing the window.
+     * Used after installing/uninstalling runtime addons so new DLLs/site-packages take effect.
+     */
+    async restartBackend() {
+      if (!isDesktop()) {
+        return {
+          ok: false,
+          supported: false,
+          message: "仅桌面端支持一键重启后台服务，请手动重启本地服务以生效。",
+        };
+      }
+      try {
+        await call("DesktopBridge.RestartBackend");
+        return { ok: true, supported: true };
+      } catch (error) {
+        return {
+          ok: false,
+          supported: true,
+          message: error instanceof Error ? error.message : String(error || "后台服务重启失败"),
+        };
+      }
+    },
     async getCloseBehavior() {
       if (!isDesktop()) {
         return null;

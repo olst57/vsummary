@@ -244,6 +244,7 @@ func run() error {
 		app.QuitForUpdate(delay)
 		return nil
 	}
+	desktopBridge.RestartBackendFn = app.RestartBackend
 	desktopBridge.GetCloseBehaviorFn = app.CloseBehavior
 	desktopBridge.SetCloseBehaviorFn = app.SetCloseBehavior
 	// The bridge type mirrors shell.FileDropPayload; convert at the seam so

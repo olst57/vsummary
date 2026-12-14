@@ -425,3 +425,30 @@ func TestCloseBehaviorBridge(t *testing.T) {
 		t.Fatalf("GetCloseBehavior = %q, want quit", got)
 	}
 }
+
+func TestRestartBackendBridge(t *testing.T) {
+	empty := &DesktopBridge{}
+	if err := empty.RestartBackend(); err == nil {
+		t.Fatal("expected error when RestartBackendFn is nil")
+	}
+
+	called := false
+	b := &DesktopBridge{
+		RestartBackendFn: func() error {
+			called = true
+			return nil
+		},
+	}
+	if err := b.RestartBackend(); err != nil {
+		t.Fatalf("RestartBackend: %v", err)
+	}
+	if !called {
+		t.Fatal("RestartBackendFn was not invoked")
+	}
+
+	boom := errors.New("restart failed")
+	b.RestartBackendFn = func() error { return boom }
+	if err := b.RestartBackend(); !errors.Is(err, boom) {
+		t.Fatalf("RestartBackend error = %v, want %v", err, boom)
+	}
+}

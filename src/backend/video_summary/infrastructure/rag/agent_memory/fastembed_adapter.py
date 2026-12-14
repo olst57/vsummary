@@ -74,7 +74,7 @@ class FastEmbedEmbedding(BaseEmbedding):
             model_path: 本地已有的模型目录；给出时直接加载，不再查缓存或联网。
         """
         super().__init__(model_name=model_name, embed_batch_size=embed_batch_size)
-        self.device = _normalize_device(device)
+        self.device = resolve_fastembed_device(device)
         self._embedding = _create_text_embedding(
             model_name=model_name,
             device=self.device,
@@ -189,6 +189,28 @@ def _prepare_cuda_runtime() -> None:
     _preload_python_environment_cuda_dlls()
 
 
+def prepare_cuda_runtime() -> None:
+    """公开入口：供 Embedding 与 BGE Reranker 共用 Windows CUDA DLL 预加载。"""
+    _prepare_cuda_runtime()
+
+
+def ensure_cuda_execution_provider_available() -> None:
+    """校验当前 Python 环境的 ONNX Runtime 是否支持 CUDAExecutionProvider。"""
+    import onnxruntime
+
+    if "CUDAExecutionProvider" not in onnxruntime.get_available_providers():
+        raise UserVisibleError(
+            "rag_cuda_unavailable",
+            "检索模型配置为 GPU，但当前 Python 的 ONNX Runtime 不支持 CUDA。"
+            "请在「本地环境与模型」安装 GPU 检索加速扩展，或在设置中将检索设备改为 CPU。",
+        )
+
+
+def require_cuda_provider(model) -> None:
+    """公开入口：校验 FastEmbed Embedding / CrossEncoder 实际已激活 CUDAExecutionProvider。"""
+    _require_cuda_provider(model)
+
+
 def _preload_python_environment_cuda_dlls() -> None:
     """按预定义顺序预加载关键 CUDA/CUDNN DLL，避免 ONNX Runtime 首次调用时缺符号。"""
     if sys.platform != "win32":
@@ -237,8 +259,11 @@ def _find_cuda_dll(dll_dirs: list[Path], dll_name: str) -> Path | None:
 
 
 def _iter_python_environment_cuda_dll_dirs() -> list[Path]:
-    """枚举 Python 环境（sys.prefix + site-packages）下所有可能放置 CUDA DLL 的目录。"""
-    roots = [Path(sys.prefix)]
+    """枚举 Python 环境（sys.prefix + site-packages + 挂载的 addons sys.path）下的 CUDA DLL 目录。"""
+    roots: list[Path] = [Path(sys.prefix)]
+    for entry in sys.path:
+        if entry:
+            roots.append(Path(entry))
     roots.extend(Path(path) for path in site.getsitepackages())
     candidates: list[Path] = []
     for root in roots:
@@ -246,6 +271,7 @@ def _iter_python_environment_cuda_dll_dirs() -> list[Path]:
             [
                 root / "Library" / "bin",
                 root / "Lib" / "site-packages" / "ctranslate2",
+                root / "ctranslate2",
                 root / "nvidia" / "cublas" / "bin",
                 root / "nvidia" / "cuda_runtime" / "bin",
                 root / "nvidia" / "cudnn" / "bin",
@@ -260,7 +286,10 @@ def _iter_python_environment_cuda_dll_dirs() -> list[Path]:
     seen: set[Path] = set()
     existing: list[Path] = []
     for candidate in candidates:
-        resolved = candidate.resolve()
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
         if resolved in seen or not resolved.is_dir():
             continue
         seen.add(resolved)
@@ -277,13 +306,26 @@ def _load_text_embedding_cls():
     return TextEmbedding
 
 
-def _normalize_device(device: str) -> str:
-    """把用户输入归一化为内部 `cpu` / `gpu`：`cuda` → `gpu`，`auto` → `cpu`。"""
+def _has_cuda_execution_provider() -> bool:
+    try:
+        import onnxruntime
+
+        return "CUDAExecutionProvider" in onnxruntime.get_available_providers()
+    except Exception:
+        return False
+
+
+def resolve_fastembed_device(device: str) -> str:
+    """把用户输入归一化为内部 `cpu` / `gpu`：`cuda` → `gpu`，`auto` 按 ONNX Runtime CUDA 能力自动选择。"""
     normalized = (device or "cpu").strip().lower()
     if normalized == "cuda":
         return "gpu"
     if normalized == "auto":
-        return "cpu"
+        return "gpu" if _has_cuda_execution_provider() else "cpu"
     if normalized in {"cpu", "gpu"}:
         return normalized
     raise ValueError(f"Unsupported fastembed device: {device!r}")
+
+
+def _normalize_device(device: str) -> str:
+    return resolve_fastembed_device(device)

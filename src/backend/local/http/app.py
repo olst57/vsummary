@@ -13,11 +13,17 @@ from backend.local.routes.cookie_login import router as cookie_login_router
 from backend.local.routes.chaoxing import router as chaoxing_router
 from backend.local.routes.local_import import router as local_import_router
 from backend.local.routes.legacy_migration import router as legacy_migration_router
+from backend.local.routes.runtime_addons import router as runtime_addons_router
 from backend.local.routes.settings import router as settings_router
 from backend.mcp.video_series_server import install_mcp_http_endpoint
 
 
-def create_app(container: ApiContainer, *, frontend_root: Path | None = None):
+def create_app(
+    container: ApiContainer,
+    *,
+    frontend_root: Path | None = None,
+    data_root: Path | None = None,
+):
     """Build the Local application with Local-only routes and MCP endpoint."""
 
     @asynccontextmanager
@@ -32,8 +38,10 @@ def create_app(container: ApiContainer, *, frontend_root: Path | None = None):
             container.job_worker.stop()
 
     application = create_common_app(container)
+    application.state.managed_data_root = data_root
     application.router.lifespan_context = local_lifespan
     application.include_router(settings_router)
+    application.include_router(runtime_addons_router)
     application.include_router(cookie_login_router)
     application.include_router(local_import_router)
     application.include_router(legacy_migration_router)

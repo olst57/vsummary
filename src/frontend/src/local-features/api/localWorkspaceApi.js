@@ -257,6 +257,66 @@ const cancelFasterWhisperModelDownload = (provider, modelId) => fetchJson(`/api/
 const subscribeRagModelDownloadProgress = (modelKey, listener) => subscribeProgress(`/api/rag/models/${encodeURIComponent(modelKey)}/download/progress`, listener, "RAG 模型下载进度连接已中断");
 const subscribeFasterWhisperModelDownloadProgress = (provider, modelId, listener) => subscribeProgress(`/api/asr/${encodeURIComponent(provider)}/models/${encodeURIComponent(modelId)}/download/progress`, listener, "模型下载进度连接已中断");
 
+function toRuntimeAddonItem(raw) {
+  return {
+    id: typeof raw?.id === "string" ? raw.id : "",
+    name: typeof raw?.name === "string" ? raw.name : "",
+    description: typeof raw?.description === "string" ? raw.description : "",
+    version: typeof raw?.version === "string" ? raw.version : "",
+    installedVersion: typeof raw?.installed_version === "string" ? raw.installed_version : null,
+    accelerator: typeof raw?.accelerator === "string" ? raw.accelerator : "cpu",
+    minDriver: typeof raw?.min_driver === "string" ? raw.min_driver : null,
+    sizeBytes: typeof raw?.size_bytes === "number" && Number.isFinite(raw.size_bytes) ? raw.size_bytes : 0,
+    provides: Array.isArray(raw?.provides) ? raw.provides.filter((item) => typeof item === "string") : [],
+    conflicts: Array.isArray(raw?.conflicts) ? raw.conflicts.filter((item) => typeof item === "string") : [],
+    installed: Boolean(raw?.installed),
+    active: Boolean(raw?.active),
+    builtin: Boolean(raw?.builtin),
+    pendingDelete: Boolean(raw?.pending_delete),
+    restartRequired: Boolean(raw?.restart_required),
+    downloadAvailable: Boolean(raw?.download_available),
+    hardwareSupported: raw?.hardware_supported !== false,
+    hardwareReason: typeof raw?.hardware_reason === "string" ? raw.hardware_reason : null,
+    recommended: Boolean(raw?.recommended),
+    taskStatus: typeof raw?.task_status === "string" ? raw.task_status : "idle",
+    taskStage: typeof raw?.task_stage === "string" ? raw.task_stage : null,
+    progress: typeof raw?.progress === "number" && Number.isFinite(raw.progress) ? raw.progress : null,
+    detail: typeof raw?.detail === "string" ? raw.detail : null,
+    error: typeof raw?.error === "string" ? raw.error : null,
+  };
+}
+
+async function loadRuntimeAddons({ refresh = false } = {}) {
+  const query = refresh ? "?refresh=true" : "";
+  const payload = await fetchJson(`/api/runtime-addons${query}`);
+  return {
+    pythonAbi: typeof payload?.python_abi === "string" ? payload.python_abi : "",
+    addonsDir: typeof payload?.addons_dir === "string" ? payload.addons_dir : "",
+    manifestSource: typeof payload?.manifest_source === "string" ? payload.manifest_source : "builtin_fallback",
+    manifestError: typeof payload?.manifest_error === "string" ? payload.manifest_error : null,
+    restartRequired: Boolean(payload?.restart_required),
+    pendingDelete: Array.isArray(payload?.pending_delete) ? payload.pending_delete : [],
+    nvidiaDriverVersion: typeof payload?.nvidia_driver_version === "string" ? payload.nvidia_driver_version : null,
+    addons: Array.isArray(payload?.addons) ? payload.addons.map(toRuntimeAddonItem) : [],
+  };
+}
+
+const installRuntimeAddon = (addonId) => fetchJson(`/api/runtime-addons/${encodeURIComponent(addonId)}/install`, { method: "POST" });
+const cancelRuntimeAddonInstall = (addonId) => fetchJson(`/api/runtime-addons/${encodeURIComponent(addonId)}/cancel`, { method: "POST" });
+const uninstallRuntimeAddon = (addonId) => fetchJson(`/api/runtime-addons/${encodeURIComponent(addonId)}`, { method: "DELETE" });
+const subscribeRuntimeAddonProgress = (addonId, listener) => subscribeProgress(`/api/runtime-addons/${encodeURIComponent(addonId)}/progress`, listener, "运行时扩展下载进度连接已中断");
+
+async function restartDesktopBackend() {
+  if (!isDesktopShell() || typeof bridge?.restartBackend !== "function") {
+    return {
+      ok: false,
+      supported: false,
+      message: "仅桌面端支持一键重启后台服务，请手动重启本地服务以生效。",
+    };
+  }
+  return bridge.restartBackend();
+}
+
 async function inspectLocalMediaPaths(sourcePaths) {
   const payload = await fetchJson("/api/import/local/inspect-paths", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source_paths: Array.isArray(sourcePaths) ? sourcePaths : [] }) });
   return {
@@ -324,6 +384,36 @@ async function importChaoxingCourse(courseKey) {
 }
 const cancelChaoxingImport = (jobId) => fetchJson(`/api/linked/chaoxing/import/course/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
 
+function toRuntimeCapabilities(raw) {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  return {
+    platform: typeof raw.platform === "string" ? raw.platform : "unknown",
+    accelerator: typeof raw.accelerator === "string" ? raw.accelerator : "unknown",
+    fasterWhisperAvailable: raw.faster_whisper_available === true || raw.fasterWhisperAvailable === true,
+    gpuEmbeddingAvailable: raw.gpu_embedding_available === true || raw.gpuEmbeddingAvailable === true,
+    fastembedAvailable:
+      raw.fastembed_available !== undefined
+        ? raw.fastembed_available === true
+        : raw.fastembedAvailable !== undefined
+          ? raw.fastembedAvailable === true
+          : true,
+    onnxruntimeAvailable:
+      raw.onnxruntime_available !== undefined
+        ? raw.onnxruntime_available === true
+        : raw.onnxruntimeAvailable !== undefined
+          ? raw.onnxruntimeAvailable === true
+          : true,
+    unavailableReason:
+      typeof raw.unavailable_reason === "string"
+        ? raw.unavailable_reason
+        : typeof raw.unavailableReason === "string"
+          ? raw.unavailableReason
+          : "",
+  };
+}
+
 function toWorkspaceSettings(payload) {
   return {
     theme: payload.theme,
@@ -370,7 +460,7 @@ function toWorkspaceSettings(payload) {
     chaoxingRequestDelaySeconds: payload.chaoxing_request_delay_seconds,
     chaoxingInitCourseDelaySeconds: payload.chaoxing_init_course_delay_seconds,
     outputLanguage: payload.output_language ?? "auto",
-    runtimeCapabilities: payload.runtime_capabilities,
+    runtimeCapabilities: toRuntimeCapabilities(payload.runtime_capabilities),
   };
 }
 
@@ -389,5 +479,5 @@ function subscribeProgress(path, listener, connectionErrorMessage) {
 }
 async function withTimeout(milliseconds, operation) { const controller = new AbortController(); const timeoutId = window.setTimeout(() => controller.abort(), milliseconds); try { return await operation(controller.signal); } finally { window.clearTimeout(timeoutId); } }
 
-return {loadApplicationUpdateStatus,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun,loadWorkspaceSettings,loadProviderSettings,loadProviderUsage,loadOpenaiApiKey,loadAsrApiKey,loadRagEmbeddingApiKey,loadRagRerankApiKey,updateWorkspaceSettings,updateProviderSettings,testProviderSettings,discoverProviderModels,testAsrSettings,testRagEmbeddingSettings,testRagRerankSettings,loadFasterWhisperModels,loadRagModels,downloadRagModel,cancelRagModelDownload,downloadFasterWhisperModel,cancelFasterWhisperModelDownload,subscribeRagModelDownloadProgress,subscribeFasterWhisperModelDownloadProgress,selectLocalMedia,inspectLocalMediaPaths,relinkExternalVideo,relinkSeriesFromFolder,importLocalSeries,importLocalPlaygroundVideos,importLocalSeriesVideos,initExternalCookie,loadChaoxingStatus,initChaoxing,cancelChaoxingInit,loadChaoxingCourses,importChaoxingCourse,cancelChaoxingImport};
+return {loadApplicationUpdateStatus,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun,loadWorkspaceSettings,loadProviderSettings,loadProviderUsage,loadOpenaiApiKey,loadAsrApiKey,loadRagEmbeddingApiKey,loadRagRerankApiKey,updateWorkspaceSettings,updateProviderSettings,testProviderSettings,discoverProviderModels,testAsrSettings,testRagEmbeddingSettings,testRagRerankSettings,loadFasterWhisperModels,loadRagModels,downloadRagModel,cancelRagModelDownload,downloadFasterWhisperModel,cancelFasterWhisperModelDownload,subscribeRagModelDownloadProgress,subscribeFasterWhisperModelDownloadProgress,loadRuntimeAddons,installRuntimeAddon,cancelRuntimeAddonInstall,uninstallRuntimeAddon,subscribeRuntimeAddonProgress,restartDesktopBackend,selectLocalMedia,inspectLocalMediaPaths,relinkExternalVideo,relinkSeriesFromFolder,importLocalSeries,importLocalPlaygroundVideos,importLocalSeriesVideos,initExternalCookie,loadChaoxingStatus,initChaoxing,cancelChaoxingInit,loadChaoxingCourses,importChaoxingCourse,cancelChaoxingImport};
 }
