@@ -405,6 +405,9 @@ def bootstrap_runtime_addons(
     if cleaned:
         logger.info("runtime_addons: cleaned pending_delete addons=%s", ", ".join(cleaned))
     if mounted:
+        from backend.video_summary.infrastructure.runtime_capabilities import invalidate_runtime_capabilities_cache
+
+        invalidate_runtime_capabilities_cache()
         summary = ", ".join(f"{item.id}@{item.version or 'unknown'}({item.source})" for item in mounted)
         logger.info("runtime_addons: mounted abi=%s addons=[%s]", target_abi, summary)
     return result

@@ -4,58 +4,60 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from backend.agent import AgentContextBudgetService
-from backend.agent_graph.runtime.service import AgentGraphService
-from backend.api.workers.workspace_index_worker import _WorkspaceIndexInvalidator
-from backend.bilibili import DrissionBilibiliCookieInitializer
-from backend.external import DrissionCookieInitializer
-from backend.video_summary.infrastructure.in_memory_progress_tracker import InMemoryProgressTracker
-from backend.video_summary.infrastructure.persistence.job_repository import ClaimedJob
-from backend.video_summary.infrastructure.persistence.job_worker import SqlJobProgressReporter
-from backend.video_summary.infrastructure.persistence.sql_agent_session_store import SqlAgentSessionStore
-from backend.video_summary.infrastructure.persistence.sql_generation_adapters import SqlBackedVideoSummaryGenerator
-from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
-from backend.video_summary.infrastructure.rag.rag_models import RagModelManager
-from backend.video_summary.library.models import WorkspaceDTO
-from backend.video_summary.library.usecases import (
-    CreateAgentLinkedSeries,
-    CreateVideoNote,
-    DeleteSeries,
-    DeleteVideoNote,
-    DeleteVideoSource,
-    ExportSeriesArchive,
-    GenerateSeriesMindmapFromLibrary,
-    GenerateSeriesSummaryFromLibrary,
-    GenerateVideoAiSummary,
-    GenerateVideoKnowledgeCards,
-    GenerateVideoMindmapFromLibrary,
-    GenerateVideoSummaryFromLibrary,
-    GetSeriesMindmap,
-    GetVideoAiSummary,
-    GetVideoChapterCards,
-    GetVideoKnowledgeCards,
-    GetVideoMindmap,
-    GetVideoNotes,
-    GetVideoSource,
-    GetVideoSummary,
-    GetVideoTranscript,
-    GetVideoWorkspaceTools,
-    ImportPlaygroundMedia,
-    ImportMediaSeries,
-    ImportSeriesMedia,
-    ListVideoLibrary,
-    RenameSeries,
-    RenameVideo,
-    ResolveBilibiliSeries,
-    ResolveBilibiliVideo,
-    ResolveLinkedSeries,
-    ResolveLinkedVideo,
-    UpdateVideoAiSummary,
-    UpdateVideoNote,
-    UpdateVideoSummary,
-    UpdateVideoTranscript,
-)
+if TYPE_CHECKING:
+    from backend.agent import AgentContextBudgetService
+    from backend.agent_graph.runtime.service import AgentGraphService
+    from backend.api.workers.workspace_index_worker import _WorkspaceIndexInvalidator
+    from backend.bilibili import DrissionBilibiliCookieInitializer
+    from backend.external import DrissionCookieInitializer
+    from backend.video_summary.infrastructure.in_memory_progress_tracker import InMemoryProgressTracker
+    from backend.video_summary.infrastructure.persistence.job_repository import ClaimedJob
+    from backend.video_summary.infrastructure.persistence.job_worker import SqlJobProgressReporter
+    from backend.video_summary.infrastructure.persistence.sql_agent_session_store import SqlAgentSessionStore
+    from backend.video_summary.infrastructure.persistence.sql_generation_adapters import SqlBackedVideoSummaryGenerator
+    from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
+    from backend.video_summary.infrastructure.rag.rag_models import RagModelManager
+    from backend.video_summary.library.models import WorkspaceDTO
+    from backend.video_summary.library.usecases import (
+        CreateAgentLinkedSeries,
+        CreateVideoNote,
+        DeleteSeries,
+        DeleteVideoNote,
+        DeleteVideoSource,
+        ExportSeriesArchive,
+        GenerateSeriesMindmapFromLibrary,
+        GenerateSeriesSummaryFromLibrary,
+        GenerateVideoAiSummary,
+        GenerateVideoKnowledgeCards,
+        GenerateVideoMindmapFromLibrary,
+        GenerateVideoSummaryFromLibrary,
+        GetSeriesMindmap,
+        GetVideoAiSummary,
+        GetVideoChapterCards,
+        GetVideoKnowledgeCards,
+        GetVideoMindmap,
+        GetVideoNotes,
+        GetVideoSource,
+        GetVideoSummary,
+        GetVideoTranscript,
+        GetVideoWorkspaceTools,
+        ImportPlaygroundMedia,
+        ImportMediaSeries,
+        ImportSeriesMedia,
+        ListVideoLibrary,
+        RenameSeries,
+        RenameVideo,
+        ResolveBilibiliSeries,
+        ResolveBilibiliVideo,
+        ResolveLinkedSeries,
+        ResolveLinkedVideo,
+        UpdateVideoAiSummary,
+        UpdateVideoNote,
+        UpdateVideoSummary,
+        UpdateVideoTranscript,
+    )
 
 
 @dataclass(frozen=True)
@@ -121,3 +123,37 @@ class WorkspaceServices:
     debug_mode: bool
     embedding_provider: str = "fastembed"
     after_summary: Callable[..., Awaitable[list[str]]] | None = None
+
+
+_LAZY_SCOPE_TYPES: dict[str, tuple[str, str]] = {
+    "AgentContextBudgetService": ("backend.agent", "AgentContextBudgetService"),
+    "AgentGraphService": ("backend.agent_graph.runtime.service", "AgentGraphService"),
+    "_WorkspaceIndexInvalidator": ("backend.api.workers.workspace_index_worker", "_WorkspaceIndexInvalidator"),
+    "DrissionBilibiliCookieInitializer": ("backend.bilibili", "DrissionBilibiliCookieInitializer"),
+    "DrissionCookieInitializer": ("backend.external", "DrissionCookieInitializer"),
+    "InMemoryProgressTracker": ("backend.video_summary.infrastructure.in_memory_progress_tracker", "InMemoryProgressTracker"),
+    "ClaimedJob": ("backend.video_summary.infrastructure.persistence.job_repository", "ClaimedJob"),
+    "SqlJobProgressReporter": ("backend.video_summary.infrastructure.persistence.job_worker", "SqlJobProgressReporter"),
+    "SqlAgentSessionStore": ("backend.video_summary.infrastructure.persistence.sql_agent_session_store", "SqlAgentSessionStore"),
+    "SqlBackedVideoSummaryGenerator": ("backend.video_summary.infrastructure.persistence.sql_generation_adapters", "SqlBackedVideoSummaryGenerator"),
+    "SqlVideoWorkspace": ("backend.video_summary.infrastructure.persistence.sql_video_workspace", "SqlVideoWorkspace"),
+    "RagModelManager": ("backend.video_summary.infrastructure.rag.rag_models", "RagModelManager"),
+    "WorkspaceDTO": ("backend.video_summary.library.models", "WorkspaceDTO"),
+}
+
+
+def __getattr__(name: str):
+    from importlib import import_module
+
+    target = _LAZY_SCOPE_TYPES.get(name)
+    if target is not None:
+        module_name, attr_name = target
+        value = getattr(import_module(module_name), attr_name)
+        globals()[name] = value
+        return value
+    usecases = import_module("backend.video_summary.library.usecases")
+    if hasattr(usecases, name):
+        value = getattr(usecases, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

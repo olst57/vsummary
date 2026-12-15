@@ -325,7 +325,7 @@ class AgentRetrievalSettings:
     rerank_api_key: str = ""
 
     def __post_init__(self):
-        from backend.video_summary.infrastructure.rag.agent_memory.api_models import ModelApiSettings
+        from backend.video_summary.infrastructure.rag.agent_memory.model_api_types import ModelApiSettings
         if self.embedding_provider == "openai_compatible":
             ModelApiSettings(self.embedding_endpoint, self.embedding_model, self.embedding_api_key,
                 self.api_timeout_seconds, self.embedding_dimensions)

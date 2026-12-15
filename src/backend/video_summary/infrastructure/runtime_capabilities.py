@@ -6,6 +6,11 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 import platform
 import subprocess
+from threading import Lock
+
+
+_CAPABILITIES_CACHE_LOCK = Lock()
+_CACHED_CAPABILITIES: RuntimeCapabilities | None = None
 
 
 @dataclass(frozen=True)
@@ -22,13 +27,32 @@ class RuntimeCapabilities:
     onnxruntime_available: bool = True
 
 
-def detect_runtime_capabilities() -> RuntimeCapabilities:
+def invalidate_runtime_capabilities_cache() -> None:
+    """清空本机运行能力缓存（例如扩展安装/卸载后或测试中重置状态）。"""
+    global _CACHED_CAPABILITIES
+    with _CAPABILITIES_CACHE_LOCK:
+        _CACHED_CAPABILITIES = None
+
+
+def detect_runtime_capabilities(*, refresh: bool = False) -> RuntimeCapabilities:
     """检测当前进程能否使用项目的 NVIDIA CUDA 加速链路。
 
-    faster-whisper 与 FastEmbed 的 GPU 实现均依赖 CUDAExecutionProvider 或 CUDA，
-    因而只有检测到可用 NVIDIA runtime 时才暴露对应选项。macOS 与 AMD-only
-    Windows 机器会明确标识为不支持，而不是在运行转写时才报错。
+    结果在进程生命周期内缓存，避免 `/api/settings` 等高频接口反复拉起
+    `nvidia-smi` / PowerShell / `onnxruntime`；传入 ``refresh=True`` 或调用
+    ``invalidate_runtime_capabilities_cache()`` 可强制重探。
     """
+    global _CACHED_CAPABILITIES
+    with _CAPABILITIES_CACHE_LOCK:
+        if not refresh and _CACHED_CAPABILITIES is not None:
+            return _CACHED_CAPABILITIES
+    detected = _probe_runtime_capabilities()
+    with _CAPABILITIES_CACHE_LOCK:
+        _CACHED_CAPABILITIES = detected
+        return detected
+
+
+def _probe_runtime_capabilities() -> RuntimeCapabilities:
+    """实际执行本机硬件与推理依赖探测。"""
     system_name = platform.system().lower()
     nvidia_cuda_available = _is_nvidia_cuda_available()
     accelerator = _detect_accelerator(system_name, nvidia_cuda_available)

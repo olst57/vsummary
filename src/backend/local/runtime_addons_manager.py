@@ -51,6 +51,7 @@ from backend.video_summary.infrastructure.in_memory_progress_tracker import (
 from backend.video_summary.infrastructure.runtime_capabilities import (
     RuntimeCapabilities,
     detect_runtime_capabilities,
+    invalidate_runtime_capabilities_cache,
 )
 
 
@@ -522,6 +523,7 @@ class RuntimeAddonsManager:
 
         if normalized_id in {"rag-gpu-cu12", "asr-gpu-cu12"}:
             self._reset_device_setting_to_auto(normalized_id)
+        invalidate_runtime_capabilities_cache()
 
         mounted_ids = self._mounted_ids_provider()
         restart_required = deferred or (normalized_id in mounted_ids) or bool(pending_delete)
@@ -818,6 +820,7 @@ class RuntimeAddonsManager:
             state["pending_delete"] = pending_delete
             write_installed_state(self.abi_dir, state)
 
+        invalidate_runtime_capabilities_cache()
         self._sync_settings_for_addon(spec.id)
 
     def _sync_settings_for_addon(self, addon_id: str) -> None:

@@ -1,34 +1,27 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from backend.core.preferences import preference_cache_key
-from backend.video_summary.infrastructure.config.user_preferences import load_effective_settings
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
-from backend.agent import AgentContextBudgetService
-from backend.agent.memory.messages import MemoryMessageCompactor
-from backend.agent.infrastructure import LiteLLMChatGateway
-from backend.agent.schemas.tool_calls import ToolName
-from backend.agent_graph.actions.video_action_planner import VideoActionPlanner
-from backend.agent_graph.runtime.graph import build_agent_graph
-from backend.agent_graph.query.series_answer_synthesizer import SeriesAnswerSynthesizer
-from backend.agent_graph.query.series_query_processor import SeriesQueryProcessor
-from backend.agent_graph.query.video_answer_synthesizer import AnswerSynthesisProgram
-from backend.agent_graph.runtime.service import AgentGraphService
-from backend.api.adapters.rag_retrieval_proxy import _RagModelAwareRetrievalService
-from backend.video_summary.agent_adapter import WorkspaceAgentContextLoader
-from backend.video_summary.infrastructure.llm.litellm_web_search import LiteLLMNativeWebSearchGateway
-from backend.video_summary.infrastructure.rag.agent_memory import AgentWorkspaceIndexBuilder, BGEReranker, SeriesRetrievalService
 from backend.core.errors import UserVisibleError
-from backend.video_summary.infrastructure.rag.rag_models import RagModelManager, rag_index_embedding_required_message
-from backend.video_summary.infrastructure.config.settings import load_env_settings, load_settings, normalize_openai_base_url
-from backend.shared.llm.usage import LlmUsageRecorder
+from backend.core.preferences import preference_cache_key
 from backend.shared.llm.litellm_gateway import allows_empty_api_key
+from backend.shared.llm.usage import LlmUsageRecorder
+from backend.video_summary.infrastructure.config.settings import (
+    load_env_settings,
+    load_settings,
+    normalize_openai_base_url,
+)
+from backend.video_summary.infrastructure.config.user_preferences import load_effective_settings
+from backend.video_summary.infrastructure.rag.rag_models import RagModelManager, rag_index_embedding_required_message
 from backend.video_summary.library.ports import VideoLibraryReader
-from backend.video_summary.tool_executor import RegistryAgentToolExecutor
-from backend.video_summary.tools.notes import execute_open_notes
-from backend.video_summary.tools.video import execute_video_seek
+
+if TYPE_CHECKING:
+    from backend.agent import AgentContextBudgetService
+    from backend.agent_graph.runtime.service import AgentGraphService
+    from backend.video_summary.infrastructure.rag.agent_memory import SeriesRetrievalService
 
 
 def _ensure_agent_api_key(provider: str, api_key: str, base_url: str) -> None:
@@ -59,13 +52,20 @@ class LazyAgentRuntimeProvider:
         self._workspace = workspace
         self._rag_model_manager = rag_model_manager
         self._usage_recorder = usage_recorder
-        self._context_loader = WorkspaceAgentContextLoader(workspace)
+        self._context_loader = None
         self.session_store = session_store
         self._lock = Lock()
         self._preference_signature = None
         self._cached_agent_graph_service: AgentGraphService | None = None
         self._cached_context_budget_service: AgentContextBudgetService | None = None
         self._cached_retrieval_service: SeriesRetrievalService | None = None
+
+    def _get_context_loader(self):
+        if self._context_loader is None:
+            from backend.video_summary.agent_adapter import WorkspaceAgentContextLoader
+
+            self._context_loader = WorkspaceAgentContextLoader(self._workspace)
+        return self._context_loader
 
     def get_agent_graph_service(self) -> AgentGraphService:
         with self._lock:
@@ -77,8 +77,24 @@ class LazyAgentRuntimeProvider:
                 _ensure_agent_api_key(env_settings.provider, env_settings.api_key, agent_base_url)
                 app_settings = load_effective_settings(self._root_dir / "config" / "settings.toml", self._root_dir)
                 env_settings = replace(env_settings, model=app_settings.openai.model)
+
+                from backend.agent import AgentContextBudgetService
+                from backend.agent.infrastructure import LiteLLMChatGateway
+                from backend.agent.memory.messages import MemoryMessageCompactor
+                from backend.agent.schemas.tool_calls import ToolName
+                from backend.agent_graph.actions.video_action_planner import VideoActionPlanner
+                from backend.agent_graph.query.series_answer_synthesizer import SeriesAnswerSynthesizer
+                from backend.agent_graph.query.series_query_processor import SeriesQueryProcessor
+                from backend.agent_graph.query.video_answer_synthesizer import AnswerSynthesisProgram
+                from backend.agent_graph.runtime.graph import build_agent_graph
+                from backend.agent_graph.runtime.service import AgentGraphService
+                from backend.video_summary.tool_executor import RegistryAgentToolExecutor
+                from backend.video_summary.tools.notes import execute_open_notes
+                from backend.video_summary.tools.video import execute_video_seek
+
+                context_loader = self._get_context_loader()
                 self._cached_context_budget_service = AgentContextBudgetService(
-                    context_loader=self._context_loader,
+                    context_loader=context_loader,
                     session_store=self.session_store,
                     window_tokens=app_settings.agent_context.window_tokens,
                     reserved_output_tokens=app_settings.agent_context.reserved_output_tokens,
@@ -141,7 +157,7 @@ class LazyAgentRuntimeProvider:
                     web_search_settings=app_settings.web_search,
                 )
                 self._cached_agent_graph_service = AgentGraphService(
-                    context_loader=self._context_loader,
+                    context_loader=context_loader,
                     graph=graph,
                     session_store=self.session_store,
                     memory_compactor=memory_compactor,
@@ -161,7 +177,8 @@ class LazyAgentRuntimeProvider:
 
     def inspect_workspace_indexes(self, plan, series_id: str | None = None):
         from backend.video_summary.infrastructure.rag.agent_memory.index_health import inspect_index_health
-        from backend.video_summary.infrastructure.rag.agent_memory.retrieval import build_embedding_profile
+        from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import build_embedding_profile
+
         settings = load_settings(self._root_dir / "config" / "settings.toml", self._root_dir).agent_retrieval
         return inspect_index_health(workspace=self._workspace, plan=plan, series_id=series_id,
             embedding_profile=build_embedding_profile(settings))
@@ -174,6 +191,8 @@ class LazyAgentRuntimeProvider:
             raise UserVisibleError("rag_embedding_missing", rag_index_embedding_required_message())
         service = self._get_or_create_retrieval_service() if target_dir is None else self._build_series_retrieval_service(target_dir)
         if source_dir is None or any(change["action"] == "refresh_all" for change in changes):
+            from backend.video_summary.infrastructure.rag.agent_memory.index_builder import AgentWorkspaceIndexBuilder
+
             AgentWorkspaceIndexBuilder(retrieval_service=service).refresh()
         else:
             service.refresh_incremental(source_dir, changes, progress=progress, check_cancelled=check_cancelled)
@@ -190,9 +209,11 @@ class LazyAgentRuntimeProvider:
     def get_context_budget_service(self) -> AgentContextBudgetService:
         with self._lock:
             if self._cached_context_budget_service is None:
+                from backend.agent import AgentContextBudgetService
+
                 app_settings = load_settings(self._root_dir / "config" / "settings.toml", self._root_dir)
                 self._cached_context_budget_service = AgentContextBudgetService(
-                    context_loader=self._context_loader,
+                    context_loader=self._get_context_loader(),
                     session_store=self.session_store,
                     window_tokens=app_settings.agent_context.window_tokens,
                     reserved_output_tokens=app_settings.agent_context.reserved_output_tokens,
@@ -213,6 +234,8 @@ class LazyAgentRuntimeProvider:
     def _build_lazy_retrieval_service(self):
         if self._rag_model_manager is None or load_settings(self._root_dir / "config" / "settings.toml", self._root_dir).agent_retrieval.embedding_provider != "fastembed":
             return self._build_series_retrieval_service()
+        from backend.api.adapters.rag_retrieval_proxy import _RagModelAwareRetrievalService
+
         return _RagModelAwareRetrievalService(
             rag_model_manager=self._rag_model_manager,
             factory=self._build_series_retrieval_service,
@@ -227,6 +250,8 @@ class LazyAgentRuntimeProvider:
         return provider == "fastembed" and not self._rag_model_manager.is_downloaded("embedding")
 
     def _build_series_retrieval_service(self, target_dir: Path | None = None) -> SeriesRetrievalService:
+        from backend.video_summary.infrastructure.rag.agent_memory.retrieval import SeriesRetrievalService
+
         return SeriesRetrievalService(
             workspace=self._workspace,
             db_uri=str(target_dir or self._index_dir),
@@ -251,6 +276,8 @@ class LazyAgentRuntimeProvider:
             from backend.video_summary.infrastructure.rag.agent_memory.api_models import ApiReranker, ModelApiSettings
             return ApiReranker(ModelApiSettings(settings.rerank_endpoint, settings.rerank_model,
                 settings.rerank_api_key, settings.api_timeout_seconds), client=self._model_http_client)
+        from backend.video_summary.infrastructure.rag.agent_memory.pinpoint import BGEReranker
+
         if self._rag_model_manager is not None:
             if not self._rag_model_manager.is_downloaded("reranker"):
                 return None
@@ -268,6 +295,8 @@ class LazyAgentRuntimeProvider:
         if not web_search_settings.enabled:
             return None
         if web_search_settings.provider == "litellm" and web_search_settings.mode == "native":
+            from backend.video_summary.infrastructure.llm.litellm_web_search import LiteLLMNativeWebSearchGateway
+
             return LiteLLMNativeWebSearchGateway(
                 provider=env_settings.provider,
                 model=env_settings.model,

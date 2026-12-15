@@ -39,22 +39,32 @@ from backend.video_summary.infrastructure.config.settings import (
     load_settings,
 )
 from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import build_fastembed_embedding
+from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import (
+    EMBEDDING_TEXT_FORMAT,
+    INDEX_SCHEMA_VERSION,
+    INDEX_TABLE_NAME,
+    SeriesSignature,
+    SeriesSignatureMap,
+    _artifact_fingerprint,
+    _build_video_signature,
+    _escape_lance_string,
+    _get_ai_summary,
+    _get_ai_summary_visual_evidence,
+    _get_visual_evidence,
+    _read_signature_file,
+    _write_signature_file,
+    build_embedding_profile,
+)
 from backend.video_summary.infrastructure.rag.rag_models import fastembed_model_roots, find_local_fastembed_model
 from backend.video_summary.library.ports import VideoLibraryReader
 
-INDEX_SCHEMA_VERSION = 7
-INDEX_TABLE_NAME = f"agent_graph_evidence_v{INDEX_SCHEMA_VERSION}"
 RERANK_EMBEDDING_MULTIPLIER = 4
 LANCEDB_OPTIMIZE_CLEANUP_OLDER_THAN = timedelta(minutes=10)
 # Only these metadata fields go into the embedded text. IDs, timings and empty fields made up ~90%
 # of the embedding tokens; the video title is left out too, because it repeated on every ~15-char
 # transcript chunk (~70% of what remained) and search is already scoped to a series or video.
 EMBED_METADATA_KEYS = frozenset({"chapter_title"})
-# Bump whenever the embedded text changes, so stored indexes are rebuilt instead of mixing formats.
-EMBEDDING_TEXT_FORMAT = 3
 LOGGER = logging.getLogger(__name__)
-SeriesSignature = tuple[str, ...]
-SeriesSignatureMap = dict[str, SeriesSignature]
 COMMON_METADATA_DEFAULTS: dict[str, object] = {
     "doc_id": "",
     "series_id": "",
@@ -871,48 +881,10 @@ def _build_series_signature(workspace: VideoLibraryReader, series_id: str) -> Se
     return tuple(sorted(_build_video_signature(workspace, series, video) for video in series.videos))
 
 
-def _build_video_signature(workspace: VideoLibraryReader, series, video) -> str:
-    artifacts = (
-        workspace.get_video_summary(series.id, video.id),
-        workspace.get_video_transcript(series.id, video.id),
-        workspace.get_video_notes(series.id, video.id),
-        workspace.get_video_knowledge_cards(series.id, video.id),
-        _get_visual_evidence(workspace, series.id, video.id),
-        _get_ai_summary(workspace, series.id, video.id),
-        _get_ai_summary_visual_evidence(workspace, series.id, video.id),
-        (series.title, video.title),
-    )
-    return f"{series.id}:{video.id}:{video.status}:{int(video.processed)}:" + ":".join(
-        _artifact_fingerprint(value) for value in artifacts
-    )
-
-
 def _build_workspace_signature(workspace: VideoLibraryReader) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """生成旧版全工作区签名（`(series_ids, video_parts)`），用于兼容历史 signature 文件。"""
     signatures = _build_series_signatures(workspace)
     return tuple(sorted(signatures)), tuple(sorted(item for signature in signatures.values() for item in signature))
-
-
-def _artifact_fingerprint(value: object) -> str:
-    """把任意 Pydantic / dict 对象序列化为 SHA1，作为内容指纹。
-
-    `None` 返回字面量 `"0"`（与缺失制品区分）；其他值用 `model_dump(mode="json")`
-    序列化后排序编码，保证字段顺序无关。
-    """
-    if value is None:
-        return "0"
-    if hasattr(value, "model_dump"):
-        payload = value.model_dump(mode="json")
-    else:
-        payload = value
-    encoded = json.dumps(
-        payload,
-        ensure_ascii=False,
-        sort_keys=True,
-        default=str,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha1(encoded).hexdigest()
 
 
 def _build_documents(workspace: VideoLibraryReader) -> list[RetrievalDocument]:
@@ -983,13 +955,6 @@ def _build_documents_for_assets(
     if ai_summary_visual_evidence is not None:
         documents.extend(_build_ai_summary_visual_evidence_documents(ai_summary_visual_evidence))
     return documents
-
-
-def build_embedding_profile(settings: AgentRetrievalSettings) -> dict[str, object]:
-    """Identity of the stored vectors; a published index whose profile differs gets rebuilt."""
-    return {"provider": settings.embedding_provider, "model": settings.embedding_model,
-        "endpoint": settings.embedding_endpoint, "dimensions": settings.embedding_dimensions,
-        "text_format": EMBEDDING_TEXT_FORMAT}
 
 
 def _excluded_embed_metadata_keys(metadata: dict[str, object]) -> list[str]:
@@ -1167,22 +1132,6 @@ def _build_ai_summary_visual_evidence_documents(visual_evidence) -> list[Retriev
             )
         )
     return documents
-
-
-def _get_visual_evidence(workspace: VideoLibraryReader, series_id: str, video_id: str):
-    """兼容尚未实现新视觉制品读取端口的历史测试/外部工作区。"""
-    reader = getattr(workspace, "get_video_visual_evidence", None)
-    return reader(series_id, video_id) if callable(reader) else None
-
-
-def _get_ai_summary(workspace: VideoLibraryReader, series_id: str, video_id: str):
-    reader = getattr(workspace, "get_video_ai_summary", None)
-    return reader(series_id, video_id) if callable(reader) else None
-
-
-def _get_ai_summary_visual_evidence(workspace: VideoLibraryReader, series_id: str, video_id: str):
-    reader = getattr(workspace, "get_video_ai_summary_visual_evidence", None)
-    return reader(series_id, video_id) if callable(reader) else None
 
 
 _TRANSCRIPT_CHUNK_TARGET_CHARS = 260
@@ -1377,36 +1326,6 @@ def _table_exists(db_uri: str, table_name: str) -> bool:
     connection = lancedb.connect(db_uri)
     table_names = set(connection.table_names())
     return table_name in table_names
-
-
-def _escape_lance_string(value: str) -> str:
-    """把字符串中的 `\\` 与 `'` 转义，供 SQL `where` 子串拼接使用。"""
-    return value.replace("\\", "\\\\").replace("'", "\\'")
-
-
-def _write_signature_file(
-    db_uri: str,
-    table_name: str,
-    signature: SeriesSignatureMap,
-) -> None:
-    """Cache indexed content fingerprints; durable revisions remain in SQL."""
-    path = Path(db_uri) / "index-content.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"table": table_name, "series": signature}, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-
-
-def _read_signature_file(
-    db_uri: str,
-    table_name: str,
-) -> SeriesSignatureMap | None:
-    """Read fingerprints belonging to this immutable index generation."""
-    path = Path(db_uri) / "index-content.json"
-    if not path.is_file():
-        return None
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if payload["table"] != table_name:
-        raise ValueError("RAG content cache does not match the index table.")
-    return {key: tuple(values) for key, values in payload["series"].items()}
 
 
 def _expand_transcript_hit(

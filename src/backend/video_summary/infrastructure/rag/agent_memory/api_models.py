@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 from backend.core.metering import ResourceUsage, resource_budget_enabled, resource_call, response_usage
@@ -14,54 +12,13 @@ from llama_index.core.embeddings import BaseEmbedding
 from pydantic import PrivateAttr
 
 from backend.core.concurrency import request_slot
+from backend.video_summary.infrastructure.rag.agent_memory.model_api_types import (
+    ModelApiError,
+    ModelApiSettings,
+)
 from backend.video_summary.infrastructure.rag.agent_memory.pinpoint import (
     SemanticScorer,
 )
-
-
-class ModelApiError(RuntimeError):
-    def __init__(
-        self,
-        code: str,
-        *,
-        retryable: bool,
-        retry_after: float | None = None,
-        status_code: int | None = None,
-    ):
-        super().__init__(code)
-        self.code = code
-        self.retryable = retryable
-        self.retry_after = retry_after
-        self.status_code = status_code
-
-
-@dataclass(frozen=True)
-class ModelApiSettings:
-    endpoint: str
-    model: str
-    api_key: str = field(repr=False)
-    timeout_seconds: float = 60
-    dimensions: int | None = None
-
-    def __post_init__(self):
-        uri = urlsplit(self.endpoint)
-        if (
-            uri.scheme not in {"http", "https"}
-            or not uri.netloc
-            or uri.query
-            or uri.fragment
-        ):
-            raise ValueError(
-                "Model API endpoint must be an absolute HTTP URL without query or fragment."
-            )
-        if (
-            not self.model.strip()
-            or not self.api_key.strip()
-            or self.timeout_seconds <= 0
-        ):
-            raise ValueError("Model API requires model, key and positive timeout.")
-        if self.dimensions is not None and self.dimensions < 1:
-            raise ValueError("Embedding dimensions must be positive.")
 
 
 def _request(

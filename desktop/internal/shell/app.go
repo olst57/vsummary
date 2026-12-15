@@ -612,7 +612,7 @@ func (a *App) waitHealthy(timeout time.Duration) error {
 		select {
 		case <-a.quitCh:
 			return errors.New("application is quitting")
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }

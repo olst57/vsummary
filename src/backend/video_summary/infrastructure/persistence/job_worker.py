@@ -18,7 +18,7 @@ from backend.core.metering import bind_resource_budget
 from backend.core.concurrency import RequestLimiter, bind_request_limiter, request_slot
 from backend.shared.llm.litellm_gateway import bind_reasoning_stepdown_listener
 from backend.video_summary.infrastructure.persistence.execution_context import bind_execution_claim, ContentVersionConflictError
-from backend.video_summary.infrastructure.rag.agent_memory.api_models import ModelApiError
+from backend.video_summary.infrastructure.rag.agent_memory.model_api_types import ModelApiError
 
 from backend.video_summary.generation.usecases.generate_summary import GenerateCancelledError, _mirror_progress_cancellation
 from backend.video_summary.generation.cancellation import GenerationCancellationContext, TaskHandle

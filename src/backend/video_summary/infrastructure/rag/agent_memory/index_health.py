@@ -5,14 +5,12 @@ from __future__ import annotations
 import json
 import logging
 
-import lancedb
-
-from backend.video_summary.infrastructure.rag.agent_memory.retrieval import (
+from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import (
     INDEX_TABLE_NAME,
     _build_video_signature,
     _escape_lance_string,
     _read_signature_file,
-    _table_exists,
+    has_lance_table_dir,
 )
 
 
@@ -33,7 +31,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
     try:
         if plan.generation:
             index_dir = workspace.cache_root / "rag-index" / plan.generation
-            if index_dir.is_dir() and _table_exists(str(index_dir), INDEX_TABLE_NAME):
+            if index_dir.is_dir() and has_lance_table_dir(str(index_dir), INDEX_TABLE_NAME):
                 stored = _read_signature_file(str(index_dir), INDEX_TABLE_NAME)
                 profile_path = index_dir / "embedding-profile.json"
                 if stored is not None and profile_path.is_file():
@@ -44,11 +42,22 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
                         plan.revision > plan.completed_revision or profile_stale
                     ) else "ready"
                     if series is not None:
-                        table = lancedb.connect(str(index_dir)).open_table(INDEX_TABLE_NAME)
-                        for video in series.videos:
-                            if video.processed or video.has_transcript:
-                                where = (f"metadata.series_id = '{_escape_lance_string(series.id)}' "
-                                    f"AND metadata.video_id = '{_escape_lance_string(video.id)}'")
+                        stored_series = signatures.get(series.id, ())
+                        videos_to_probe = [
+                            video
+                            for video in series.videos
+                            if (video.processed or video.has_transcript)
+                            and any(value.startswith(f"{series.id}:{video.id}:") for value in stored_series)
+                        ]
+                        if videos_to_probe:
+                            import lancedb
+
+                            table = lancedb.connect(str(index_dir)).open_table(INDEX_TABLE_NAME)
+                            for video in videos_to_probe:
+                                where = (
+                                    f"metadata.series_id = '{_escape_lance_string(series.id)}' "
+                                    f"AND metadata.video_id = '{_escape_lance_string(video.id)}'"
+                                )
                                 if table.count_rows(where):
                                     indexed_video_ids.add(video.id)
     except (OSError, ValueError, KeyError, RuntimeError):

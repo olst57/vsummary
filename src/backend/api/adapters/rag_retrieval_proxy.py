@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from threading import Lock
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
-from backend.video_summary.infrastructure.rag.agent_memory import SeriesRetrievalService
 from backend.video_summary.infrastructure.rag.rag_models import RAG_EMBEDDING_REQUIRED_MESSAGE, RagModelManager
+
+if TYPE_CHECKING:
+    from backend.video_summary.infrastructure.rag.agent_memory import SeriesRetrievalService
 
 
 class _RagModelAwareRetrievalService:

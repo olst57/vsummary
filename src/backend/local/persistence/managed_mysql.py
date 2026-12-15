@@ -31,6 +31,7 @@ from backend.shared.filesystem import atomic_write_text
 from backend.video_summary.infrastructure.persistence.database import (
     DatabaseDriverError,
     DatabaseOptions,
+    _require_pymysql,
     create_database_engine,
 )
 from backend.local.persistence.local_credentials import (
@@ -38,7 +39,20 @@ from backend.local.persistence.local_credentials import (
     load_local_mysql_password,
     save_local_mysql_password,
 )
-from backend.video_summary.infrastructure.persistence.migrate import upgrade_to_head
+
+
+def upgrade_to_head(options: DatabaseOptions) -> None:
+    """延迟导入 Alembic 并把数据库升级到最新 Schema。"""
+
+    from backend.video_summary.infrastructure.persistence.migrate import upgrade_to_head as _upgrade_to_head
+
+    _upgrade_to_head(options)
+
+
+def _is_database_at_head(connection) -> bool:
+    from backend.video_summary.infrastructure.persistence.migrate import is_database_at_head
+
+    return is_database_at_head(connection)
 
 
 LOCAL_DATABASE_NAME: Final = "vsummary"
@@ -111,7 +125,12 @@ class ManagedLocalMySql:
     def paths(self) -> ManagedLocalMySqlPaths:
         return self._paths
 
-    def start_and_migrate(self, *, before_migrate: Callable[[DatabaseOptions], None] | None = None) -> DatabaseOptions:
+    def start_and_migrate(
+        self,
+        *,
+        before_migrate: Callable[[DatabaseOptions], None] | None = None,
+        on_server_started: Callable[[], None] | None = None,
+    ) -> DatabaseOptions:
         """确保 MySQL 运行并升级 Schema，返回应用使用的连接参数。"""
 
         self._require_database_driver()
@@ -122,6 +141,8 @@ class ManagedLocalMySql:
         try:
             state = self._read_runtime_state()
             database_ready = False
+            schema_at_head = False
+            changed_port = False
             if state is None:
                 if self._is_initialized():
                     options = self._recover_runtime_state()
@@ -133,13 +154,16 @@ class ManagedLocalMySql:
             else:
                 options = self._options_from_state(state)
                 options, changed_port = self._start_existing_instance(options)
+                if changed_port and on_server_started is not None:
+                    on_server_started()
             if not database_ready:
-                self._wait_for_database(options)
+                schema_at_head = bool(self._wait_for_database(options, check_schema_head=state is not None))
             if state is not None and changed_port:
                 self._write_runtime_state(options.parsed_url.port or 0)
             if before_migrate is not None:
                 before_migrate(options)
-            upgrade_to_head(options)
+            if not schema_at_head:
+                upgrade_to_head(options)
         except Exception as error:
             self.stop()
             raise ManagedLocalMySqlError(f"Managed MySQL startup or schema migration failed: {error}") from error
@@ -148,10 +172,7 @@ class ManagedLocalMySql:
     @staticmethod
     def _require_database_driver() -> None:
         try:
-            # create_database_engine performs the canonical driver check.
-            create_database_engine(
-                DatabaseOptions(url="mysql+pymysql://driver-check:driver-check@127.0.0.1:1/driver_check")
-            ).dispose()
+            _require_pymysql()
         except DatabaseDriverError as error:
             raise ManagedLocalMySqlError(str(error)) from error
 
@@ -278,19 +299,23 @@ class ManagedLocalMySql:
         except OSError as error:
             raise ManagedLocalMySqlError("Managed MySQL process could not be started.") from error
 
-    def _wait_for_database(self, options: DatabaseOptions) -> None:
+    def _wait_for_database(self, options: DatabaseOptions, *, check_schema_head: bool = False) -> bool:
         deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
         last_error: Exception | None = None
         while time.monotonic() < deadline:
+            engine = None
             try:
                 engine = create_database_engine(options)
                 with engine.connect() as connection:
                     connection.execute(text("SELECT 1"))
-                engine.dispose()
-                return
+                    at_head = _is_database_at_head(connection) if check_schema_head else False
+                return at_head
             except Exception as error:
                 last_error = error
-                time.sleep(0.25)
+                time.sleep(0.05)
+            finally:
+                if engine is not None:
+                    engine.dispose()
         error_tail = self._read_error_log_tail()
         raise ManagedLocalMySqlError(
             f"Managed MySQL did not become healthy within {STARTUP_TIMEOUT_SECONDS:.0f} seconds. {error_tail}"

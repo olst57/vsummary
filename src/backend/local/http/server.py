@@ -8,12 +8,6 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-import uvicorn
-
-from backend.core.workspace_events import WORKSPACE_EVENTS
-from backend.local.composition import build_local_container
-from backend.local.http.app import create_app
-from backend.local.persistence.managed_mysql import ManagedLocalMySqlPathError
 from backend.local.runtime_addons_loader import bootstrap_runtime_addons
 
 #: Bound how long Uvicorn waits for open HTTP/SSE connections on exit so the
@@ -22,12 +16,33 @@ from backend.local.runtime_addons_loader import bootstrap_runtime_addons
 GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = 3
 
 
-class _LocalUvicornServer(uvicorn.Server):
-    """Uvicorn server that immediately wakes SSE streams when exit begins."""
+def _build_local_uvicorn_server(app, *, host: str, port: int):
+    import uvicorn
+    from backend.core.workspace_events import WORKSPACE_EVENTS
 
-    def handle_exit(self, sig, frame) -> None:
-        WORKSPACE_EVENTS.begin_shutdown()
-        super().handle_exit(sig, frame)
+    class _LocalUvicornServer(uvicorn.Server):
+        """Uvicorn server that immediately wakes SSE streams when exit begins."""
+
+        def handle_exit(self, sig, frame) -> None:
+            WORKSPACE_EVENTS.begin_shutdown()
+            super().handle_exit(sig, frame)
+
+    return _LocalUvicornServer(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS,
+        )
+    )
+
+
+def _preload_http_runtime() -> None:
+    """Overlap FastAPI/router/uvicorn imports with mysqld startup."""
+    import uvicorn  # noqa: F401
+    from backend.core.workspace_events import WORKSPACE_EVENTS  # noqa: F401
+    from backend.local.composition import build_local_container  # noqa: F401
+    from backend.local.http.app import create_app  # noqa: F401
 
 
 def configure_event_loop_policy() -> None:
@@ -60,6 +75,8 @@ def main() -> None:
     if args.managed_mysql_home is None:
         raise RuntimeError("Local server requires --managed-mysql-home.")
 
+    from backend.local.persistence.managed_mysql import ManagedLocalMySqlPathError
+
     try:
         with local_server(
             mysql_home=args.managed_mysql_home,
@@ -70,6 +87,7 @@ def main() -> None:
         ) as server:
             # Desktop shell only: stdin EOF / "shutdown" ends the server so the
             # managed MySQL stops cleanly. No-op unless the shell set the flag.
+            from backend.core.workspace_events import WORKSPACE_EVENTS
             from backend.local.http.stdin_shutdown import install_stdin_shutdown_watcher
 
             install_stdin_shutdown_watcher(server, on_shutdown=WORKSPACE_EVENTS.begin_shutdown)
@@ -93,23 +111,35 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
 
     bootstrap_runtime_addons(data_root=data_root, runtime_root=runtime_root, app_root=root_dir)
 
-    from backend.video_summary.infrastructure.persistence.file_blob_store import FileBlobStore
     from backend.local.persistence.local_workspace_bootstrap import ensure_local_workspace_before_migration
-    from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
-    from backend.video_summary.infrastructure.persistence.database import create_session_factory
     from backend.local.persistence.managed_mysql import ManagedLocalMySql
-    from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
+    from backend.video_summary.infrastructure.persistence.database import create_session_factory
 
     managed_mysql = ManagedLocalMySql(mysql_home=mysql_home, data_root=data_root)
     sessions = None
+    workspace_events = None
     try:
+        def _prepare_workspace_before_migrate(options) -> None:
+            nonlocal sessions
+            sessions = create_session_factory(options)
+            ensure_local_workspace_before_migration(sessions)
+
         database_options = managed_mysql.start_and_migrate(
-            before_migrate=lambda options: ensure_local_workspace_before_migration(
-                create_session_factory(options)
-            )
+            before_migrate=_prepare_workspace_before_migrate,
+            on_server_started=_preload_http_runtime,
         )
         data_root = managed_mysql.paths.root
-        sessions = create_session_factory(database_options)
+        if sessions is None:
+            sessions = create_session_factory(database_options)
+
+        from backend.core.workspace_events import WORKSPACE_EVENTS
+        from backend.local.composition import build_local_container
+        from backend.local.http.app import create_app
+        from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
+        from backend.video_summary.infrastructure.persistence.file_blob_store import FileBlobStore
+        from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
+
+        workspace_events = WORKSPACE_EVENTS
         workspace_id = SqlVideoWorkspace.get_local_workspace_id(sessions)
         if workspace_id is None:
             workspace_id = SqlControlPlaneRepository(sessions).create_workspace(
@@ -125,16 +155,14 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
         )
         container = build_local_container(root_dir, workspace=workspace)
         WORKSPACE_EVENTS.reset_shutdown()
-        yield _LocalUvicornServer(
-            uvicorn.Config(
-                create_app(container, frontend_root=repository_root, data_root=data_root),
-                host=host,
-                port=port,
-                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS,
-            )
+        yield _build_local_uvicorn_server(
+            create_app(container, frontend_root=repository_root, data_root=data_root),
+            host=host,
+            port=port,
         )
     finally:
-        WORKSPACE_EVENTS.begin_shutdown()
+        if workspace_events is not None:
+            workspace_events.begin_shutdown()
         if sessions is not None:
             sessions.kw["bind"].dispose()
         managed_mysql.stop()
