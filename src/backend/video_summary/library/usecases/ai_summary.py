@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Protocol, Callable
 
 from backend.core.errors import UserVisibleError
@@ -53,8 +54,10 @@ class GenerateVideoAiSummary:
         generator: AiSummaryGenerator,
         index_refresher: WorkspaceIndexRefresher | None = None,
         max_visual_input_images: int | None = None,
+        max_visual_input_images_policy: Callable[[], int | None] | None = None,
         multimodal_enabled: bool = True,
         frame_pool_builder: VisualFramePoolBuilder | None = None,
+        frame_pool_output_dir: Callable[[str], Path] | None = None,
         note_frame_materializer: NoteFrameMaterializer | None = None,
         multimodal_policy: Callable[[], bool] | None = None,
         saved_visual_context=None,
@@ -63,10 +66,12 @@ class GenerateVideoAiSummary:
         self._generator = generator
         self._index_refresher = index_refresher
         self._max_visual_input_images = max_visual_input_images
+        self._max_visual_input_images_policy = max_visual_input_images_policy
         self._multimodal_enabled = multimodal_enabled
         self._multimodal_policy = multimodal_policy
         self._saved_visual_context = saved_visual_context
         self._frame_pool_builder = frame_pool_builder
+        self._frame_pool_output_dir = frame_pool_output_dir
         self._note_frame_materializer = note_frame_materializer
 
     def run(self, series_id: str, video_id: str, *, template: str = "general") -> VideoAiSummaryDTO | None:
@@ -91,6 +96,11 @@ class GenerateVideoAiSummary:
 
     def _generation_requests(self, series_id: str, video_id: str, *, template: str):
         multimodal_enabled = self._multimodal_policy() if self._multimodal_policy is not None else self._multimodal_enabled
+        max_visual_input_images = (
+            self._max_visual_input_images_policy()
+            if self._max_visual_input_images_policy is not None
+            else self._max_visual_input_images
+        )
         source = self._workspace.get_video_source(series_id, video_id) if multimodal_enabled else None
         transcript = self._workspace.get_video_transcript(series_id, video_id)
         if transcript is None:
@@ -99,8 +109,19 @@ class GenerateVideoAiSummary:
         visual_context = VideoAiNoteVisualContextDTO(frames=[])
         if multimodal_enabled and source is None and self._saved_visual_context is not None:
             visual_context = self._saved_visual_context(series_id, video_id)
-        if source is not None and multimodal_enabled and self._max_visual_input_images is not None and self._frame_pool_builder is not None:
-            visual_context = _build_frame_pool_context(source, visual_context, self._max_visual_input_images, self._frame_pool_builder)
+        if source is not None and multimodal_enabled and max_visual_input_images is not None and self._frame_pool_builder is not None:
+            pool_output_dir = (
+                self._frame_pool_output_dir(video_id)
+                if self._frame_pool_output_dir is not None
+                else source.output_dir
+            )
+            visual_context = _build_frame_pool_context(
+                source,
+                visual_context,
+                max_visual_input_images,
+                self._frame_pool_builder,
+                pool_output_dir=pool_output_dir,
+            )
         generated = yield dict(transcript=transcript, summary=None, visual_context=visual_context, template=template)
         title, content = _split_note_title(generated.content, fallback=transcript.title)
         content = constrain_ai_note_image_markers(
@@ -152,10 +173,17 @@ class UpdateVideoAiSummary:
         return result
 
 
-def _build_frame_pool_context(source, existing: VideoAiNoteVisualContextDTO, max_input_images: int, frame_pool_builder: VisualFramePoolBuilder) -> VideoAiNoteVisualContextDTO:
+def _build_frame_pool_context(
+    source,
+    existing: VideoAiNoteVisualContextDTO,
+    max_input_images: int,
+    frame_pool_builder: VisualFramePoolBuilder,
+    *,
+    pool_output_dir: Path | None = None,
+) -> VideoAiNoteVisualContextDTO:
     pool = frame_pool_builder(
         video_path=source.source_path,
-        output_dir=source.output_dir,
+        output_dir=pool_output_dir if pool_output_dir is not None else source.output_dir,
         max_input_images=max_input_images,
     )
     frames = [

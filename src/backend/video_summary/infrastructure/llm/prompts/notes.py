@@ -65,6 +65,7 @@ def build_ai_note_prompt(
     note_visual_mode: str = "off",
     note_max_images: int = 10,
     output_language: str = "auto",
+    structured_json: bool = False,
 ) -> str:
     """构建直接生成 AI 笔记时使用的提示词。
 
@@ -92,6 +93,12 @@ def build_ai_note_prompt(
         else ""
     )
     visual_section = _build_visual_section(visual_context, note_visual_mode, note_max_images)
+    format_instruction = (
+        "- 将完整 Markdown 正文填入 JSON 的 markdown 字段：首行 `# 标题` 后必须写出分章节的完整正文段落"
+        "（JSON 字符串内使用 \\n 换行），不能只写标题行，不要用代码块包裹。\n"
+        if structured_json
+        else "- 只输出最终 Markdown 正文，不要用代码块包裹，也不要加开场白或结束语。\n"
+    )
     return (
         "你是专业的视频笔记助手，擅长把视频转写整理成内容完整、条理清晰、可以直接复习的 Markdown 笔记。\n\n"
         f"视频标题：{title}\n"
@@ -108,7 +115,7 @@ def build_ai_note_prompt(
         "输出要求：\n"
         "- 第一行用一级标题给这篇笔记起名，格式 `# 标题`：概括视频主题、不超过 20 字（英文不超过 10 个单词），"
         "不要照抄视频标题，不要用感叹号、营销词或活动标签。\n"
-        "- 只输出最终 Markdown 正文，不要用代码块包裹，也不要加开场白或结束语。\n"
+        f"{format_instruction}"
         "- 编号标题统一写成 `## 1. 标题`；如需加粗编号，写成 `1\\. **内容**`，避免被渲染成有序列表。\n"
         f"{summary_section}{outline_section}{visual_section}\n视频转写（格式：时间 - 内容）：\n---\n{transcript_text.strip()}\n---"
         + build_output_language_rule(output_language)

@@ -81,7 +81,10 @@ class AiSummaryPayload(BaseModel):
                 return repair_collapsed_markdown(normalized)
             raise ValueError(_COLLAPSED_MARKDOWN_ERROR_MESSAGE)
         if is_heading_only_markdown(stripped):
-            raise ValueError("AI 概括 markdown 正文不能为空，不能仅包含标题行。")
+            raise ValueError(
+                "AI 概括 markdown 正文不能为空，不能仅包含标题行；"
+                "请在首行 # 标题之后使用 \\n\\n 换行并写出完整分章节正文内容。"
+            )
         return normalized
 
 
@@ -101,6 +104,8 @@ class LiteLLMNoteGenerator:
                     response_model=AiSummaryPayload,
                     temperature=NOTE_TEMPERATURE,
                     stop_retry_on=_make_collapsed_markdown_stop_retry(),
+                    fallback_mode_on=_is_markdown_validation_error,
+                    drop_previous_output_on=_is_heading_or_empty_markdown_validation_error,
                 )
             )
             try:
@@ -118,6 +123,8 @@ class LiteLLMNoteGenerator:
                     response_model=AiSummaryPayload,
                     temperature=NOTE_TEMPERATURE,
                     stop_retry_on=_make_collapsed_markdown_stop_retry(),
+                    fallback_mode_on=_is_markdown_validation_error,
+                    drop_previous_output_on=_is_heading_or_empty_markdown_validation_error,
                 )
             )
             try:
@@ -156,6 +163,7 @@ class LiteLLMNoteGenerator:
             note_visual_mode=note_visual_mode,
             note_max_images=note_max_images,
             output_language=getattr(self._gateway, "output_language", "auto"),
+            structured_json=True,
         ) + (
             "\n额外输出要求：返回 JSON 对象，包含 markdown、visual_evidence 与 citations。"
             "markdown 是最终 AI 概括 Markdown（JSON 字符串内请使用 \\n 换行分隔标题、章节与段落）；"
@@ -206,6 +214,15 @@ class LiteLLMNoteGenerator:
         )
 
 
+def _is_markdown_validation_error(error: Exception | None) -> bool:
+    if not isinstance(error, ValidationError):
+        return False
+    issues = error.errors(include_input=False, include_url=False)
+    if not issues:
+        return False
+    return all(tuple(issue.get("loc", ())) == ("markdown",) for issue in issues)
+
+
 def _is_collapsed_markdown_validation_error(error: Exception | None) -> bool:
     if not isinstance(error, ValidationError):
         return False
@@ -217,6 +234,10 @@ def _is_collapsed_markdown_validation_error(error: Exception | None) -> bool:
         and _COLLAPSED_MARKDOWN_ERROR_MARKER in str(issue.get("msg", ""))
         for issue in issues
     )
+
+
+def _is_heading_or_empty_markdown_validation_error(error: Exception | None) -> bool:
+    return _is_markdown_validation_error(error) and not _is_collapsed_markdown_validation_error(error)
 
 
 def _make_collapsed_markdown_stop_retry() -> Callable[[Exception], bool]:
@@ -232,24 +253,45 @@ def _make_collapsed_markdown_stop_retry() -> Callable[[Exception], bool]:
     return _stop_retry
 
 
+def _recovered_payload_rank(payload: AiSummaryPayload, attempt_order: int) -> tuple[int, int, int]:
+    text = payload.markdown.strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    subheading_count = sum(1 for line in lines if re.match(r"^#{2,6}\s+\S", line))
+    non_ws_chars = sum(1 for ch in text if not ch.isspace())
+    return (1 if subheading_count > 0 else 0, non_ws_chars, attempt_order)
+
+
 def _recover_collapsed_markdown_payload(error: StructuredValidationError) -> AiSummaryPayload | None:
-    if _is_collapsed_markdown_validation_error(error.validation_error):
-        candidate_raw_text = error.raw_text
-    elif _is_collapsed_markdown_validation_error(error.last_validation_error):
-        candidate_raw_text = error.last_validation_raw_text
+    raw_candidates: list[tuple[str, Exception | None]] = []
+    if error.validation_failures:
+        raw_candidates.extend(error.validation_failures)
     else:
-        return None
-    if not candidate_raw_text.strip():
-        return None
-    try:
-        recovered = validate_json_response(
-            raw_text=candidate_raw_text,
-            response_model=AiSummaryPayload,
-            context={"allow_collapsed_markdown": True},
-        )
-    except Exception:
-        return None
-    return recovered if isinstance(recovered, AiSummaryPayload) else None
+        raw_candidates.append((error.raw_text, error.validation_error))
+        if error.last_validation_raw_text and error.last_validation_raw_text != error.raw_text:
+            raw_candidates.append((error.last_validation_raw_text, error.last_validation_error))
+
+    best_payload: AiSummaryPayload | None = None
+    best_rank: tuple[int, int, int] | None = None
+    for order, (candidate_raw_text, candidate_error) in enumerate(raw_candidates):
+        if not _is_collapsed_markdown_validation_error(candidate_error):
+            continue
+        if not candidate_raw_text.strip():
+            continue
+        try:
+            recovered = validate_json_response(
+                raw_text=candidate_raw_text,
+                response_model=AiSummaryPayload,
+                context={"allow_collapsed_markdown": True},
+            )
+        except Exception:
+            continue
+        if not isinstance(recovered, AiSummaryPayload):
+            continue
+        rank = _recovered_payload_rank(recovered, order)
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best_payload = recovered
+    return best_payload
 
 
 def _resolve_collapsed_recovery_or_raise(error: StructuredValidationError) -> AiSummaryPayload:

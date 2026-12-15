@@ -484,6 +484,219 @@ def test_note_generator_still_rejects_persistent_heading_only_output(asynchronou
         else:
             generator.run_ai_summary(**arguments)
     assert len(calls) == 3
+    # 标题行失败时应单调降级 schema -> json_object -> prompt，且不把残缺标题 JSON 作为 assistant 回塞
+    assert calls[0]["response_format"] is AiSummaryPayload
+    assert calls[1]["response_format"] == {"type": "json_object"}
+    assert calls[2]["response_format"] is None
+    for retry_call in calls[1:]:
+        assert "assistant" not in [msg["role"] for msg in retry_call["messages"]]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_note_generator_heading_only_recovers_after_mode_fallback_to_prompt(asynchronous: bool) -> None:
+    import json
+    from backend.shared.llm import LiteLLMCompletionGateway
+
+    calls: list[dict] = []
+    heading_only_json = json.dumps(
+        {
+            "markdown": "# 自卑者的优越感陷阱：读《地下室手记》的自我剖析与心理自救指南",
+            "visual_evidence": [],
+            "citations": [{"citation_id": 1, "source_type": "transcript", "timestamp_seconds": 2.5}],
+        },
+        ensure_ascii=False,
+    )
+    full_multiline_json = json.dumps(
+        {
+            "markdown": (
+                "# 自卑者的优越感陷阱\n\n"
+                "## 1. 痛苦与深度思考\n\n"
+                "视频借《地下室手记》剖析自卑与自傲之间的心理张力[1]。"
+            ),
+            "visual_evidence": [],
+            "citations": [{"citation_id": 1, "source_type": "transcript", "timestamp_seconds": 2.5}],
+        },
+        ensure_ascii=False,
+    )
+    responses = iter([
+        {"choices": [{"message": {"content": heading_only_json}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": heading_only_json}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": full_multiline_json}, "finish_reason": "stop"}]},
+    ])
+
+    def fake_completion(**kwargs):
+        calls.append(dict(kwargs))
+        return next(responses)
+
+    async def fake_acompletion(**kwargs):
+        calls.append(dict(kwargs))
+        return next(responses)
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="ds-v4.1-flash-1017",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_completion,
+        acompletion_fn=fake_acompletion,
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=VideoTranscriptDTO(
+            "series-1", "video-1", "地下室手记", 60, [TranscriptSegmentDTO(2.5, 5.0, "视频借地下室手记剖析心理张力")]
+        ),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    note = asyncio.run(generator.arun_ai_summary(**arguments)) if asynchronous else generator.run_ai_summary(**arguments)
+
+    assert len(calls) == 3
+    assert [call["response_format"] for call in calls] == [AiSummaryPayload, {"type": "json_object"}, None]
+    assert "只输出最终 Markdown 正文" not in str(calls[0]["messages"][0]["content"])
+    assert "## 1. 痛苦与深度思考" in note.content
+    assert [c.id for c in note.citations] == ["1"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_note_generator_recovers_richer_round_one_collapsed_markdown_over_short_retry(asynchronous: bool) -> None:
+    import json
+    from backend.shared.llm import LiteLLMCompletionGateway
+    from backend.video_summary.library.usecases.ai_notes import split_note_title
+
+    calls: list[dict] = []
+    rich_round_one = json.dumps(
+        {
+            "markdown": (
+                "# 自卑与自傲的心理结构"
+                "## 1. 深度思考与痛苦的权衡视频以朋友断药引入核心议题，讨论失去思考深度比情绪痛苦更致命[1]。"
+                "## 2. 自我接纳与行动出路将情绪转化为知识与创作产出，走出虚无主义。"
+            ),
+            "visual_evidence": [],
+            "citations": [{"citation_id": 1, "source_type": "transcript", "timestamp_seconds": 2.5}],
+        },
+        ensure_ascii=False,
+    )
+    short_round_two = json.dumps(
+        {
+            "markdown": "# 自卑与自傲。视频简短总结了地下室手记中的心理矛盾与自救路径。",
+            "visual_evidence": [],
+            "citations": [],
+        },
+        ensure_ascii=False,
+    )
+    responses = iter([
+        {"choices": [{"message": {"content": rich_round_one}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": short_round_two}, "finish_reason": "stop"}]},
+    ])
+
+    def fake_completion(**kwargs):
+        calls.append(dict(kwargs))
+        return next(responses)
+
+    async def fake_acompletion(**kwargs):
+        calls.append(dict(kwargs))
+        return next(responses)
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="ds-v4.1-flash-1017",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_completion,
+        acompletion_fn=fake_acompletion,
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=VideoTranscriptDTO(
+            "series-1", "video-1", "地下室手记", 60, [TranscriptSegmentDTO(2.5, 5.0, "朋友断药引入核心议题")]
+        ),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    note = asyncio.run(generator.arun_ai_summary(**arguments)) if asynchronous else generator.run_ai_summary(**arguments)
+
+    assert len(calls) == 2
+    assert calls[1]["response_format"] == {"type": "json_object"}
+    title, body = split_note_title(note.content, fallback="地下室手记")
+    assert title == "自卑与自傲的心理结构"
+    assert "## 1. 深度思考与痛苦的权衡" in body
+    assert "## 2. 自我接纳与行动出路" in body
+    assert [c.id for c in note.citations] == ["1"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_note_generator_rescues_round_one_collapsed_markdown_when_retries_become_heading_only(asynchronous: bool) -> None:
+    import json
+    from backend.shared.llm import LiteLLMCompletionGateway
+    from backend.video_summary.library.usecases.ai_notes import split_note_title
+
+    rich_round_one = json.dumps(
+        {
+            "markdown": (
+                "# Grape 接入 Agent 的三条路"
+                "## 1. 三条路线与边界视频对比了三条接入路线并给出落地建议[1]。"
+            ),
+            "visual_evidence": [],
+            "citations": [{"citation_id": 1, "source_type": "transcript", "timestamp_seconds": 2.5}],
+        },
+        ensure_ascii=False,
+    )
+    heading_only = json.dumps(
+        {"markdown": "# Grape 接入 Agent 的三条路", "visual_evidence": [], "citations": []},
+        ensure_ascii=False,
+    )
+    responses = iter([
+        {"choices": [{"message": {"content": rich_round_one}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": heading_only}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": heading_only}, "finish_reason": "stop"}]},
+    ])
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="ds-v4.1-flash-1017",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=lambda **_kw: next(responses),
+        acompletion_fn=_async_iter_responder(responses),
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=VideoTranscriptDTO(
+            "series-1", "video-1", "Grape 视频", 60, [TranscriptSegmentDTO(2.5, 5.0, "三条接入路线")]
+        ),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    note = asyncio.run(generator.arun_ai_summary(**arguments)) if asynchronous else generator.run_ai_summary(**arguments)
+    title, body = split_note_title(note.content, fallback="Grape 视频")
+    assert title == "Grape 接入 Agent 的三条路"
+    assert "## 1. 三条路线与边界" in body
+    assert [c.id for c in note.citations] == ["1"]
+
+
+def _async_iter_responder(responses):
+    async def _respond(**_kwargs):
+        return next(responses)
+
+    return _respond
 
 
 class _SequencedGateway:

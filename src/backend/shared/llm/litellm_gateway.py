@@ -76,6 +76,7 @@ class StructuredValidationError(RuntimeError):
         last_validation_raw_text: str = "",
         last_validation_error: ValidationError | None = None,
         attempts: int = 0,
+        validation_failures: Sequence[tuple[str, ValidationError]] = (),
     ) -> None:
         super().__init__(message)
         self.raw_text = raw_text
@@ -87,6 +88,7 @@ class StructuredValidationError(RuntimeError):
         self.last_validation_error = last_validation_error or (
             validation_error if isinstance(validation_error, ValidationError) else None
         )
+        self.validation_failures: tuple[tuple[str, ValidationError], ...] = tuple(validation_failures)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -659,6 +661,8 @@ class LiteLLMCompletionGateway:
         retries: int = 2,
         validation_context: dict[str, Any] | None = None,
         stop_retry_on: Callable[[Exception], bool] | None = None,
+        fallback_mode_on: Callable[[Exception], bool] | None = None,
+        drop_previous_output_on: Callable[[Exception], bool] | None = None,
     ) -> StructuredResponseT:
         """同步结构化输出：要求 LLM 返回符合 Pydantic schema 的对象。
 
@@ -676,6 +680,10 @@ class LiteLLMCompletionGateway:
             validation_context: 透传给 ``model_validate(context=...)`` 的校验上下文。
             stop_retry_on: 校验失败时调用；返回 True 则提前停止重试并抛出
                 ``StructuredValidationError``，交由调用方走低成本补救路径。
+            fallback_mode_on: 校验失败时调用；返回 True 则下一轮单调降级结构化模式
+                （schema → json_object → prompt），且不覆盖全局模式缓存。
+            drop_previous_output_on: 校验失败时调用；返回 True 则下一轮不回塞残缺
+                的上一轮输出，避免模型被错误输出锚定。
 
         Returns:
             通过校验的 Pydantic 模型实例。
@@ -691,6 +699,8 @@ class LiteLLMCompletionGateway:
         current_reasoning_effort = self._reasoning_effort
         last_validation_raw_text = ""
         last_validation_error: ValidationError | None = None
+        validation_failures: list[tuple[str, ValidationError]] = []
+        excluded_modes: set[StructuredModeName] = set()
 
         for attempt_index in range(retries + 1):
             modes = _build_structured_request_modes(
@@ -699,8 +709,10 @@ class LiteLLMCompletionGateway:
                 response_model=response_model,
                 validation_error=validation_error,
                 previous_output=retry_previous_output,
+                excluded_modes=excluded_modes,
             )
             mode_errors: list[str] = []
+            used_mode: StructuredModeName = ""
             for mode_name, structured_messages, response_format in modes:
                 log_llm_event("structured_round_started", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name,
@@ -712,7 +724,9 @@ class LiteLLMCompletionGateway:
                         response_format=response_format,
                         reasoning_effort_override=current_reasoning_effort,
                     )
-                    _remember_structured_mode(self._structured_mode_cache_key, mode_name)
+                    used_mode = mode_name
+                    if not excluded_modes:
+                        _remember_structured_mode(self._structured_mode_cache_key, mode_name)
                     break
                 except Exception as error:
                     log_llm_event("structured_mode_failed", model=self._model,
@@ -735,13 +749,18 @@ class LiteLLMCompletionGateway:
                 )
                 log_llm_event("structured_validation_passed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
-                    finish_reason=last_finish_reason)
+                    mode=used_mode, finish_reason=last_finish_reason)
                 return validated  # type: ignore[return-value]
             except Exception as error:
                 if isinstance(error, ValidationError):
                     last_validation_raw_text = last_raw_text
                     last_validation_error = error
+                    validation_failures.append((last_raw_text, error))
                 stop_early = stop_retry_on is not None and stop_retry_on(error)
+                fallback_mode = fallback_mode_on is not None and fallback_mode_on(error)
+                drop_previous_output = drop_previous_output_on is not None and drop_previous_output_on(error)
+                if fallback_mode and used_mode and not stop_early:
+                    excluded_modes.update(_modes_at_or_stricter_than(used_mode))
                 truncated_output = (
                     last_finish_reason == "length"
                     or (
@@ -759,18 +778,20 @@ class LiteLLMCompletionGateway:
                         if last_finish_reason == "length"
                         else f"{describe_validation_error(error)}（上一轮输出过长且未能构成完整 JSON，请精简后重新输出完整 JSON 对象。）"
                     )
+                elif drop_previous_output:
+                    retry_previous_output = ""
+                    validation_error = describe_validation_error(error)
                 else:
                     retry_previous_output = last_raw_text
                     validation_error = describe_validation_error(error)
                 log_llm_event("structured_validation_failed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
+                    mode=used_mode,
                     error_type=type(error).__name__,
                     finish_reason=last_finish_reason,
                     truncated=truncated_output,
                     next_reasoning_effort=current_reasoning_effort,
-                    fields=[{"location": list(issue["loc"]), "type": issue["type"]}
-                        for issue in error.errors(include_input=False, include_url=False)]
-                        if isinstance(error, ValidationError) else [],
+                    fields=_summarize_validation_fields(error),
                     action="fail" if attempt_index == retries or stop_early else "regenerate")
                 if (
                     truncated_output
@@ -793,6 +814,7 @@ class LiteLLMCompletionGateway:
                         last_validation_raw_text=last_validation_raw_text,
                         last_validation_error=last_validation_error,
                         attempts=attempt_index + 1,
+                        validation_failures=validation_failures,
                     ) from error
 
         raise RuntimeError("LiteLLM 结构化请求失败: 未知错误。")
@@ -808,6 +830,8 @@ class LiteLLMCompletionGateway:
         num_retries: int | None = None,
         validation_context: dict[str, Any] | None = None,
         stop_retry_on: Callable[[Exception], bool] | None = None,
+        fallback_mode_on: Callable[[Exception], bool] | None = None,
+        drop_previous_output_on: Callable[[Exception], bool] | None = None,
     ) -> StructuredResponseT:
         """异步结构化输出：要求 LLM 返回符合 Pydantic schema 的对象。
 
@@ -823,6 +847,10 @@ class LiteLLMCompletionGateway:
             validation_context: 透传给 ``model_validate(context=...)`` 的校验上下文。
             stop_retry_on: 校验失败时调用；返回 True 则不再重试，直接抛出
                 ``StructuredValidationError``，交给调用方用更便宜的方式补救。
+            fallback_mode_on: 校验失败时调用；返回 True 则下一轮单调降级结构化模式
+                （schema → json_object → prompt），且不覆盖全局模式缓存。
+            drop_previous_output_on: 校验失败时调用；返回 True 则下一轮不回塞残缺
+                的上一轮输出，避免模型被错误输出锚定。
 
         Returns:
             通过校验的 Pydantic 模型实例。
@@ -838,6 +866,8 @@ class LiteLLMCompletionGateway:
         current_reasoning_effort = self._reasoning_effort
         last_validation_raw_text = ""
         last_validation_error: ValidationError | None = None
+        validation_failures: list[tuple[str, ValidationError]] = []
+        excluded_modes: set[StructuredModeName] = set()
 
         for attempt_index in range(retries + 1):
             modes = _build_structured_request_modes(
@@ -846,8 +876,10 @@ class LiteLLMCompletionGateway:
                 response_model=response_model,
                 validation_error=validation_error,
                 previous_output=retry_previous_output,
+                excluded_modes=excluded_modes,
             )
             mode_errors: list[str] = []
+            used_mode: StructuredModeName = ""
             for mode_name, structured_messages, response_format in modes:
                 log_llm_event("structured_round_started", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name,
@@ -861,7 +893,9 @@ class LiteLLMCompletionGateway:
                         num_retries=num_retries,
                         reasoning_effort_override=current_reasoning_effort,
                     )
-                    _remember_structured_mode(self._structured_mode_cache_key, mode_name)
+                    used_mode = mode_name
+                    if not excluded_modes:
+                        _remember_structured_mode(self._structured_mode_cache_key, mode_name)
                     break
                 except Exception as error:
                     log_llm_event("structured_mode_failed", model=self._model,
@@ -884,13 +918,18 @@ class LiteLLMCompletionGateway:
                 )
                 log_llm_event("structured_validation_passed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
-                    finish_reason=last_finish_reason)
+                    mode=used_mode, finish_reason=last_finish_reason)
                 return validated  # type: ignore[return-value]
             except Exception as error:
                 if isinstance(error, ValidationError):
                     last_validation_raw_text = last_raw_text
                     last_validation_error = error
+                    validation_failures.append((last_raw_text, error))
                 stop_early = stop_retry_on is not None and stop_retry_on(error)
+                fallback_mode = fallback_mode_on is not None and fallback_mode_on(error)
+                drop_previous_output = drop_previous_output_on is not None and drop_previous_output_on(error)
+                if fallback_mode and used_mode and not stop_early:
+                    excluded_modes.update(_modes_at_or_stricter_than(used_mode))
                 truncated_output = (
                     last_finish_reason == "length"
                     or (
@@ -908,18 +947,20 @@ class LiteLLMCompletionGateway:
                         if last_finish_reason == "length"
                         else f"{describe_validation_error(error)}（上一轮输出过长且未能构成完整 JSON，请精简后重新输出完整 JSON 对象。）"
                     )
+                elif drop_previous_output:
+                    retry_previous_output = ""
+                    validation_error = describe_validation_error(error)
                 else:
                     retry_previous_output = last_raw_text
                     validation_error = describe_validation_error(error)
                 log_llm_event("structured_validation_failed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
+                    mode=used_mode,
                     error_type=type(error).__name__,
                     finish_reason=last_finish_reason,
                     truncated=truncated_output,
                     next_reasoning_effort=current_reasoning_effort,
-                    fields=[{"location": list(issue["loc"]), "type": issue["type"]}
-                        for issue in error.errors(include_input=False, include_url=False)]
-                        if isinstance(error, ValidationError) else [],
+                    fields=_summarize_validation_fields(error),
                     action="fail" if attempt_index == retries or stop_early else "regenerate")
                 if (
                     truncated_output
@@ -942,6 +983,7 @@ class LiteLLMCompletionGateway:
                         last_validation_raw_text=last_validation_raw_text,
                         last_validation_error=last_validation_error,
                         attempts=attempt_index + 1,
+                        validation_failures=validation_failures,
                     ) from error
 
         raise RuntimeError("LiteLLM 结构化请求失败: 未知错误。")
@@ -1209,6 +1251,34 @@ def _is_unsupported_reasoning_effort_error(error: Exception) -> bool:
     )
 
 
+_STRUCTURED_MODE_ORDER: tuple[StructuredModeName, ...] = (
+    STRUCTURED_MODE_SCHEMA,
+    STRUCTURED_MODE_JSON_OBJECT,
+    STRUCTURED_MODE_PROMPT,
+)
+
+
+def _modes_at_or_stricter_than(mode_name: StructuredModeName) -> set[StructuredModeName]:
+    """返回指定模式及更严格的结构化模式集合，用于单调降级。"""
+    if mode_name not in _STRUCTURED_MODE_ORDER:
+        return {mode_name}
+    cutoff = _STRUCTURED_MODE_ORDER.index(mode_name)
+    return set(_STRUCTURED_MODE_ORDER[: cutoff + 1])
+
+
+def _summarize_validation_fields(error: Exception) -> list[dict[str, Any]]:
+    if not isinstance(error, ValidationError):
+        return []
+    return [
+        {
+            "location": list(issue["loc"]),
+            "type": issue["type"],
+            "message": str(issue.get("msg", ""))[:160],
+        }
+        for issue in error.errors(include_input=False, include_url=False)
+    ]
+
+
 def _build_structured_request_modes(
     *,
     cache_key: str,
@@ -1216,11 +1286,13 @@ def _build_structured_request_modes(
     response_model: type[BaseModel],
     validation_error: str | None,
     previous_output: str = "",
+    excluded_modes: set[StructuredModeName] | None = None,
 ) -> list[StructuredMode]:
     """构建结构化输出的三级降级模式列表。
 
     生成本次请求需要用到的全部模式（json_schema → json_object → prompt），
     按优先级排序；若已有缓存的成功模式，将其提升到列表首位以跳过不必要的降级尝试。
+    若传入 ``excluded_modes``，则过滤已降级排除的模式；若全部被排除则回退至 prompt 模式。
 
     Args:
         cache_key: 用于查询缓存的键（由 provider/base_url/model/api_key 生成）。
@@ -1228,6 +1300,8 @@ def _build_structured_request_modes(
         response_model: 期望的 Pydantic 模型类。
         validation_error: 上一次校验失败的错误信息（重试时追加到消息末尾）；
             若为 ``None`` 则说明是首次尝试。
+        previous_output: 上一轮模型输出。
+        excluded_modes: 本次重试已排除的结构化模式集合。
 
     Returns:
         ``(模式名, 处理后消息, response_format)`` 元组列表，按尝试顺序排列。
@@ -1260,13 +1334,16 @@ def _build_structured_request_modes(
         ),
     ]
     cached_mode = _lookup_structured_mode(cache_key)
-    if cached_mode is None:
-        return modes
-    selected = [mode for mode in modes if mode[0] == cached_mode]
-    if not selected:
-        return modes
-    remaining = [mode for mode in modes if mode[0] != cached_mode]
-    return [*selected, *remaining]
+    ordered = modes
+    if cached_mode is not None:
+        selected = [mode for mode in modes if mode[0] == cached_mode]
+        if selected:
+            remaining = [mode for mode in modes if mode[0] != cached_mode]
+            ordered = [*selected, *remaining]
+    if excluded_modes:
+        filtered = [mode for mode in ordered if mode[0] not in excluded_modes]
+        return filtered if filtered else [modes[-1]]
+    return ordered
 
 
 def _build_json_mode_messages(

@@ -852,6 +852,102 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
         self.assertEqual(async_calls, 1)
         self.assertEqual(async_ctx.exception.attempts, 1)
 
+    def test_structured_fallback_mode_and_drop_previous_output_do_not_poison_cache(self) -> None:
+        from backend.shared.llm import StructuredValidationError
+
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                calls: list[dict[str, object]] = []
+                responses = iter([
+                    {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]},
+                    {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]},
+                    {"choices": [{"message": {"content": '{"value": "ok"}'}, "finish_reason": "stop"}]},
+                    {"choices": [{"message": {"content": '{"value": "ok"}'}, "finish_reason": "stop"}]},
+                ])
+
+                def fake_sync(**kwargs):
+                    calls.append(dict(kwargs))
+                    return next(responses)
+
+                async def fake_async(**kwargs):
+                    calls.append(dict(kwargs))
+                    return next(responses)
+
+                gateway = LiteLLMCompletionGateway(
+                    provider="openai",
+                    model=f"mode-fallback-model-{is_async}",
+                    base_url="https://example.invalid/v1",
+                    api_key="test-key",
+                    completion_fn=fake_sync,
+                    acompletion_fn=fake_async,
+                )
+
+                if is_async:
+                    result = asyncio.run(
+                        gateway.acomplete_structured(
+                            [{"role": "user", "content": "hi"}],
+                            response_model=ValueCheckedPayload,
+                            retries=2,
+                            fallback_mode_on=lambda _err: True,
+                            drop_previous_output_on=lambda _err: True,
+                        )
+                    )
+                    followup = asyncio.run(
+                        gateway.acomplete_structured(
+                            [{"role": "user", "content": "next"}],
+                            response_model=ValueCheckedPayload,
+                        )
+                    )
+                else:
+                    result = gateway.complete_structured(
+                        [{"role": "user", "content": "hi"}],
+                        response_model=ValueCheckedPayload,
+                        retries=2,
+                        fallback_mode_on=lambda _err: True,
+                        drop_previous_output_on=lambda _err: True,
+                    )
+                    followup = gateway.complete_structured(
+                        [{"role": "user", "content": "next"}],
+                        response_model=ValueCheckedPayload,
+                    )
+
+                self.assertEqual(result.value, "ok")
+                self.assertEqual(followup.value, "ok")
+                self.assertEqual(
+                    [call["response_format"] for call in calls[:3]],
+                    [ValueCheckedPayload, {"type": "json_object"}, None],
+                )
+                # 第二轮与第三轮均未回塞坏的 assistant 输出
+                for retry_call in calls[1:3]:
+                    self.assertNotIn("assistant", [msg["role"] for msg in retry_call["messages"]])
+                # 全局缓存仍保留 schema 模式，不被临时降级污染
+                self.assertEqual(calls[3]["response_format"], ValueCheckedPayload)
+
+        # 验证所有失败轮次均记录在 validation_failures 中
+        fail_responses = iter([
+            {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]},
+            {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]},
+        ])
+        gateway_fail = LiteLLMCompletionGateway(
+            provider="openai",
+            model="history-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            completion_fn=lambda **_kw: next(fail_responses),
+            acompletion_fn=unused_async_completion,
+        )
+        with self.assertRaises(StructuredValidationError) as ctx:
+            gateway_fail.complete_structured(
+                [{"role": "user", "content": "hi"}],
+                response_model=ValueCheckedPayload,
+                retries=1,
+            )
+        self.assertEqual(len(ctx.exception.validation_failures), 2)
+        self.assertEqual(
+            [raw for raw, _err in ctx.exception.validation_failures],
+            ['{"value": "bad"}', '{"value": "bad"}'],
+        )
+
 
 class ValueCheckedPayload(BaseModel):
     value: str

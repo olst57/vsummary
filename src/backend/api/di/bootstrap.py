@@ -427,10 +427,12 @@ def build_workspace_services(
         resolved_note_generator,
         index_refresher,
         max_visual_input_images=settings.generation.max_visual_input_images,
+        max_visual_input_images_policy=lambda: load_effective_settings(config_path, root_dir).generation.max_visual_input_images,
         multimodal_enabled=settings.generation.ai_summary_multimodal_enabled,
-        multimodal_policy=(lambda: load_effective_settings(config_path, root_dir).generation.ai_summary_multimodal_enabled) if container.preference_store is not None else None,
+        multimodal_policy=lambda: load_effective_settings(config_path, root_dir).generation.ai_summary_multimodal_enabled,
         saved_visual_context=workspace.get_saved_visual_context,
         frame_pool_builder=build_or_load_visual_frame_pool,
+        frame_pool_output_dir=lambda video_id: workspace.cache_root / "generation-stages" / video_id,
         note_frame_materializer=materialize_ai_summary_frames,
     )
 
