@@ -11,10 +11,25 @@ from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import
     _escape_lance_string,
     _read_signature_file,
     has_lance_table_dir,
+    validate_lance_table_dir,
 )
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _extract_stored_video_ids(series_id: str, stored_series: tuple[str, ...]) -> frozenset[str]:
+    prefix = f"{series_id}:"
+    prefix_len = len(prefix)
+    video_ids: set[str] = set()
+    for entry in stored_series:
+        if not isinstance(entry, str) or not entry.startswith(prefix):
+            continue
+        rest = entry[prefix_len:]
+        video_id, sep, _ = rest.partition(":")
+        if sep and video_id:
+            video_ids.add(video_id)
+    return frozenset(video_ids)
 
 
 def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str | None = None):
@@ -23,6 +38,9 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
     error = None
     profile_stale = False
     indexed_video_ids = set()
+    stored_series: tuple[str, ...] = ()
+    stored_set: frozenset[str] = frozenset()
+    stored_video_ids: frozenset[str] = frozenset()
     series = None
     if series_id:
         series = next((item for item in workspace.list_series() if item.id == series_id), None)
@@ -32,6 +50,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
         if plan.generation:
             index_dir = workspace.cache_root / "rag-index" / plan.generation
             if index_dir.is_dir() and has_lance_table_dir(str(index_dir), INDEX_TABLE_NAME):
+                validate_lance_table_dir(str(index_dir), INDEX_TABLE_NAME)
                 stored = _read_signature_file(str(index_dir), INDEX_TABLE_NAME)
                 profile_path = index_dir / "embedding-profile.json"
                 if stored is not None and profile_path.is_file():
@@ -43,11 +62,13 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
                     ) else "ready"
                     if series is not None:
                         stored_series = signatures.get(series.id, ())
+                        stored_set = frozenset(stored_series)
+                        stored_video_ids = _extract_stored_video_ids(series.id, stored_series)
                         videos_to_probe = [
                             video
                             for video in series.videos
                             if (video.processed or video.has_transcript)
-                            and any(value.startswith(f"{series.id}:{video.id}:") for value in stored_series)
+                            and video.id in stored_video_ids
                         ]
                         if videos_to_probe:
                             import lancedb
@@ -60,7 +81,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
                                 )
                                 if table.count_rows(where):
                                     indexed_video_ids.add(video.id)
-    except (OSError, ValueError, KeyError, RuntimeError):
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError):
         LOGGER.exception("Published RAG index inspection failed")
         index_state = "failed"
         error = "检索索引无法读取，请重建索引。"
@@ -74,11 +95,9 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
             if index_state in {"missing", "failed"}:
                 video_states[video.id] = index_state
                 continue
-            stored = signatures.get(series_id, ())
-            prefix = f"{series_id}:{video.id}:"
-            if video.id not in indexed_video_ids or not any(value.startswith(prefix) for value in stored):
+            if video.id not in indexed_video_ids or video.id not in stored_video_ids:
                 video_states[video.id] = "missing"
-            elif profile_stale or _build_video_signature(workspace, series, video) not in stored:
+            elif profile_stale or _build_video_signature(workspace, series, video) not in stored_set:
                 video_states[video.id] = "stale"
             else:
                 video_states[video.id] = "ready"

@@ -120,7 +120,7 @@ vsummary/
 2. **立即亮窗口（Splash 态）**：不等待 Python 和 MySQL 初始化完才弹窗，而是第一时间通过 `mygo.NewWindow` 显示主窗口并加载内嵌启动页（展示“正在准备运行环境 → 启动私有数据库与服务 → 等待就绪”）。
 3. **拉起与健康探测**：
    - 在后台 goroutine 启动后端进程（若为 `--attach-url` 模式则跳过拉起）。
-   - 每 250ms 探测一次 `GET http://127.0.0.1:<port>/api/health`（见 `src/backend/api/routes/health.py`），直到返回 `200 {"status":"ok"}`。
+   - 每 50ms 探测一次 `GET http://127.0.0.1:<port>/api/health`（见 `src/backend/api/routes/health.py`），直到返回 `200 {"status":"ok"}`。
 4. **切换正式界面**：健康检查通过后调用 `win.Page().LoadURL("http://127.0.0.1:<port>")` 载入完整前端（打包态由 `src/backend/api/http/static_assets.py` 的 `mount_frontend_dist` 托管）。
 5. **异常诊断**：若子进程提前退出或超时（例如超过 45 秒未就绪、端口被未知进程占用、Win10 缺少 WebView2 Runtime），在窗口内渲染错误诊断页，展示最后 N 行后端日志，提供“重试启动 / 打开日志目录 / 复制诊断信息”按钮。
 

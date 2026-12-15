@@ -5,8 +5,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-import pytest
+from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import (
+    EMBEDDING_TEXT_FORMAT,
+    INDEX_TABLE_NAME,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SRC_ROOT = REPO_ROOT / "src"
@@ -67,16 +71,61 @@ def test_importing_managed_mysql_does_not_pull_alembic() -> None:
     assert result["loaded"] == []
 
 
+def test_workspace_services_from_import_does_not_leak_path_or_load_usecases() -> None:
+    result = _run_python_probe(
+        "import json, sys; "
+        "from backend.api.di.workspace_services import WorkspaceServices; "
+        "import backend.api.di.workspace_services as ws; "
+        "unknown_err = False\n"
+        "try:\n"
+        "    getattr(ws, '__nonexistent_dunder__')\n"
+        "except AttributeError:\n"
+        "    unknown_err = True\n"
+        "print(json.dumps({"
+        "'usecases_loaded': 'backend.video_summary.library.usecases' in sys.modules, "
+        "'has_path': '__path__' in ws.__dict__, "
+        "'unknown_err': unknown_err, "
+        "'in_all': 'WorkspaceServices' in ws.__all__"
+        "}))"
+    )
+    assert result == {
+        "usecases_loaded": False,
+        "has_path": False,
+        "unknown_err": True,
+        "in_all": True,
+    }
+
+
+def test_agent_graph_state_and_index_metadata_remain_lightweight() -> None:
+    result = _run_python_probe(
+        "import json, sys; "
+        "from backend.agent_graph import AgentGraphState; "
+        "import backend.video_summary.infrastructure.rag.agent_memory.index_metadata; "
+        "print(json.dumps({'loaded': [m for m in ('langgraph', 'langchain_core', 'lancedb', 'llama_index', 'pydantic', 'backend.video_summary.infrastructure.config.settings') if m in sys.modules]}))"
+    )
+    assert result["loaded"] == []
+
+
 def test_inspect_index_health_avoids_lancedb_when_unindexed_or_workspace_level(tmp_path: Path) -> None:
-    # Prepare an index generation directory on disk for cases (b) and (c) without importing lancedb
+    # Prepare a valid local LanceDB table directory skeleton (_versions/*.manifest) without importing lancedb
     gen_dir = tmp_path / "rag-index" / "gen-1"
-    (gen_dir / "agent_graph_evidence_v7.lance").mkdir(parents=True)
+    versions_dir = gen_dir / f"{INDEX_TABLE_NAME}.lance" / "_versions"
+    versions_dir.mkdir(parents=True)
+    (versions_dir / "1.manifest").write_bytes(b"manifest")
     (gen_dir / "index-content.json").write_text(
-        json.dumps({"table": "agent_graph_evidence_v7", "series": {"s-indexed": ["s-indexed:v1:hash"]}}),
+        json.dumps({"table": INDEX_TABLE_NAME, "series": {"s-indexed": ["s-indexed:v1:hash"]}}),
         encoding="utf-8",
     )
     (gen_dir / "embedding-profile.json").write_text(
-        json.dumps({"provider": "fastembed", "model": "m", "endpoint": "", "dimensions": None, "text_format": 3}),
+        json.dumps(
+            {
+                "provider": "fastembed",
+                "model": "m",
+                "endpoint": "",
+                "dimensions": None,
+                "text_format": EMBEDDING_TEXT_FORMAT,
+            }
+        ),
         encoding="utf-8",
     )
     probe = f"""
@@ -86,7 +135,7 @@ from types import SimpleNamespace
 from backend.video_summary.infrastructure.persistence.job_repository import IndexRefreshPlan
 from backend.video_summary.infrastructure.rag.agent_memory.index_health import inspect_index_health
 
-profile = {{"provider": "fastembed", "model": "m", "endpoint": "", "dimensions": None, "text_format": 3}}
+profile = {{"provider": "fastembed", "model": "m", "endpoint": "", "dimensions": None, "text_format": {EMBEDDING_TEXT_FORMAT}}}
 workspace = SimpleNamespace(
     cache_root=Path({str(tmp_path)!r}),
     list_series=lambda: [
@@ -117,3 +166,56 @@ print(json.dumps({{
     assert result["r3"] == {"v0": "not_required"}
     assert result["r4_index"] == "stale"
     assert result["r4_videos"] == {"v2": "missing"}
+
+
+def test_local_server_reuses_single_session_factory_wires_preload_and_disposes_in_order(tmp_path: Path) -> None:
+    from backend.local.http import server as local_server_mod
+    from backend.video_summary.infrastructure.persistence.database import DatabaseOptions
+
+    events: list[str] = []
+    fake_bind = MagicMock()
+    fake_bind.dispose.side_effect = lambda: events.append("dispose")
+    fake_sessions = MagicMock()
+    fake_sessions.kw = {"bind": fake_bind}
+    db_options = DatabaseOptions(url="mysql+pymysql://vsummary_app:secret@127.0.0.1:25331/vsummary")
+
+    class _FakeManagedMySql:
+        def __init__(self, *, mysql_home: Path, data_root: Path | None = None) -> None:
+            self.paths = MagicMock(root=data_root or tmp_path)
+
+        def start_and_migrate(self, *, before_migrate=None, on_server_started=None):
+            assert on_server_started is local_server_mod._preload_http_runtime
+            events.append("preload")
+            on_server_started()
+            assert before_migrate is not None
+            before_migrate(db_options)
+            return db_options
+
+        def stop(self) -> None:
+            events.append("stop")
+
+    fake_uvicorn = object()
+    with (
+        patch("backend.local.http.server.bootstrap_runtime_addons"),
+        patch("backend.local.persistence.managed_mysql.ManagedLocalMySql", _FakeManagedMySql),
+        patch(
+            "backend.video_summary.infrastructure.persistence.database.create_session_factory",
+            return_value=fake_sessions,
+        ) as create_sessions,
+        patch("backend.local.persistence.local_workspace_bootstrap.ensure_local_workspace_before_migration") as ensure_ws,
+        patch(
+            "backend.video_summary.infrastructure.persistence.sql_video_workspace.SqlVideoWorkspace.get_local_workspace_id",
+            return_value="ws-1",
+        ),
+        patch("backend.video_summary.infrastructure.persistence.sql_video_workspace.SqlVideoWorkspace"),
+        patch("backend.local.composition.build_local_container", return_value=MagicMock()),
+        patch("backend.local.http.app.create_app", return_value=MagicMock()),
+        patch.object(local_server_mod, "_build_local_uvicorn_server", return_value=fake_uvicorn),
+    ):
+        with local_server_mod.local_server(mysql_home=tmp_path / "mysql", data_root=tmp_path / "data") as srv:
+            assert srv is fake_uvicorn
+            events.append("running")
+
+    create_sessions.assert_called_once_with(db_options)
+    ensure_ws.assert_called_once_with(fake_sessions)
+    assert events == ["preload", "running", "dispose", "stop"]

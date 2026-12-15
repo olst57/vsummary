@@ -95,19 +95,14 @@ class LiteLLMNoteGenerator:
         workflow = self._ai_summary_requests(**kwargs)
         messages = next(workflow)
         while True:
-            try:
-                payload = self._gateway.complete_structured(
+            payload = _complete_with_collapsed_recovery(
+                lambda: self._gateway.complete_structured(
                     messages,
                     response_model=AiSummaryPayload,
                     temperature=NOTE_TEMPERATURE,
                     stop_retry_on=_make_collapsed_markdown_stop_retry(),
                 )
-            except StructuredValidationError as error:
-                recovered = _recover_collapsed_markdown_payload(error)
-                if recovered is None:
-                    raise
-                log_llm_event("ai_summary_collapsed_markdown_recovered", attempts=error.attempts)
-                payload = recovered
+            )
             try:
                 messages = workflow.send(payload)
             except StopIteration as completed:
@@ -117,19 +112,14 @@ class LiteLLMNoteGenerator:
         workflow = self._ai_summary_requests(**kwargs)
         messages = next(workflow)
         while True:
-            try:
-                payload = await self._gateway.acomplete_structured(
+            payload = await _acomplete_with_collapsed_recovery(
+                lambda: self._gateway.acomplete_structured(
                     messages,
                     response_model=AiSummaryPayload,
                     temperature=NOTE_TEMPERATURE,
                     stop_retry_on=_make_collapsed_markdown_stop_retry(),
                 )
-            except StructuredValidationError as error:
-                recovered = _recover_collapsed_markdown_payload(error)
-                if recovered is None:
-                    raise
-                log_llm_event("ai_summary_collapsed_markdown_recovered", attempts=error.attempts)
-                payload = recovered
+            )
             try:
                 messages = workflow.send(payload)
             except StopIteration as completed:
@@ -260,6 +250,28 @@ def _recover_collapsed_markdown_payload(error: StructuredValidationError) -> AiS
     except Exception:
         return None
     return recovered if isinstance(recovered, AiSummaryPayload) else None
+
+
+def _resolve_collapsed_recovery_or_raise(error: StructuredValidationError) -> AiSummaryPayload:
+    recovered = _recover_collapsed_markdown_payload(error)
+    if recovered is None:
+        raise error
+    log_llm_event("ai_summary_collapsed_markdown_recovered", attempts=error.attempts)
+    return recovered
+
+
+def _complete_with_collapsed_recovery(request_fn: Callable[[], AiSummaryPayload]) -> AiSummaryPayload:
+    try:
+        return request_fn()
+    except StructuredValidationError as error:
+        return _resolve_collapsed_recovery_or_raise(error)
+
+
+async def _acomplete_with_collapsed_recovery(request_fn) -> AiSummaryPayload:
+    try:
+        return await request_fn()
+    except StructuredValidationError as error:
+        return _resolve_collapsed_recovery_or_raise(error)
 
 
 def _finalize_ai_summary_images(

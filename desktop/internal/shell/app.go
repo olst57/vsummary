@@ -487,7 +487,7 @@ func (a *App) startupLoop() {
 			}
 		}
 		a.setSplashStage(splashStageWaitingHealth)
-		if err := a.waitHealthy(45 * time.Second); err != nil {
+		if err := a.runWaitHealthy(45 * time.Second); err != nil {
 			a.opts.Log.Printf("startup failed: %v", err)
 			a.logBackendFailureTail(30)
 			a.showError(err)

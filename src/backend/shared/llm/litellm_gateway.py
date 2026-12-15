@@ -674,6 +674,8 @@ class LiteLLMCompletionGateway:
             temperature: 采样温度，默认 0。
             retries: 最大重试次数（含首次），默认 2 次（共 3 轮）。
             validation_context: 透传给 ``model_validate(context=...)`` 的校验上下文。
+            stop_retry_on: 校验失败时调用；返回 True 则提前停止重试并抛出
+                ``StructuredValidationError``，交由调用方走低成本补救路径。
 
         Returns:
             通过校验的 Pydantic 模型实例。

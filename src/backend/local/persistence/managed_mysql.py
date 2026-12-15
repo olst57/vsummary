@@ -71,6 +71,14 @@ class ManagedLocalMySqlPathError(ManagedLocalMySqlError):
     """内置 MySQL 无法安全处理当前安装或数据路径。"""
 
 
+class _ServerStartedCallbackError(Exception):
+    """内部包装，确保 on_server_started 抛出的非 MySQL 异常不被误包装。"""
+
+    def __init__(self, original: Exception) -> None:
+        super().__init__(str(original))
+        self.original = original
+
+
 @dataclass(frozen=True)
 class ManagedLocalMySqlPaths:
     """本地数据库数据根目录的稳定布局。"""
@@ -118,6 +126,7 @@ class ManagedLocalMySql:
         self._paths = ManagedLocalMySqlPaths(data_root or _default_data_root())
         self._process: subprocess.Popen[str] | None = None
         self._owns_server = False
+        self._active_options: DatabaseOptions | None = None
         self._instance_lock_handle = None
         self._socket_directory: tempfile.TemporaryDirectory | None = None
 
@@ -138,6 +147,7 @@ class ManagedLocalMySql:
         self._validate_mysql_paths()
         self._ensure_directories()
         self._acquire_instance_lock()
+        callback_error: BaseException | None = None
         try:
             state = self._read_runtime_state()
             database_ready = False
@@ -146,16 +156,28 @@ class ManagedLocalMySql:
             if state is None:
                 if self._is_initialized():
                     options = self._recover_runtime_state()
-                    self._bootstrap_application_account(options)
+                    if on_server_started is not None:
+                        self._bootstrap_application_account(options, on_server_started=on_server_started)
+                    else:
+                        self._bootstrap_application_account(options)
                     database_ready = True
                 else:
-                    options = self._bootstrap_new_instance()
+                    if on_server_started is not None:
+                        options = self._bootstrap_new_instance(on_server_started=on_server_started)
+                    else:
+                        options = self._bootstrap_new_instance()
                     database_ready = True
             else:
                 options = self._options_from_state(state)
                 options, changed_port = self._start_existing_instance(options)
-                if changed_port and on_server_started is not None:
-                    on_server_started()
+                if changed_port:
+                    self._active_options = options
+                    if on_server_started is not None:
+                        try:
+                            on_server_started()
+                        except Exception as error:
+                            callback_error = error
+                            raise
             if not database_ready:
                 schema_at_head = bool(self._wait_for_database(options, check_schema_head=state is not None))
             if state is not None and changed_port:
@@ -164,8 +186,13 @@ class ManagedLocalMySql:
                 before_migrate(options)
             if not schema_at_head:
                 upgrade_to_head(options)
+        except _ServerStartedCallbackError as wrapper:
+            self.stop()
+            raise wrapper.original from None
         except Exception as error:
             self.stop()
+            if callback_error is error:
+                raise
             raise ManagedLocalMySqlError(f"Managed MySQL startup or schema migration failed: {error}") from error
         return options
 
@@ -179,19 +206,26 @@ class ManagedLocalMySql:
     def stop(self) -> None:
         """使用 MySQL 协议关闭实际 server 子进程，再清理启动父进程。"""
 
-        state = self._read_runtime_state()
-        if state is not None and self._owns_server:
-            try:
-                options = self._options_from_state(state)
-                server_pid = self._read_server_pid()
-                self._shutdown_server(options)
-                self._wait_for_port_to_close(options.parsed_url.port)
-                self._wait_for_server_exit(server_pid)
-            except ManagedLocalMySqlError:
-                # Cleanup must never hide the original bootstrap/migration
-                # error. A later explicit recovery command can report shutdown
-                # trouble after the primary failure has been surfaced.
-                pass
+        if self._owns_server:
+            options = self._active_options
+            if options is None:
+                state = self._read_runtime_state()
+                if state is not None:
+                    try:
+                        options = self._options_from_state(state)
+                    except ManagedLocalMySqlError:
+                        options = None
+            if options is not None:
+                try:
+                    server_pid = self._read_server_pid()
+                    self._shutdown_server(options)
+                    self._wait_for_port_to_close(options.parsed_url.port)
+                    self._wait_for_server_exit(server_pid)
+                except ManagedLocalMySqlError:
+                    # Cleanup must never hide the original bootstrap/migration
+                    # error. A later explicit recovery command can report shutdown
+                    # trouble after the primary failure has been surfaced.
+                    pass
         if self._process is not None and self._process.poll() is None:
             self._process.terminate()
             try:
@@ -201,11 +235,16 @@ class ManagedLocalMySql:
                 self._process.wait(timeout=5)
         self._release_instance_lock()
         self._owns_server = False
+        self._active_options = None
         if self._socket_directory is not None:
             self._socket_directory.cleanup()
             self._socket_directory = None
 
-    def _bootstrap_new_instance(self) -> DatabaseOptions:
+    def _bootstrap_new_instance(
+        self,
+        *,
+        on_server_started: Callable[[], None] | None = None,
+    ) -> DatabaseOptions:
         port = _select_loopback_port()
         password = _new_password()
         options = DatabaseOptions(
@@ -215,10 +254,18 @@ class ManagedLocalMySql:
         # Keep the database uninitialized so the next launch can retry safely.
         save_local_mysql_password(self._paths.credential_path, password)
         self._initialize_data_directory()
-        self._bootstrap_application_account(options)
+        if on_server_started is not None:
+            self._bootstrap_application_account(options, on_server_started=on_server_started)
+        else:
+            self._bootstrap_application_account(options)
         return options
 
-    def _bootstrap_application_account(self, options: DatabaseOptions) -> None:
+    def _bootstrap_application_account(
+        self,
+        options: DatabaseOptions,
+        *,
+        on_server_started: Callable[[], None] | None = None,
+    ) -> None:
         password = options.parsed_url.password
         port = options.parsed_url.port
         if password is None or port is None:
@@ -226,6 +273,12 @@ class ManagedLocalMySql:
         self._write_bootstrap_sql(password)
         try:
             self._start_server(port=port, init_file=self._paths.bootstrap_sql_path)
+            self._active_options = options
+            if on_server_started is not None:
+                try:
+                    on_server_started()
+                except Exception as error:
+                    raise _ServerStartedCallbackError(error) from error
             self._wait_for_database(options)
         finally:
             self._paths.bootstrap_sql_path.unlink(missing_ok=True)

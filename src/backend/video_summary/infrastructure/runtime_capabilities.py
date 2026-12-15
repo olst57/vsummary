@@ -6,11 +6,25 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 import platform
 import subprocess
-from threading import Lock
+from threading import Event, Lock
+
+
+class _InFlightProbe:
+    """单飞探测共享状态：在锁内提交结果或异常后再唤醒所有等待者。"""
+
+    __slots__ = ("generation", "event", "result", "error")
+
+    def __init__(self, generation: int) -> None:
+        self.generation = generation
+        self.event = Event()
+        self.result: RuntimeCapabilities | None = None
+        self.error: BaseException | None = None
 
 
 _CAPABILITIES_CACHE_LOCK = Lock()
 _CACHED_CAPABILITIES: RuntimeCapabilities | None = None
+_CACHE_GENERATION: int = 0
+_INFLIGHT_PROBE: _InFlightProbe | None = None
 
 
 @dataclass(frozen=True)
@@ -29,25 +43,61 @@ class RuntimeCapabilities:
 
 def invalidate_runtime_capabilities_cache() -> None:
     """清空本机运行能力缓存（例如扩展安装/卸载后或测试中重置状态）。"""
-    global _CACHED_CAPABILITIES
+    global _CACHED_CAPABILITIES, _CACHE_GENERATION
     with _CAPABILITIES_CACHE_LOCK:
         _CACHED_CAPABILITIES = None
+        _CACHE_GENERATION += 1
 
 
 def detect_runtime_capabilities(*, refresh: bool = False) -> RuntimeCapabilities:
     """检测当前进程能否使用项目的 NVIDIA CUDA 加速链路。
 
-    结果在进程生命周期内缓存，避免 `/api/settings` 等高频接口反复拉起
-    `nvidia-smi` / PowerShell / `onnxruntime`；传入 ``refresh=True`` 或调用
+    结果在进程生命周期内缓存并支持原子单飞（single-flight）去重与代次校验：
+    同一代次的并发调用共享单次探测结果或异常；探测期间若缓存被失效，旧结果
+    不会回写覆盖缓存。传入 ``refresh=True`` 或调用
     ``invalidate_runtime_capabilities_cache()`` 可强制重探。
     """
-    global _CACHED_CAPABILITIES
-    with _CAPABILITIES_CACHE_LOCK:
-        if not refresh and _CACHED_CAPABILITIES is not None:
-            return _CACHED_CAPABILITIES
-    detected = _probe_runtime_capabilities()
-    with _CAPABILITIES_CACHE_LOCK:
-        _CACHED_CAPABILITIES = detected
+    global _CACHED_CAPABILITIES, _INFLIGHT_PROBE
+    if refresh:
+        invalidate_runtime_capabilities_cache()
+    while True:
+        joined_probe: _InFlightProbe | None = None
+        owned_probe: _InFlightProbe | None = None
+        with _CAPABILITIES_CACHE_LOCK:
+            if _CACHED_CAPABILITIES is not None:
+                return _CACHED_CAPABILITIES
+            if _INFLIGHT_PROBE is not None and _INFLIGHT_PROBE.generation == _CACHE_GENERATION:
+                joined_probe = _INFLIGHT_PROBE
+            else:
+                owned_probe = _InFlightProbe(_CACHE_GENERATION)
+                _INFLIGHT_PROBE = owned_probe
+        if joined_probe is not None:
+            joined_probe.event.wait()
+            if joined_probe.error is not None:
+                raise joined_probe.error
+            with _CAPABILITIES_CACHE_LOCK:
+                if _CACHE_GENERATION == joined_probe.generation and joined_probe.result is not None:
+                    return joined_probe.result
+            # 探测期间缓存已被外部失效，重新进入循环做新一轮探测。
+            continue
+        assert owned_probe is not None
+        detected: RuntimeCapabilities | None = None
+        caught: BaseException | None = None
+        try:
+            detected = _probe_runtime_capabilities()
+        except BaseException as error:
+            caught = error
+            raise
+        finally:
+            with _CAPABILITIES_CACHE_LOCK:
+                owned_probe.result = detected
+                owned_probe.error = caught
+                if caught is None and detected is not None and _CACHE_GENERATION == owned_probe.generation:
+                    _CACHED_CAPABILITIES = detected
+                if _INFLIGHT_PROBE is owned_probe:
+                    _INFLIGHT_PROBE = None
+                owned_probe.event.set()
+        assert detected is not None
         return detected
 
 

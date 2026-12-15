@@ -141,8 +141,53 @@ _LAZY_SCOPE_TYPES: dict[str, tuple[str, str]] = {
     "WorkspaceDTO": ("backend.video_summary.library.models", "WorkspaceDTO"),
 }
 
+_LAZY_USECASE_EXPORTS: frozenset[str] = frozenset(
+    {
+        "CreateAgentLinkedSeries",
+        "CreateVideoNote",
+        "DeleteSeries",
+        "DeleteVideoNote",
+        "DeleteVideoSource",
+        "ExportSeriesArchive",
+        "GenerateSeriesMindmapFromLibrary",
+        "GenerateSeriesSummaryFromLibrary",
+        "GenerateVideoAiSummary",
+        "GenerateVideoKnowledgeCards",
+        "GenerateVideoMindmapFromLibrary",
+        "GenerateVideoSummaryFromLibrary",
+        "GetSeriesMindmap",
+        "GetVideoAiSummary",
+        "GetVideoChapterCards",
+        "GetVideoKnowledgeCards",
+        "GetVideoMindmap",
+        "GetVideoNotes",
+        "GetVideoSource",
+        "GetVideoSummary",
+        "GetVideoTranscript",
+        "GetVideoWorkspaceTools",
+        "ImportMediaSeries",
+        "ImportPlaygroundMedia",
+        "ImportSeriesMedia",
+        "ListVideoLibrary",
+        "RenameSeries",
+        "RenameVideo",
+        "ResolveBilibiliSeries",
+        "ResolveBilibiliVideo",
+        "ResolveLinkedSeries",
+        "ResolveLinkedVideo",
+        "UpdateVideoAiSummary",
+        "UpdateVideoNote",
+        "UpdateVideoSummary",
+        "UpdateVideoTranscript",
+    }
+)
+
+__all__ = ["WorkspaceServices", *sorted(_LAZY_SCOPE_TYPES), *sorted(_LAZY_USECASE_EXPORTS)]
+
 
 def __getattr__(name: str):
+    if name.startswith("__") and name.endswith("__"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     from importlib import import_module
 
     target = _LAZY_SCOPE_TYPES.get(name)
@@ -151,9 +196,13 @@ def __getattr__(name: str):
         value = getattr(import_module(module_name), attr_name)
         globals()[name] = value
         return value
-    usecases = import_module("backend.video_summary.library.usecases")
-    if hasattr(usecases, name):
+    if name in _LAZY_USECASE_EXPORTS:
+        usecases = import_module("backend.video_summary.library.usecases")
         value = getattr(usecases, name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

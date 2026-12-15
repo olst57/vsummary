@@ -170,12 +170,12 @@
 
 1. `src/backend/video_summary/infrastructure/persistence/migrate.py`：
    - 将 `alembic.command` / `alembic.config.Config` 改为函数内局部导入；
-   - 新增基于 `ast` 静态解析 `migrations/versions/*.py` 的 `expected_head_revisions()` 与 `is_database_at_head(engine)`（直接查 `SELECT version_num FROM alembic_version` 与代码 head 集合精确比对；表缺失、异常、多头或不一致一律返回 `False` 走完整 `upgrade_to_head`）。
+   - 新增基于 `ast` 静态解析 `migrations/versions/*.py` 并校验 DAG 完整性（无重复 revision、父节点存在、无环/断连环）的 `expected_head_revisions()` 与 `is_database_at_head(connection)`（直接用已有 `Connection` 查 `SELECT version_num FROM alembic_version` 与代码 head 集合严格原样比对；表缺失、异常、重复/空白行、多头或不一致一律返回 `False` 走完整 `upgrade_to_head`）。
 2. `src/backend/local/persistence/managed_mysql.py`：
    - 移除顶层 `from ...migrate import upgrade_to_head`，改为保留同名延迟包装函数 `upgrade_to_head(options)` 以兼容既有测试 `patch`；
    - `_require_database_driver()` 改为直接校验 PyMySQL 驱动，不再构建并销毁临时 Engine；
-   - 已有实例连上 MySQL 后，先用已建立的连接判断 `is_database_at_head`，若已处于 head 则跳过 `upgrade_to_head()`（仍执行 `before_migrate`），否则照常升级；
-   - `_wait_for_database` 轮询间隔从 `250ms` 收紧至 `50ms`，新增 `on_server_started` 回调以重叠 `mysqld` 启动与 Python 应用导入。
+   - 已有实例连上 MySQL 后，先用已建立的连接判断 `is_database_at_head(connection)`，若已处于 head 则跳过 `upgrade_to_head()`（仍执行 `before_migrate`），否则照常升级；
+   - `_wait_for_database` 轮询间隔从 `250ms` 收紧至 `50ms`，新增 `on_server_started` 回调并在新启/重启 `mysqld`（含首次建库/恢复及换端口重启，不含已运行实例复用）时触发，且记录活跃运行端口供 `stop()` 优雅关闭、不把回调异常误包装为 `ManagedLocalMySqlError`。
 3. `src/backend/local/http/server.py`：复用单一 `sessions`（`create_session_factory`），消除 `before_migrate` 内重复建连及未释放临时 Engine 的问题。
 4. `src/backend/video_summary/infrastructure/runtime_capabilities.py`：增加线程安全的进程级缓存（`detect_runtime_capabilities(*, refresh: bool = False)` + `invalidate_runtime_capabilities_cache()`），并在 `runtime_addons_loader.py` / `runtime_addons_manager.py` 的扩展加载、安装与卸载处失效缓存。
 5. `desktop/internal/shell/app.go`：将 `/api/health` 启动轮询间隔从 `250ms` 收紧至 `50ms`。

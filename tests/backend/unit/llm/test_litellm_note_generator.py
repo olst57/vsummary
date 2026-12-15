@@ -286,6 +286,7 @@ def test_degraded_citations_preserve_repeated_valid_marker_and_year_brackets() -
         "# Title ##",
         "# Dr. Smith Explains Quantum Computing",
         "# 1. Introduction to Distributed Systems and Consensus",
+        "# " + ("A" * 150),
     ],
 )
 def test_ai_summary_payload_rejects_empty_or_heading_only_markdown(bad_markdown: str) -> None:

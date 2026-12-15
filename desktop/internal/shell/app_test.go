@@ -1280,3 +1280,62 @@ func TestRestartBackendGuardsModeConcurrencyAndErrors(t *testing.T) {
 		t.Fatalf("subsequent RestartBackend after failure = %v, want nil", err)
 	}
 }
+
+func TestWaitHealthyPollsRetriesHandlesTimeoutQuitAndSeam(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" {
+			http.NotFound(w, r)
+			return
+		}
+		if hits.Add(1) < 3 {
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer srv.Close()
+
+	app := New(Options{Origin: srv.URL})
+	if err := app.runWaitHealthy(2 * time.Second); err != nil {
+		t.Fatalf("runWaitHealthy returned %v, want nil", err)
+	}
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("health probes = %d, want 3", got)
+	}
+
+	// Verify runWaitHealthy delegates to waitHealthyFn seam when installed.
+	seamCalled := false
+	appSeam := New(Options{})
+	appSeam.waitHealthyFn = func(timeout time.Duration) error {
+		seamCalled = true
+		if timeout != 7*time.Second {
+			t.Fatalf("waitHealthyFn timeout = %s, want 7s", timeout)
+		}
+		return nil
+	}
+	if err := appSeam.runWaitHealthy(7 * time.Second); err != nil {
+		t.Fatalf("runWaitHealthy seam returned %v, want nil", err)
+	}
+	if !seamCalled {
+		t.Fatal("runWaitHealthy did not delegate to waitHealthyFn")
+	}
+
+	// Timeout returns error cleanly.
+	always503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "not ready", http.StatusServiceUnavailable)
+	}))
+	defer always503.Close()
+	appTimeout := New(Options{Origin: always503.URL})
+	if err := appTimeout.waitHealthy(120 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("waitHealthy timeout = %v, want timed out error", err)
+	}
+
+	// Quit channel interrupts wait loop promptly.
+	appQuit := New(Options{Origin: always503.URL})
+	close(appQuit.quitCh)
+	if err := appQuit.waitHealthy(2 * time.Second); err == nil || !strings.Contains(err.Error(), "quitting") {
+		t.Fatalf("waitHealthy quit = %v, want quitting error", err)
+	}
+}

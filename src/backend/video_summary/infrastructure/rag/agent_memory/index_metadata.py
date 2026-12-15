@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from backend.video_summary.infrastructure.config.settings import AgentRetrievalSettings
-from backend.video_summary.library.ports import VideoLibraryReader
+if TYPE_CHECKING:
+    from backend.video_summary.infrastructure.config.settings import AgentRetrievalSettings
+    from backend.video_summary.library.ports import VideoLibraryReader
 
 INDEX_SCHEMA_VERSION = 7
 INDEX_TABLE_NAME = f"agent_graph_evidence_v{INDEX_SCHEMA_VERSION}"
@@ -31,6 +33,15 @@ def build_embedding_profile(settings: AgentRetrievalSettings) -> dict[str, objec
 def has_lance_table_dir(db_uri: str, table_name: str) -> bool:
     """Fast filesystem check for a local LanceDB table directory without importing lancedb."""
     return (Path(db_uri) / f"{table_name}.lance").is_dir()
+
+
+def validate_lance_table_dir(db_uri: str, table_name: str) -> None:
+    """Verify a local LanceDB table directory contains at least one non-empty manifest file without importing lancedb."""
+    versions_dir = Path(db_uri) / f"{table_name}.lance" / "_versions"
+    if not versions_dir.is_dir() or not any(
+        path.is_file() and path.stat().st_size > 0 for path in versions_dir.glob("*.manifest")
+    ):
+        raise ValueError("RAG LanceDB table directory is corrupted or missing version manifests.")
 
 
 def _escape_lance_string(value: str) -> str:
@@ -61,9 +72,21 @@ def _read_signature_file(
     if not path.is_file():
         return None
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if payload["table"] != table_name:
+    if not isinstance(payload, dict):
+        raise ValueError("RAG content cache payload must be a JSON object.")
+    if payload.get("table") != table_name:
         raise ValueError("RAG content cache does not match the index table.")
-    return {key: tuple(values) for key, values in payload["series"].items()}
+    raw_series = payload.get("series")
+    if not isinstance(raw_series, dict):
+        raise ValueError("RAG content cache series map is invalid.")
+    result: SeriesSignatureMap = {}
+    for key, values in raw_series.items():
+        if not isinstance(key, str) or not isinstance(values, (list, tuple)):
+            raise ValueError("RAG content cache series entry is invalid.")
+        if not all(isinstance(item, str) for item in values):
+            raise ValueError("RAG content cache signature entry must be a string.")
+        result[key] = tuple(values)
+    return result
 
 
 def _get_visual_evidence(workspace: VideoLibraryReader, series_id: str, video_id: str):

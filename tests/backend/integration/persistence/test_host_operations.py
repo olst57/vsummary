@@ -300,8 +300,18 @@ def test_two_workers_execute_while_maintenance_keeps_running(stored_video, mysql
 
 
 def test_local_settings_control_worker_concurrency_at_startup_and_runtime(stored_video, mysql_sessions, tmp_path, monkeypatch):
+    from backend.video_summary.infrastructure.runtime_capabilities import invalidate_runtime_capabilities_cache
+
+    invalidate_runtime_capabilities_cache()
     monkeypatch.setattr("backend.video_summary.infrastructure.runtime_capabilities._is_nvidia_cuda_available", lambda: False)
     monkeypatch.setattr("backend.video_summary.infrastructure.runtime_capabilities._has_amd_display_adapter", lambda: False)
+    try:
+        _run_local_settings_concurrency_assertions(stored_video, mysql_sessions, tmp_path)
+    finally:
+        invalidate_runtime_capabilities_cache()
+
+
+def _run_local_settings_concurrency_assertions(stored_video, mysql_sessions, tmp_path):
     workspace, _, video_id = stored_video
     config_path = tmp_path / 'config' / 'settings.toml'
     config_path.parent.mkdir()

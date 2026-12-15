@@ -804,6 +804,54 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
         for retry_call in calls[1:]:
             self.assertNotIn("assistant", [msg["role"] for msg in retry_call["messages"]])
 
+    def test_sync_and_async_structured_stop_retry_on_records_attempts_and_stops_early(self) -> None:
+        from backend.shared.llm import StructuredValidationError
+
+        sync_calls = 0
+
+        def fake_sync(**_kwargs):
+            nonlocal sync_calls
+            sync_calls += 1
+            return {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]}
+
+        async_calls = 0
+
+        async def fake_async(**_kwargs):
+            nonlocal async_calls
+            async_calls += 1
+            return {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]}
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="test-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            completion_fn=fake_sync,
+            acompletion_fn=fake_async,
+        )
+
+        with self.assertRaises(StructuredValidationError) as sync_ctx:
+            gateway.complete_structured(
+                [{"role": "user", "content": "hi"}],
+                response_model=ValueCheckedPayload,
+                retries=2,
+                stop_retry_on=lambda _err: True,
+            )
+        self.assertEqual(sync_calls, 1)
+        self.assertEqual(sync_ctx.exception.attempts, 1)
+
+        with self.assertRaises(StructuredValidationError) as async_ctx:
+            asyncio.run(
+                gateway.acomplete_structured(
+                    [{"role": "user", "content": "hi"}],
+                    response_model=ValueCheckedPayload,
+                    retries=2,
+                    stop_retry_on=lambda _err: True,
+                )
+            )
+        self.assertEqual(async_calls, 1)
+        self.assertEqual(async_ctx.exception.attempts, 1)
+
 
 class ValueCheckedPayload(BaseModel):
     value: str

@@ -335,6 +335,8 @@ def bootstrap_runtime_addons(
             remaining_pending_delete=tuple(remaining_pending),
         )
         _LOADED_RESULT = result
+        if cleaned:
+            _invalidate_capabilities_cache()
         return result
 
     # 收集用户侧已安装扩展及其声明的互斥项，用于屏蔽被用户覆盖的随包扩展。
@@ -402,12 +404,11 @@ def bootstrap_runtime_addons(
     )
     _LOADED_RESULT = result
 
+    if cleaned or mounted:
+        _invalidate_capabilities_cache()
     if cleaned:
         logger.info("runtime_addons: cleaned pending_delete addons=%s", ", ".join(cleaned))
     if mounted:
-        from backend.video_summary.infrastructure.runtime_capabilities import invalidate_runtime_capabilities_cache
-
-        invalidate_runtime_capabilities_cache()
         summary = ", ".join(f"{item.id}@{item.version or 'unknown'}({item.source})" for item in mounted)
         logger.info("runtime_addons: mounted abi=%s addons=[%s]", target_abi, summary)
     return result
@@ -432,6 +433,12 @@ def get_mounted_addon_versions() -> dict[str, str]:
     return {item.id: item.version for item in _LOADED_RESULT.mounted}
 
 
+def _invalidate_capabilities_cache() -> None:
+    from backend.video_summary.infrastructure.runtime_capabilities import invalidate_runtime_capabilities_cache
+
+    invalidate_runtime_capabilities_cache()
+
+
 def reset_loader_state_for_tests() -> None:
     """仅供单元测试重置进程内挂载状态。"""
     global _LOADED_RESULT
@@ -445,3 +452,4 @@ def reset_loader_state_for_tests() -> None:
             except OSError:
                 pass
     _DLL_DIR_HANDLES.clear()
+    _invalidate_capabilities_cache()

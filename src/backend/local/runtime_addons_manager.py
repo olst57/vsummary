@@ -504,26 +504,28 @@ class RuntimeAddonsManager:
             target_dir = self.abi_dir / normalized_id
             pending_delete: list[str] = list(state["pending_delete"])
             deferred = False
-            if target_dir.exists():
-                try:
-                    shutil.rmtree(target_dir)
-                except OSError as error:
-                    logger.info(
-                        "runtime_addons: deferring deletion of locked addon '%s': %s",
-                        normalized_id,
-                        error,
-                    )
-                    deferred = True
-                    if normalized_id not in pending_delete:
-                        pending_delete.append(normalized_id)
-            if not deferred and normalized_id in pending_delete:
-                pending_delete.remove(normalized_id)
-            state["pending_delete"] = pending_delete
-            write_installed_state(self.abi_dir, state)
+            try:
+                if target_dir.exists():
+                    try:
+                        shutil.rmtree(target_dir)
+                    except OSError as error:
+                        logger.info(
+                            "runtime_addons: deferring deletion of locked addon '%s': %s",
+                            normalized_id,
+                            error,
+                        )
+                        deferred = True
+                        if normalized_id not in pending_delete:
+                            pending_delete.append(normalized_id)
+                if not deferred and normalized_id in pending_delete:
+                    pending_delete.remove(normalized_id)
+                state["pending_delete"] = pending_delete
+                write_installed_state(self.abi_dir, state)
+            finally:
+                invalidate_runtime_capabilities_cache()
 
         if normalized_id in {"rag-gpu-cu12", "asr-gpu-cu12"}:
             self._reset_device_setting_to_auto(normalized_id)
-        invalidate_runtime_capabilities_cache()
 
         mounted_ids = self._mounted_ids_provider()
         restart_required = deferred or (normalized_id in mounted_ids) or bool(pending_delete)
@@ -758,69 +760,75 @@ class RuntimeAddonsManager:
             state, _ = read_installed_state(self.abi_dir, expected_abi=self._abi)
             addons: dict[str, dict[str, Any]] = state["addons"]
             pending_delete: list[str] = list(state["pending_delete"])
-
-            # 处理互斥扩展（例如安装 asr-gpu-cu12 时自动卸载 asr-cpu）
-            for conflict_id in spec.conflicts:
-                if not is_safe_addon_id(conflict_id):
-                    continue
-                if conflict_id in addons:
-                    addons.pop(conflict_id, None)
-                    conflict_dir = self.abi_dir / conflict_id
-                    if conflict_dir.exists():
-                        try:
-                            shutil.rmtree(conflict_dir)
-                        except OSError as error:
-                            logger.info(
-                                "runtime_addons: deferring deletion of conflicting addon '%s': %s",
-                                conflict_id,
-                                error,
-                            )
-                            if conflict_id not in pending_delete:
-                                pending_delete.append(conflict_id)
-
-            target_dir = self.abi_dir / spec.id
-            backup_dir: Path | None = None
-            if target_dir.exists():
-                backup_dir = self.abi_dir / f".backup-{spec.id}-{uuid.uuid4().hex[:8]}"
-                try:
-                    os.replace(target_dir, backup_dir)
-                except OSError as error:
-                    raise RuntimeAddonError(
-                        "旧版扩展文件正被当前进程占用，请先卸载并重启后台服务后再重新安装。"
-                    ) from error
-
+            mutated = False
             try:
-                self.abi_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(extracted_root), str(target_dir))
-            except Exception:
-                if backup_dir is not None and backup_dir.exists() and not target_dir.exists():
+                # 处理互斥扩展（例如安装 asr-gpu-cu12 时自动卸载 asr-cpu）
+                for conflict_id in spec.conflicts:
+                    if not is_safe_addon_id(conflict_id):
+                        continue
+                    if conflict_id in addons:
+                        mutated = True
+                        addons.pop(conflict_id, None)
+                        conflict_dir = self.abi_dir / conflict_id
+                        if conflict_dir.exists():
+                            try:
+                                shutil.rmtree(conflict_dir)
+                            except OSError as error:
+                                logger.info(
+                                    "runtime_addons: deferring deletion of conflicting addon '%s': %s",
+                                    conflict_id,
+                                    error,
+                                )
+                                if conflict_id not in pending_delete:
+                                    pending_delete.append(conflict_id)
+
+                target_dir = self.abi_dir / spec.id
+                backup_dir: Path | None = None
+                if target_dir.exists():
+                    backup_dir = self.abi_dir / f".backup-{spec.id}-{uuid.uuid4().hex[:8]}"
                     try:
-                        os.replace(backup_dir, target_dir)
-                    except OSError:
-                        pass
-                raise
+                        os.replace(target_dir, backup_dir)
+                    except OSError as error:
+                        raise RuntimeAddonError(
+                            "旧版扩展文件正被当前进程占用，请先卸载并重启后台服务后再重新安装。"
+                        ) from error
+                    mutated = True
 
-            if backup_dir is not None and backup_dir.exists():
-                shutil.rmtree(backup_dir, ignore_errors=True)
+                try:
+                    self.abi_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(extracted_root), str(target_dir))
+                    mutated = True
+                except Exception:
+                    if backup_dir is not None and backup_dir.exists() and not target_dir.exists():
+                        try:
+                            os.replace(backup_dir, target_dir)
+                        except OSError:
+                            pass
+                    raise
 
-            if spec.id in pending_delete:
-                pending_delete.remove(spec.id)
+                if backup_dir is not None and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
 
-            addons[spec.id] = {
-                "id": spec.id,
-                "name": spec.name,
-                "version": spec.version,
-                "accelerator": spec.accelerator,
-                "provides": list(spec.provides),
-                "conflicts": list(spec.conflicts),
-                "sha256": spec.sha256.lower(),
-                "size_bytes": spec.size_bytes,
-                "installed_at": datetime.now(timezone.utc).isoformat(),
-            }
-            state["pending_delete"] = pending_delete
-            write_installed_state(self.abi_dir, state)
+                if spec.id in pending_delete:
+                    pending_delete.remove(spec.id)
 
-        invalidate_runtime_capabilities_cache()
+                addons[spec.id] = {
+                    "id": spec.id,
+                    "name": spec.name,
+                    "version": spec.version,
+                    "accelerator": spec.accelerator,
+                    "provides": list(spec.provides),
+                    "conflicts": list(spec.conflicts),
+                    "sha256": spec.sha256.lower(),
+                    "size_bytes": spec.size_bytes,
+                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                }
+                state["pending_delete"] = pending_delete
+                write_installed_state(self.abi_dir, state)
+            finally:
+                if mutated:
+                    invalidate_runtime_capabilities_cache()
+
         self._sync_settings_for_addon(spec.id)
 
     def _sync_settings_for_addon(self, addon_id: str) -> None:
