@@ -283,6 +283,9 @@ def test_degraded_citations_preserve_repeated_valid_marker_and_year_brackets() -
         "   \n  ",
         "# DeepSeek V4.1 发布解读",
         "# DeepSeek V4.1 发布解读\n\n   \n",
+        "# Title ##",
+        "# Dr. Smith Explains Quantum Computing",
+        "# 1. Introduction to Distributed Systems and Consensus",
     ],
 )
 def test_ai_summary_payload_rejects_empty_or_heading_only_markdown(bad_markdown: str) -> None:
@@ -290,6 +293,196 @@ def test_ai_summary_payload_rejects_empty_or_heading_only_markdown(bad_markdown:
 
     with pytest.raises(ValidationError):
         AiSummaryPayload(markdown=bad_markdown)
+    with pytest.raises(ValidationError):
+        AiSummaryPayload.model_validate({"markdown": bad_markdown}, context={"allow_collapsed_markdown": True})
+
+
+def test_ai_summary_payload_reports_missing_newlines_and_repairs_when_allowed() -> None:
+    from pydantic import ValidationError
+
+    collapsed = "# Grape 接入 Agent 的三条路## 1. 三条接入路线与能力边界视频开头给出三条路线[1]。## 2. 方案对比结论如下。"
+    with pytest.raises(ValidationError, match="缺少换行符"):
+        AiSummaryPayload(markdown=collapsed)
+
+    repaired = AiSummaryPayload.model_validate(
+        {"markdown": collapsed},
+        context={"allow_collapsed_markdown": True},
+    )
+    assert repaired.markdown == (
+        "# Grape 接入 Agent 的三条路\n\n"
+        "## 1. 三条接入路线与能力边界视频开头给出三条路线[1]。\n\n"
+        "## 2. 方案对比结论如下。"
+    )
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_note_generator_retries_once_on_collapsed_markdown_and_accepts_fixed_multiline(asynchronous: bool) -> None:
+    import json
+    from backend.shared.llm import LiteLLMCompletionGateway
+
+    calls: list[dict] = []
+    collapsed_json = json.dumps(
+        {
+            "markdown": "# Grape 接入 Agent 的三条路## 1. 三条接入路线与能力边界视频开头给出三条路线[1]。",
+            "visual_evidence": [],
+            "citations": [{"citation_id": 1, "source_type": "transcript", "timestamp_seconds": 2.5}],
+        },
+        ensure_ascii=False,
+    )
+    fixed_json = json.dumps(
+        {
+            "markdown": "# Grape 接入 Agent 的三条路\n\n## 1. 三条接入路线与能力边界\n\n视频开头给出三条路线[1]。",
+            "visual_evidence": [],
+            "citations": [{"citation_id": 1, "source_type": "transcript", "timestamp_seconds": 2.5}],
+        },
+        ensure_ascii=False,
+    )
+    responses = iter([
+        {"choices": [{"message": {"content": collapsed_json}, "finish_reason": "stop"}]},
+        {"choices": [{"message": {"content": fixed_json}, "finish_reason": "stop"}]},
+    ])
+
+    def fake_completion(**kwargs):
+        calls.append(dict(kwargs))
+        return next(responses)
+
+    async def fake_acompletion(**kwargs):
+        calls.append(dict(kwargs))
+        return next(responses)
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="ds-v4.1-flash-1017",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_completion,
+        acompletion_fn=fake_acompletion,
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=VideoTranscriptDTO(
+            "series-1", "video-1", "Grape 视频", 60, [TranscriptSegmentDTO(2.5, 5.0, "视频开头给出三条路线")]
+        ),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    note = asyncio.run(generator.arun_ai_summary(**arguments)) if asynchronous else generator.run_ai_summary(**arguments)
+
+    assert len(calls) == 2
+    assert "缺少换行符" in str(calls[1]["messages"][-1]["content"])
+    assert note.content == "# Grape 接入 Agent 的三条路\n\n## 1. 三条接入路线与能力边界\n\n视频开头给出三条路线[1]。"
+    assert [c.id for c in note.citations] == ["1"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_note_generator_recovers_when_gateway_persistently_strips_newlines(asynchronous: bool) -> None:
+    import json
+    from backend.shared.llm import LiteLLMCompletionGateway
+    from backend.video_summary.library.usecases.ai_notes import _split_note_title
+
+    calls: list[dict] = []
+    collapsed_json = json.dumps(
+        {
+            "markdown": "# Grape 接入 Agent 的三条路## 1. 三条接入路线与能力边界视频开头给出三条路线[1]。## 2. 落地建议总结如下。",
+            "visual_evidence": [],
+            "citations": [{"citation_id": 1, "source_type": "transcript", "timestamp_seconds": 2.5}],
+        },
+        ensure_ascii=False,
+    )
+
+    def fake_completion(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": collapsed_json}, "finish_reason": "stop"}]}
+
+    async def fake_acompletion(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": collapsed_json}, "finish_reason": "stop"}]}
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="ds-v4.1-flash-1017",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_completion,
+        acompletion_fn=fake_acompletion,
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=VideoTranscriptDTO(
+            "series-1", "video-1", "Grape 视频", 60, [TranscriptSegmentDTO(2.5, 5.0, "视频开头给出三条路线")]
+        ),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    note = asyncio.run(generator.arun_ai_summary(**arguments)) if asynchronous else generator.run_ai_summary(**arguments)
+
+    # 重试 1 次后仍缺少换行符即提前停止，不浪费第 3 轮，并自动恢复正文
+    assert len(calls) == 2
+    title, body = _split_note_title(note.content, fallback="Grape 视频")
+    assert title == "Grape 接入 Agent 的三条路"
+    assert body == "## 1. 三条接入路线与能力边界视频开头给出三条路线[1]。\n\n## 2. 落地建议总结如下。"
+    assert [c.id for c in note.citations] == ["1"]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_note_generator_still_rejects_persistent_heading_only_output(asynchronous: bool) -> None:
+    import json
+    from backend.shared.llm import LiteLLMCompletionGateway, StructuredValidationError
+
+    calls: list[dict] = []
+    heading_only_json = json.dumps(
+        {"markdown": "# DeepSeek V4.1 发布解读", "visual_evidence": [], "citations": []},
+        ensure_ascii=False,
+    )
+
+    def fake_completion(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": heading_only_json}, "finish_reason": "stop"}]}
+
+    async def fake_acompletion(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": heading_only_json}, "finish_reason": "stop"}]}
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="ds-v4.1-flash-1017",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_completion,
+        acompletion_fn=fake_acompletion,
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=VideoTranscriptDTO(
+            "series-1", "video-1", "DeepSeek 视频", 60, [TranscriptSegmentDTO(2.5, 5.0, "真实内容")]
+        ),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    with pytest.raises(StructuredValidationError):
+        if asynchronous:
+            asyncio.run(generator.arun_ai_summary(**arguments))
+        else:
+            generator.run_ai_summary(**arguments)
+    assert len(calls) == 3
 
 
 class _SequencedGateway:

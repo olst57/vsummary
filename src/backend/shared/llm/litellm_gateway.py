@@ -658,6 +658,7 @@ class LiteLLMCompletionGateway:
         temperature: float = 0,
         retries: int = 2,
         validation_context: dict[str, Any] | None = None,
+        stop_retry_on: Callable[[Exception], bool] | None = None,
     ) -> StructuredResponseT:
         """同步结构化输出：要求 LLM 返回符合 Pydantic schema 的对象。
 
@@ -738,6 +739,7 @@ class LiteLLMCompletionGateway:
                 if isinstance(error, ValidationError):
                     last_validation_raw_text = last_raw_text
                     last_validation_error = error
+                stop_early = stop_retry_on is not None and stop_retry_on(error)
                 truncated_output = (
                     last_finish_reason == "length"
                     or (
@@ -767,10 +769,11 @@ class LiteLLMCompletionGateway:
                     fields=[{"location": list(issue["loc"]), "type": issue["type"]}
                         for issue in error.errors(include_input=False, include_url=False)]
                         if isinstance(error, ValidationError) else [],
-                    action="fail" if attempt_index == retries else "regenerate")
+                    action="fail" if attempt_index == retries or stop_early else "regenerate")
                 if (
                     truncated_output
                     and attempt_index < retries
+                    and not stop_early
                     and current_reasoning_effort != previous_reasoning_effort
                 ):
                     _notify_reasoning_stepdown(
@@ -779,7 +782,7 @@ class LiteLLMCompletionGateway:
                         response_model.__name__,
                         last_finish_reason or "length",
                     )
-                if attempt_index == retries:
+                if attempt_index == retries or stop_early:
                     raise StructuredValidationError(
                         "LiteLLM 结构化请求失败: "
                         f"{validation_error}\n原始输出:\n{last_raw_text}",
@@ -787,6 +790,7 @@ class LiteLLMCompletionGateway:
                         validation_error=error,
                         last_validation_raw_text=last_validation_raw_text,
                         last_validation_error=last_validation_error,
+                        attempts=attempt_index + 1,
                     ) from error
 
         raise RuntimeError("LiteLLM 结构化请求失败: 未知错误。")

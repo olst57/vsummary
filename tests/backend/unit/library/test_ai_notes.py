@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import unittest
 
-from backend.video_summary.library.usecases.ai_notes import _split_note_title, constrain_ai_note_image_markers
+from backend.video_summary.library.usecases.ai_notes import (
+    _split_note_title,
+    constrain_ai_note_image_markers,
+    is_collapsed_single_line_markdown,
+    is_heading_only_markdown,
+    repair_collapsed_markdown,
+)
 
 
 class AiNoteMarkerConstraintTests(unittest.TestCase):
@@ -18,6 +24,41 @@ class AiNoteMarkerConstraintTests(unittest.TestCase):
             _split_note_title("# DeepSeek V4.1 发布解读\n\n   ", fallback="默认标题")
         with self.assertRaisesRegex(ValueError, "正文不能为空"):
             _split_note_title("   \n", fallback="默认标题")
+        with self.assertRaisesRegex(ValueError, "正文不能为空"):
+            _split_note_title("# Title ##", fallback="默认标题")
+        with self.assertRaisesRegex(ValueError, "正文不能为空"):
+            _split_note_title("# Title `## not a heading`", fallback="默认标题")
+        with self.assertRaisesRegex(ValueError, "正文不能为空"):
+            _split_note_title("# Dr. Smith Explains Quantum Computing", fallback="默认标题")
+        with self.assertRaisesRegex(ValueError, "正文不能为空"):
+            _split_note_title("# 1. Introduction to Distributed Systems and Consensus", fallback="默认标题")
+
+    def test_split_note_title_recovers_collapsed_single_line_markdown_with_subheadings(self) -> None:
+        raw = "# Grape 接入 Agent 的三条路## 1. 三条接入路线与能力边界视频开头给出三条路线[[IMG:00:15]]## 2. 落地建议总结如下。"
+        self.assertTrue(is_collapsed_single_line_markdown(raw))
+        self.assertFalse(is_heading_only_markdown(raw))
+        title, body = _split_note_title(raw, fallback="默认标题")
+        self.assertEqual(title, "Grape 接入 Agent 的三条路")
+        self.assertEqual(
+            body,
+            "## 1. 三条接入路线与能力边界视频开头给出三条路线\n\n[[IMG:00:15]]\n\n## 2. 落地建议总结如下。",
+        )
+
+    def test_split_note_title_recovers_collapsed_single_line_body_without_subheadings(self) -> None:
+        raw = "# Grape 接入 Agent 总结。视频开头给出了三条主要接入路线，分别是原生插件、MCP 协议和 CLI 封装，接着对比了权限边界与落地成本。"
+        self.assertTrue(is_collapsed_single_line_markdown(raw))
+        title, body = _split_note_title(raw, fallback="默认标题")
+        self.assertEqual(title, "默认标题")
+        self.assertTrue(body.startswith("Grape 接入 Agent 总结。"))
+
+    def test_repair_collapsed_markdown_leaves_multiline_and_inline_code_intact(self) -> None:
+        multiline = "# 标题\n\n正文含 `## code` 与内容"
+        self.assertEqual(repair_collapsed_markdown(multiline), multiline)
+        single_line = "# 标题## 1. 章节含 `## code` 示例## 2. 结论"
+        self.assertEqual(
+            repair_collapsed_markdown(single_line),
+            "# 标题\n\n## 1. 章节含 `## code` 示例\n\n## 2. 结论",
+        )
 
     def test_allows_ai_image_markers_without_a_summary(self) -> None:
         content = constrain_ai_note_image_markers(

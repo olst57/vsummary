@@ -6,17 +6,18 @@ from backend.core.preferences import preference_cache_key
 from backend.video_summary.infrastructure.config.user_preferences import load_effective_settings
 
 from dataclasses import replace
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 import re
 from threading import Lock
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 from backend.video_summary.infrastructure.llm.prompts.notes import build_ai_note_prompt
 from backend.core.citations import CitationReference, CitationSlot
-from backend.shared.llm import LiteLLMCompletionGateway, build_multimodal_user_content
+from backend.shared.llm import LiteLLMCompletionGateway, StructuredValidationError, build_multimodal_user_content
+from backend.shared.llm.json_mode import validate_json_response
 from backend.shared.llm.usage import LlmUsageCategory, LlmUsageRecorder
 from backend.shared.llm.diagnostics import log_llm_event
 from backend.video_summary.infrastructure.config.settings import ensure_settings_file
@@ -28,7 +29,12 @@ from backend.video_summary.library.models import (
     VideoSummaryDTO,
     VideoTranscriptDTO,
 )
-from backend.video_summary.library.usecases.ai_notes import constrain_ai_note_image_markers
+from backend.video_summary.library.usecases.ai_notes import (
+    constrain_ai_note_image_markers,
+    is_collapsed_single_line_markdown,
+    is_heading_only_markdown,
+    repair_collapsed_markdown,
+)
 
 
 # 笔记属于创作型任务：温度略高于 0，避免模型挑最保守的写法导致句式死板、篇幅偏短。
@@ -51,6 +57,13 @@ class AiSummaryCitationPayload(BaseModel):
     timestamp_seconds: float
 
 
+_COLLAPSED_MARKDOWN_ERROR_MARKER = "缺少换行符"
+_COLLAPSED_MARKDOWN_ERROR_MESSAGE = (
+    "AI 概括 markdown 缺少换行符，标题、章节与正文粘连在同一行；"
+    "请在 JSON 的 markdown 字段中使用 \\n 正确换行，确保标题、章节与正文段落之间均有换行。"
+)
+
+
 class AiSummaryPayload(BaseModel):
     markdown: str = Field(min_length=1)
     visual_evidence: list[AiSummaryEvidencePayload] = Field(default_factory=list)
@@ -58,14 +71,18 @@ class AiSummaryPayload(BaseModel):
 
     @field_validator("markdown")
     @classmethod
-    def _validate_markdown_has_body(cls, value: str) -> str:
-        stripped = value.strip()
+    def _validate_markdown_has_body(cls, value: str, info: ValidationInfo) -> str:
+        normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+        stripped = normalized.strip()
         if not stripped:
             raise ValueError("AI 概括 markdown 正文不能为空。")
-        first_line, _, rest = stripped.partition("\n")
-        if first_line.strip().startswith("# ") and not rest.strip():
+        if is_collapsed_single_line_markdown(stripped):
+            if bool((info.context or {}).get("allow_collapsed_markdown")):
+                return repair_collapsed_markdown(normalized)
+            raise ValueError(_COLLAPSED_MARKDOWN_ERROR_MESSAGE)
+        if is_heading_only_markdown(stripped):
             raise ValueError("AI 概括 markdown 正文不能为空，不能仅包含标题行。")
-        return value
+        return normalized
 
 
 class LiteLLMNoteGenerator:
@@ -78,7 +95,19 @@ class LiteLLMNoteGenerator:
         workflow = self._ai_summary_requests(**kwargs)
         messages = next(workflow)
         while True:
-            payload = self._gateway.complete_structured(messages, response_model=AiSummaryPayload, temperature=NOTE_TEMPERATURE)
+            try:
+                payload = self._gateway.complete_structured(
+                    messages,
+                    response_model=AiSummaryPayload,
+                    temperature=NOTE_TEMPERATURE,
+                    stop_retry_on=_make_collapsed_markdown_stop_retry(),
+                )
+            except StructuredValidationError as error:
+                recovered = _recover_collapsed_markdown_payload(error)
+                if recovered is None:
+                    raise
+                log_llm_event("ai_summary_collapsed_markdown_recovered", attempts=error.attempts)
+                payload = recovered
             try:
                 messages = workflow.send(payload)
             except StopIteration as completed:
@@ -88,7 +117,19 @@ class LiteLLMNoteGenerator:
         workflow = self._ai_summary_requests(**kwargs)
         messages = next(workflow)
         while True:
-            payload = await self._gateway.acomplete_structured(messages, response_model=AiSummaryPayload, temperature=NOTE_TEMPERATURE)
+            try:
+                payload = await self._gateway.acomplete_structured(
+                    messages,
+                    response_model=AiSummaryPayload,
+                    temperature=NOTE_TEMPERATURE,
+                    stop_retry_on=_make_collapsed_markdown_stop_retry(),
+                )
+            except StructuredValidationError as error:
+                recovered = _recover_collapsed_markdown_payload(error)
+                if recovered is None:
+                    raise
+                log_llm_event("ai_summary_collapsed_markdown_recovered", attempts=error.attempts)
+                payload = recovered
             try:
                 messages = workflow.send(payload)
             except StopIteration as completed:
@@ -127,7 +168,8 @@ class LiteLLMNoteGenerator:
             output_language=getattr(self._gateway, "output_language", "auto"),
         ) + (
             "\n额外输出要求：返回 JSON 对象，包含 markdown、visual_evidence 与 citations。"
-            "markdown 是最终 AI 概括 Markdown；visual_evidence 每项含 timestamp_seconds 和 text。"
+            "markdown 是最终 AI 概括 Markdown（JSON 字符串内请使用 \\n 换行分隔标题、章节与段落）；"
+            "visual_evidence 每项含 timestamp_seconds 和 text。"
             "仅记录确实能从随附九宫格图确认的画面事实；timestamp_seconds 必须使用给出的真实帧时间。"
             "citations 至少提供 3 条、最多 20 条，只为需要追溯的关键事实、步骤、数字、直接表述或画面描述建立，避免每一句都引用。"
             "citations 每项必须包含整数 citation_id、source_type（\"transcript\" 或 \"visual\"）与 timestamp_seconds。"
@@ -172,6 +214,52 @@ class LiteLLMNoteGenerator:
             note=note,
             duration_seconds=transcript.duration_seconds,
         )
+
+
+def _is_collapsed_markdown_validation_error(error: Exception | None) -> bool:
+    if not isinstance(error, ValidationError):
+        return False
+    issues = error.errors(include_input=False, include_url=False)
+    if not issues:
+        return False
+    return all(
+        tuple(issue.get("loc", ())) == ("markdown",)
+        and _COLLAPSED_MARKDOWN_ERROR_MARKER in str(issue.get("msg", ""))
+        for issue in issues
+    )
+
+
+def _make_collapsed_markdown_stop_retry() -> Callable[[Exception], bool]:
+    collapsed_attempts = 0
+
+    def _stop_retry(error: Exception) -> bool:
+        nonlocal collapsed_attempts
+        if _is_collapsed_markdown_validation_error(error):
+            collapsed_attempts += 1
+            return collapsed_attempts >= 2
+        return False
+
+    return _stop_retry
+
+
+def _recover_collapsed_markdown_payload(error: StructuredValidationError) -> AiSummaryPayload | None:
+    if _is_collapsed_markdown_validation_error(error.validation_error):
+        candidate_raw_text = error.raw_text
+    elif _is_collapsed_markdown_validation_error(error.last_validation_error):
+        candidate_raw_text = error.last_validation_raw_text
+    else:
+        return None
+    if not candidate_raw_text.strip():
+        return None
+    try:
+        recovered = validate_json_response(
+            raw_text=candidate_raw_text,
+            response_model=AiSummaryPayload,
+            context={"allow_collapsed_markdown": True},
+        )
+    except Exception:
+        return None
+    return recovered if isinstance(recovered, AiSummaryPayload) else None
 
 
 def _finalize_ai_summary_images(
