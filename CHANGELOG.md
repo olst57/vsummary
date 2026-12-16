@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.6.6
+
+### Feature
+
+- 同步上游 `v0.6.4`–`v0.6.5` 工作台核心能力（适配 B1 双栏与桌面壳架构）：
+  - 左侧视频列表支持 `Shift` 连选、`Ctrl` / `Cmd` 加减选，以及分组文件夹归类（折叠、重命名、全选/解散、单文件夹处理）与仅针对所选视频的批量生成（后端 `/api/series/{series_id}/generate` 支持 `video_ids` 与严格请求字段校验）。
+  - 左侧视频列表支持按集数、按标题、最近更新排序（按系列独立记忆）。
+  - 播放器支持跨刷新记忆音量、静音状态与每个视频的播放进度（恢复进度但不自动播放，播完自动清除）。
+  - 字幕开关与自定义样式改为全局记忆，并与浏览器原生 CC 菜单保持双向同步、全屏不重复渲染字幕。
+- 桌面端启动速度优化：懒加载 RAG/Agent 重量级依赖、基于 AST 的 Alembic 迁移快检、`runtime_capabilities` single-flight 缓存及健康探测收紧。
+- 补齐 RAG Embedding / Rerank 与本地 ASR 配置热切换（云端/本地隔离、受管 FastEmbed 校验、配置变更自动排队索引刷新、ASR 下载后免重启生效）。
+- 控制中心快速配置新增阿里云百炼快捷「测试」按钮，优化云端轻量包预设高亮与本地运行环境总览 `GPU`/`CPU` 徽章布局。
+
+### Fix
+
+- 修复 Windows 下 `nvidia-smi`、AMD 显卡探测与 `whisper.cpp` 输出非 UTF-8 字符导致的解码异常，以及源码版 `start.bat` 在系统 PATH 较长时的启动失败（同步上游 #84 / #85）。
+- 修复 AI 概括丢换行折叠单行恢复、纯标题回退降档与独立重跑动态画面注入问题。
+- 加固模块化打包脚本与自动化冷启动冒烟门禁（强校验内置 `runtime-addons-manifest.json`、`updater/app-files.json` 结构与全量核心依赖导入，补齐 CI 抖音 `f2` 依赖）。
+
+## v0.6.4 (pre-release)
+
+### Feature
+
+- 引入 Go + WebView2 原生桌面壳（单实例、托盘/关闭行为持久化、后端与 MySQL 优雅退出与无感重启）、B1 并排双栏工作台与控制中心 4 组 7 Tab 模块化重构。
+- 落地模块化云端轻量包（Cloud-Lite）与按需下载本地 CPU/GPU 运行时扩展（`rag-cpu`、`rag-gpu-cu12`、`asr-cpu`、`asr-gpu-cu12`），支持在线一键安装、断点续传、SHA256 校验与离线自选整合包构建。
+
 ## v0.6.3
 
 ### Feature
