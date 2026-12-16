@@ -4,6 +4,7 @@ import { Download } from "lucide-react";
 import { DEFAULT_SUBTITLE_STYLE } from "./WorkspaceNativeSubtitleSettings";
 import { WorkspaceSubtitleDisplay } from "./WorkspaceSubtitleDisplay";
 import { useNativeFullscreenSubtitles } from "./useNativeFullscreenSubtitles";
+import { startVideoPlayback, useVideoVolume } from "./workspacePlaybackPreferences";
 
 export function WorkspaceVideoPlayer({
   videoSource,
@@ -22,11 +23,13 @@ export function WorkspaceVideoPlayer({
   playbackRate = 1,
   onPlaybackRateChange = null,
   compactStage = false,
+  preferenceStorage = null,
 }) {
   const videoRef = useRef(null);
   const subtitleTrackRef = useRef(null);
   const resumedVideoSourceRef = useRef(null);
   const isAudioSource = videoSourceType === "audio";
+  useVideoVolume(videoRef, isAudioSource ? null : videoSource, preferenceStorage);
   const nativeFullscreen = useNativeFullscreenSubtitles({
     videoRef,
     subtitleTrackRef,
@@ -70,7 +73,7 @@ export function WorkspaceVideoPlayer({
           ? Math.max(0, playerSeekRequest.seconds)
           : Math.min(Math.max(0, playerSeekRequest.seconds), duration);
       video.currentTime = nextSeconds;
-      video.play().catch(() => { /* user-gesture rules; ignore failures (e.g., past-end) */ });
+      startVideoPlayback(video);
     };
 
     if (video.readyState >= 1) {
@@ -83,6 +86,11 @@ export function WorkspaceVideoPlayer({
       video.removeEventListener("loadedmetadata", seekTo);
     };
   }, [isAudioSource, playerSeekRequest, videoSource]);
+
+  // Every switch to a source may resume it again, including one already resumed this session.
+  useEffect(() => {
+    resumedVideoSourceRef.current = null;
+  }, [videoSource]);
 
   useEffect(() => {
     if (isAudioSource || !Number.isFinite(resumeSeconds) || resumeSeconds <= 0 || !videoRef.current) {
@@ -159,7 +167,9 @@ export function WorkspaceVideoPlayer({
             onDurationChange?.(nextDuration);
           }
         }}
-        onTimeUpdate={(event) => onTimeUpdate?.(event.currentTarget.currentTime)}
+        onTimeUpdate={(event) => {
+          if (!event.currentTarget.ended) onTimeUpdate?.(event.currentTarget.currentTime);
+        }}
       >
         <source src={videoSource} />
         {subtitleSource ? (

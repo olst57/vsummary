@@ -6,7 +6,8 @@ import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
 import { WorkspaceVideoScopePane } from "./WorkspaceVideoScopePane";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
 import { WorkspaceFinishedToast } from "./WorkspaceFinishedToast";
-import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
+import { useVideoProgress } from "./workspacePlaybackPreferences";
+import { buildVideoKey } from "../model/workspaceControllerUtils";
 import { WorkspacePlayerColumn } from "./WorkspacePlayerColumn";
 import { WorkspaceB1SplitView } from "./WorkspaceB1SplitView";
 import { WorkspaceCommandPalette } from "./WorkspaceCommandPalette";
@@ -236,8 +237,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const [previewSubtitleStyle, setPreviewSubtitleStyle] = useState(DEFAULT_SUBTITLE_STYLE);
   const [followOverviewPlayback, setFollowOverviewPlayback] = useState(false);
   const [chatDraft, setChatDraft] = useState("");
-  const [resumePosition, setResumePosition] = useState({ videoKey: null, seconds: null });
-  const playbackPositionsRef = useRef(new Map());
   const containerRef = useRef(null);
   const mainAreaRef = useRef(null);
   const settingsModalRef = useRef(null);
@@ -365,8 +364,12 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   }, [layoutsByScope]);
 
   const selectedVideoKey = activeSeries && selectedVideo
-    ? `${activeSeries.id}/${selectedVideo.id}`
+    ? buildVideoKey(activeSeries.id, selectedVideo.id)
     : null;
+  const { resumeSeconds, saveProgress, clearProgress } = useVideoProgress(
+    selectedVideoKey,
+    state.preferenceStorage,
+  );
 
   useEffect(() => {
     const startedPlaying = previewPlaying && !prevPreviewPlayingRef.current;
@@ -380,10 +383,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     setPlaybackTime(null);
     setPreviewPlaying(false);
     setFollowOverviewPlayback(false);
-    setResumePosition({
-      videoKey: selectedVideoKey,
-      seconds: selectedVideoKey ? playbackPositionsRef.current.get(selectedVideoKey) ?? null : null,
-    });
   }, [selectedVideoKey]);
 
   // A seek that asks to be seen (a study-plan segment) opens the player when no preview panel is
@@ -721,93 +720,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     }));
   }
 
-  function renderVideoPlayerPane(onFocusOverviewAtTime = null) {
-    if (selectedVideo) {
-      if (selectedVideo.status === "source_missing") {
-        return (
-          <div className="flex h-full items-center justify-center p-8">
-            <WorkspaceStateBlock
-              title="媒体链接已丢失"
-              description="请在左侧点击“链接媒体”，文件选择框会打开原始文件所在目录。"
-              dashed
-            />
-          </div>
-        );
-      }
-      if (typeof host.renderVideoPlayer === "function") {
-        return (
-          <div className="flex h-full min-h-0 flex-col p-4">
-            {host.renderVideoPlayer({
-              seriesId: state.selectedSeriesId,
-              videoId: state.selectedVideoId,
-              selectedVideo,
-              subtitleSource: tools?.preview?.subtitleUrl ?? null,
-              playerSeekRequest,
-              resumeSeconds: resumePosition.videoKey === selectedVideoKey ? resumePosition.seconds : null,
-              onTimeUpdate: (seconds) => {
-                setPlaybackTime(seconds);
-                if (selectedVideoKey && Number.isFinite(seconds) && seconds > 0) {
-                  playbackPositionsRef.current.set(selectedVideoKey, seconds);
-                }
-              },
-              onPlaybackEnded: () => {
-                if (selectedVideoKey) {
-                  playbackPositionsRef.current.delete(selectedVideoKey);
-                }
-              },
-              subtitlesEnabled: previewSubtitlesEnabled,
-              onSubtitlesEnabledChange: setPreviewSubtitlesEnabled,
-              subtitleStyle: previewSubtitleStyle,
-              onSubtitleStyleChange: setPreviewSubtitleStyle,
-              onPlaybackStateChange: setPreviewPlaying,
-              followOverviewPlayback,
-              onFollowOverviewPlaybackChange: setFollowOverviewPlayback,
-              openUsagePage: actions.openUsagePage,
-            })}
-          </div>
-        );
-      }
-      return (
-        <div className="flex h-full min-h-0 flex-col p-4">
-          <WorkspaceVideoPlayer
-            videoSource={(tools?.preview?.previewUrl ?? previewUrl) ? api.resourceUrl(tools?.preview?.previewUrl ?? previewUrl) : undefined}
-            subtitleSource={tools?.preview?.subtitleUrl ?? null}
-            playerSeekRequest={playerSeekRequest}
-            videoSourceType={selectedVideo?.sourceType}
-            resumeSeconds={resumePosition.videoKey === selectedVideoKey ? resumePosition.seconds : null}
-            onTimeUpdate={(seconds) => {
-              setPlaybackTime(seconds);
-              if (selectedVideoKey && Number.isFinite(seconds) && seconds > 0) {
-                playbackPositionsRef.current.set(selectedVideoKey, seconds);
-              }
-            }}
-            onPlaybackEnded={() => {
-              if (selectedVideoKey) {
-                playbackPositionsRef.current.delete(selectedVideoKey);
-              }
-            }}
-            subtitlesEnabled={previewSubtitlesEnabled}
-            onSubtitlesEnabledChange={setPreviewSubtitlesEnabled}
-            subtitleStyle={previewSubtitleStyle}
-            onSubtitleStyleChange={setPreviewSubtitleStyle}
-            onPlaybackStateChange={setPreviewPlaying}
-            followOverviewPlayback={followOverviewPlayback}
-            onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
-          />
-        </div>
-      );
-    }
-    return (
-      <div className="flex h-full items-center justify-center p-8">
-        <WorkspaceStateBlock
-          title="选择视频以开始预览"
-          description="请在左侧选择视频。"
-          dashed
-        />
-      </div>
-    );
-  }
-
   function renderB1PlayerPane(panelId, singlePaneExtra = null) {
     const previewExportActions = selectedVideo
       ? buildWorkspaceToolExportActions({
@@ -863,19 +775,14 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             videoSource={videoSource}
             subtitleSource={tools?.preview?.subtitleUrl ?? null}
             playerSeekRequest={playerSeekRequest}
-            resumeSeconds={resumePosition.videoKey === selectedVideoKey ? resumePosition.seconds : null}
+            preferenceStorage={state.preferenceStorage}
+            resumeSeconds={resumeSeconds}
             playbackTime={playbackTime}
             onTimeUpdate={(seconds) => {
               setPlaybackTime(seconds);
-              if (selectedVideoKey && Number.isFinite(seconds) && seconds > 0) {
-                playbackPositionsRef.current.set(selectedVideoKey, seconds);
-              }
+              saveProgress(seconds);
             }}
-            onPlaybackEnded={() => {
-              if (selectedVideoKey) {
-                playbackPositionsRef.current.delete(selectedVideoKey);
-              }
-            }}
+            onPlaybackEnded={clearProgress}
             onPlaybackStateChange={setPreviewPlaying}
             playbackRate={previewPlaybackRate}
             onPlaybackRateChange={updatePreviewPlaybackRate}

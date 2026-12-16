@@ -64,6 +64,7 @@ export function WorkspaceVideoScopePane({
       notes={shell.notes}
       activeSeries={shell.activeSeries}
       selectedVideo={shell.selectedVideo}
+      preferenceStorage={shell.state.preferenceStorage}
       selectedContextType={shell.selectedContextType}
       selectedNode={shell.selectedNode}
       previewUrl={shell.previewUrl}

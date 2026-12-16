@@ -88,6 +88,7 @@ export function WorkspacePlayerColumn({
   knowledgeCardCount = 0,
   noteCount = 0,
   shortcutsEnabled = true,
+  preferenceStorage = null,
 }) {
   const [mediaDuration, setMediaDuration] = useState(null);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
@@ -341,6 +342,7 @@ export function WorkspacePlayerColumn({
             followOverviewPlayback,
             onFollowOverviewPlaybackChange,
             openUsagePage,
+            preferenceStorage,
           })}
         </div>
       );
@@ -363,6 +365,7 @@ export function WorkspacePlayerColumn({
         onPlaybackStateChange={onPlaybackStateChange}
         playbackRate={playbackRate}
         onPlaybackRateChange={onPlaybackRateChange}
+        preferenceStorage={preferenceStorage}
       />
     );
   }

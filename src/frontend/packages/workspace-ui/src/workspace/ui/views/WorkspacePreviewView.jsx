@@ -2,8 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "../WorkspaceNativeSubtitleSettings";
 import { WorkspaceSubtitleDisplay } from "../WorkspaceSubtitleDisplay";
 import { useNativeFullscreenSubtitles } from "../useNativeFullscreenSubtitles";
+import { useVideoProgress, useVideoVolume } from "../workspacePlaybackPreferences";
+import { buildVideoKey } from "../../model/workspaceControllerUtils";
 
-export function WorkspacePreviewView({ previewSource, previewSubtitleSource = null, previewSeekRequest }) {
+export function WorkspacePreviewView({
+  previewSource,
+  previewSubtitleSource = null,
+  previewSeekRequest,
+  seriesId = null,
+  videoId = null,
+  preferenceStorage = null,
+}) {
   const previewVideoRef = useRef(null);
   const subtitleTrackRef = useRef(null);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(() => {
@@ -27,28 +36,31 @@ export function WorkspacePreviewView({ previewSource, previewSubtitleSource = nu
   };
   const [subtitleStyle, setSubtitleStyle] = useState(DEFAULT_SUBTITLE_STYLE);
   const updateSubtitleStyle = (next) => setSubtitleStyle((current) => ({ ...current, ...next }));
+  const { resumeSeconds, saveProgress, clearProgress } = useVideoProgress(
+    buildVideoKey(seriesId, videoId),
+    preferenceStorage,
+  );
+  useVideoVolume(previewVideoRef, previewSource, preferenceStorage);
   const nativeFullscreen = useNativeFullscreenSubtitles({
     videoRef: previewVideoRef,
     subtitleTrackRef,
     subtitleSource: previewSubtitleSource,
     subtitlesEnabled,
   });
+  const seekSeconds = previewSeekRequest ? previewSeekRequest.seconds : resumeSeconds;
 
   useEffect(() => {
-    if (!previewSeekRequest || !previewVideoRef.current) {
+    if (!Number.isFinite(seekSeconds) || !previewVideoRef.current) {
       return;
     }
 
     const video = previewVideoRef.current;
     const seekTo = () => {
-      if (!Number.isFinite(previewSeekRequest.seconds)) {
-        return;
-      }
       const duration = Number.isFinite(video.duration) ? video.duration : null;
       const nextSeconds =
         duration == null
-          ? Math.max(0, previewSeekRequest.seconds)
-          : Math.min(Math.max(0, previewSeekRequest.seconds), duration);
+          ? Math.max(0, seekSeconds)
+          : Math.min(Math.max(0, seekSeconds), previewSeekRequest ? duration : Math.max(0, duration - 0.1));
       video.currentTime = nextSeconds;
     };
 
@@ -61,7 +73,7 @@ export function WorkspacePreviewView({ previewSource, previewSubtitleSource = nu
     return () => {
       video.removeEventListener("loadedmetadata", seekTo);
     };
-  }, [previewSeekRequest, previewSource]);
+  }, [previewSeekRequest, previewSource, seekSeconds]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -84,6 +96,10 @@ export function WorkspacePreviewView({ previewSource, previewSubtitleSource = nu
           controlsList="nodownload noremoteplayback"
           disablePictureInPicture
           preload="metadata"
+          onTimeUpdate={(event) => {
+            if (!event.currentTarget.ended) saveProgress(event.currentTarget.currentTime);
+          }}
+          onEnded={clearProgress}
         >
           <source src={previewSource} />
           {previewSubtitleSource ? (
