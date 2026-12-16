@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from subprocess import CompletedProcess
 import sys
 from threading import Barrier, Event
 from types import SimpleNamespace
@@ -11,6 +12,8 @@ import pytest
 
 from backend.video_summary.infrastructure.runtime_capabilities import (
     RuntimeCapabilities,
+    _has_amd_display_adapter,
+    _is_nvidia_cuda_available,
     detect_runtime_capabilities,
     invalidate_runtime_capabilities_cache,
 )
@@ -218,3 +221,22 @@ def test_runtime_addons_loader_and_manager_invalidate_capabilities_cache(tmp_pat
         with pytest.raises(OSError, match="disk full"):
             manager.uninstall("asr-cpu")
         assert mgr_invalidate.call_count == 1
+
+
+def test_nvidia_and_amd_probes_handle_none_stdout_and_use_utf8_replace():
+    none_result = CompletedProcess(args=["nvidia-smi"], returncode=0, stdout=None, stderr="")
+    with patch(
+        "backend.video_summary.infrastructure.runtime_capabilities.subprocess.run",
+        return_value=none_result,
+    ) as mock_run:
+        assert _is_nvidia_cuda_available() is False
+        assert mock_run.call_args.kwargs.get("encoding") == "utf-8"
+        assert mock_run.call_args.kwargs.get("errors") == "replace"
+
+    with patch(
+        "backend.video_summary.infrastructure.runtime_capabilities.subprocess.run",
+        return_value=none_result,
+    ) as mock_run:
+        assert _has_amd_display_adapter() is False
+        assert mock_run.call_args.kwargs.get("encoding") == "utf-8"
+        assert mock_run.call_args.kwargs.get("errors") == "replace"
