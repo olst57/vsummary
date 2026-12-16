@@ -93,6 +93,27 @@ class GenerationStatusApiTests(unittest.TestCase):
         self.assertEqual(repository.calls[0]["operation"], "generate_series_batch")
         self.assertEqual(repository.calls[0]["resource_id"], "series-1")
         self.assertEqual(repository.calls[0]["request_payload"]["series_id"], "series-1")
+        self.assertNotIn("video_ids", repository.calls[0]["request_payload"])
+
+    def test_series_generate_forwards_deduplicated_video_ids_and_rejects_unknown_fields(self) -> None:
+        container = _build_container()
+        repository = _FakeJobRepository()
+        container = replace(container, job_repository=repository)
+        client = TestClient(create_app(container))
+
+        response = client.post(
+            "/api/series/series-1/generate",
+            json={"processing_mode": "summary", "video_ids": ["video-1", "video-1"]},
+        )
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(repository.calls[0]["request_payload"]["video_ids"], ["video-1"])
+
+        bad = client.post(
+            "/api/series/series-1/generate",
+            json={"processing_mode": "summary", "videoIds": ["video-1"]},
+        )
+        self.assertEqual(bad.status_code, 422)
 
     def test_series_missing_media_is_rejected_before_submission(self) -> None:
         container = _build_container()

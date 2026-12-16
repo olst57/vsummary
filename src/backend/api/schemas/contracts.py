@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from typing import Literal
 
@@ -47,11 +47,15 @@ class StudyPlanProgressRequest(BaseModel):
 
 
 class GenerateSeriesSummariesRequest(BaseModel):
-    """请求批量生成一个系列下所有视频的总结。
+    """请求批量生成一个系列下所有或指定视频的总结。
 
     run_id 用于幂等去重：相同 run_id 的重复请求会被忽略。
+    video_ids 为 None 时处理整个系列未完成视频；提供列表时仅处理对应视频。
     """
 
+    model_config = ConfigDict(extra="forbid")
+
+    video_ids: list[str] | None = None
     transcript_enhancement_enabled: bool | None = None
     run_id: str | None = None
     processing_mode: ProcessingMode = "summary"
