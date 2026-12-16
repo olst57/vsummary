@@ -674,4 +674,38 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
     expect(localButton).toBeDisabled();
     expect(localButton).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("shows quick test button for ready Aliyun Bailian ASR card on SetupTab and displays test result", async () => {
+    const onTestAsrConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      message: "阿里云百炼语音转写连接正常",
+    });
+
+    renderPanel({
+      initialTab: "setup",
+      props: {
+        onTestProviderConnection: vi.fn().mockResolvedValue({ ok: true, message: "LLM OK" }),
+        onTestAsrConnection,
+        onTestRagEmbeddingConnection: vi.fn().mockResolvedValue({ ok: true, message: "RAG OK" }),
+      },
+      uiOverrides: {
+        asrProvider: "aliyun_bailian",
+        asrCloudModel: "paraformer-v2",
+        hasAsrApiKey: true,
+        asrApiKeyMasked: "sk-****1234",
+        ragEmbeddingProvider: "openai_compatible",
+        ragEmbeddingEndpoint: "https://api.example.com/v1",
+        ragEmbeddingModel: "BAAI/bge-m3",
+        ragEmbeddingDimensions: 1024,
+        hasRagEmbeddingApiKey: true,
+      },
+    });
+
+    const asrTestButton = screen.getByRole("button", { name: "测试 语音转写（阿里云百炼）" });
+    expect(asrTestButton).toHaveTextContent("测试");
+
+    fireEvent.click(asrTestButton);
+    expect(onTestAsrConnection).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("阿里云百炼语音转写连接正常")).toBeInTheDocument();
+  });
 });

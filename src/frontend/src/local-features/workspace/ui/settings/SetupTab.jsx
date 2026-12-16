@@ -16,6 +16,7 @@ export function SetupTab({
   downloadingRagModelKey = null,
   onChangeSetting,
   onTestProviderConnection,
+  onTestAsrConnection,
   onTestRagEmbeddingConnection,
   onSaveRagSettings,
   onDownloadFasterWhisperModel,
@@ -25,11 +26,13 @@ export function SetupTab({
   onCommitFields,
 }) {
   const [llmQuickTest, setLlmQuickTest] = useState({ status: "idle", message: "" });
+  const [asrQuickTest, setAsrQuickTest] = useState({ status: "idle", message: "" });
   const [ragQuickTest, setRagQuickTest] = useState({ status: "idle", message: "" });
   const [ragDetectedDimensions, setRagDetectedDimensions] = useState(null);
   const [ragDimensionSaving, setRagDimensionSaving] = useState(false);
   const mountedRef = useRef(true);
   const llmTestSeqRef = useRef(0);
+  const asrTestSeqRef = useRef(0);
   const ragTestSeqRef = useRef(0);
 
   useEffect(() => {
@@ -37,6 +40,7 @@ export function SetupTab({
     return () => {
       mountedRef.current = false;
       llmTestSeqRef.current += 1;
+      asrTestSeqRef.current += 1;
       ragTestSeqRef.current += 1;
     };
   }, []);
@@ -44,6 +48,13 @@ export function SetupTab({
   const keyOptional = allowsEmptyLlmApiKey(ui.llmProvider, ui.openaiBaseUrl);
   const ragEmbeddingProvider =
     ui.ragEmbeddingProvider === "openai_compatible" ? "openai_compatible" : "fastembed";
+
+  useEffect(() => {
+    if (ui.asrProvider !== "aliyun_bailian") {
+      asrTestSeqRef.current += 1;
+      setAsrQuickTest({ status: "idle", message: "" });
+    }
+  }, [ui.asrProvider]);
 
   useEffect(() => {
     if (ragEmbeddingProvider !== "openai_compatible") {
@@ -78,6 +89,28 @@ export function SetupTab({
       status: result?.ok ? "success" : "failed",
       message: result?.message ?? "模型连接测试失败",
     });
+  };
+
+  const runAsrQuickTest = async () => {
+    if (ui.asrProvider !== "aliyun_bailian" || typeof onTestAsrConnection !== "function") {
+      return;
+    }
+    const seq = ++asrTestSeqRef.current;
+    setAsrQuickTest({ status: "testing", message: "正在测试 ASR 连接..." });
+    try {
+      const result = await onTestAsrConnection();
+      if (!mountedRef.current || seq !== asrTestSeqRef.current) return;
+      setAsrQuickTest({
+        status: result?.ok ? "success" : "failed",
+        message: result?.message ?? "ASR 连接测试失败",
+      });
+    } catch (error) {
+      if (!mountedRef.current || seq !== asrTestSeqRef.current) return;
+      setAsrQuickTest({
+        status: "failed",
+        message: error instanceof Error ? error.message : "ASR 连接测试失败",
+      });
+    }
   };
 
   const runRagQuickTest = async () => {
@@ -318,10 +351,23 @@ export function SetupTab({
           if (isReady) {
             const canQuickTest =
               (item.id === "llm" && typeof onTestProviderConnection === "function") ||
+              (item.id === "asr" &&
+                ui.asrProvider === "aliyun_bailian" &&
+                typeof onTestAsrConnection === "function") ||
               (item.id === "rag" &&
                 ragEmbeddingProvider === "openai_compatible" &&
                 typeof onTestRagEmbeddingConnection === "function");
+            const isQuickTesting =
+              item.id === "llm"
+                ? llmQuickTest.status === "testing"
+                : item.id === "asr"
+                  ? asrQuickTest.status === "testing"
+                  : ragQuickTest.status === "testing";
             const showLlmBars = item.id === "llm" && Boolean(llmQuickTest.message);
+            const showAsrBars =
+              item.id === "asr" &&
+              ui.asrProvider === "aliyun_bailian" &&
+              Boolean(asrQuickTest.message);
             const showRagBars =
               item.id === "rag" &&
               ragEmbeddingProvider === "openai_compatible" &&
@@ -354,23 +400,15 @@ export function SetupTab({
                     <button
                       type="button"
                       aria-label={`测试 ${item.title}`}
-                      onClick={() =>
-                        item.id === "llm" ? void runLlmQuickTest() : void runRagQuickTest()
-                      }
-                      disabled={
-                        item.id === "llm"
-                          ? llmQuickTest.status === "testing"
-                          : ragQuickTest.status === "testing"
-                      }
+                      onClick={() => {
+                        if (item.id === "llm") void runLlmQuickTest();
+                        else if (item.id === "asr") void runAsrQuickTest();
+                        else void runRagQuickTest();
+                      }}
+                      disabled={isQuickTesting}
                       className="shrink-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-subtle transition-colors hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {item.id === "llm"
-                        ? llmQuickTest.status === "testing"
-                          ? "测试中..."
-                          : "测试"
-                        : ragQuickTest.status === "testing"
-                          ? "测试中..."
-                          : "测试"}
+                      {isQuickTesting ? "测试中..." : "测试"}
                     </button>
                   ) : null}
                   <button
@@ -391,6 +429,18 @@ export function SetupTab({
                       onClose={() => {
                         llmTestSeqRef.current += 1;
                         setLlmQuickTest({ status: "idle", message: "" });
+                      }}
+                    />
+                  </div>
+                ) : null}
+
+                {showAsrBars ? (
+                  <div className="mt-3 flex flex-col gap-2">
+                    <TestResultBar
+                      result={asrQuickTest}
+                      onClose={() => {
+                        asrTestSeqRef.current += 1;
+                        setAsrQuickTest({ status: "idle", message: "" });
                       }}
                     />
                   </div>

@@ -950,6 +950,7 @@ export function WorkspaceSettingsPanel({
                 downloadingRagModelKey={downloadingRagModelKey}
                 onChangeSetting={onChangeSetting}
                 onTestProviderConnection={onTestProviderConnection}
+                onTestAsrConnection={onTestAsrConnection}
                 onTestRagEmbeddingConnection={onTestRagEmbeddingConnection}
                 onSaveRagSettings={onSaveRagSettings}
                 onDownloadFasterWhisperModel={onDownloadFasterWhisperModel}
