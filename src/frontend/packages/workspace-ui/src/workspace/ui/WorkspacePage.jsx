@@ -1171,6 +1171,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           {(
             <WorkspaceLibraryPanel
               activeSeries={activeSeries}
+              preferenceStorage={state.preferenceStorage}
               indexSnapshot={state.knowledgeMemorySnapshot}
               selectedContextType={selectedContextType}
               selectedVideo={selectedVideo}
