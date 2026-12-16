@@ -5,8 +5,10 @@ import {
   createSeriesFolder,
   dissolveSeriesFolder,
   loadSeriesFolders,
+  loadVideoSort,
   normalizeSeriesFolders,
   persistSeriesFolders,
+  persistVideoSort,
   pruneSeriesFoldersVideos,
   renameSeriesFolder,
   toggleSeriesFolderCollapsed,
@@ -152,5 +154,48 @@ describe("WorkspaceLibraryPanel S3a multi-select & folders", () => {
     expect(onGenerateSelectedVideos).toHaveBeenCalledTimes(1);
     expect(onGenerateSelectedVideos).toHaveBeenCalledWith(["v1", "v2"]);
     expect(onGenerateSeries).not.toHaveBeenCalled();
+  });
+
+  it("persists video list sort mode per series and reorders rows (S6)", () => {
+    const storage = createMemoryStorage();
+    expect(loadVideoSort("series-sort", storage)).toBe("episode");
+    persistVideoSort("series-sort", "recent", storage);
+    expect(loadVideoSort("series-sort", storage)).toBe("recent");
+
+    const sortSeries = {
+      id: "series-sort",
+      title: "排序测试",
+      videos: [
+        { id: "v10", title: "EP10 较旧", updatedAt: "2026-01-01T00:00:00Z", processed: false, hasTranscript: false },
+        { id: "v2", title: "EP2 最新", updatedAt: "2026-01-03T00:00:00Z", processed: false, hasTranscript: false },
+        { id: "v1", title: "EP1 中间", updatedAt: "2026-01-02T00:00:00Z", processed: false, hasTranscript: false },
+      ],
+    };
+    const host = { api: { dispose: vi.fn() }, storage, features: {} };
+
+    render(
+      <WorkspaceProvider host={host}>
+        <WorkspaceLibraryPanel
+          activeSeries={sortSeries}
+          preferenceStorage={storage}
+          selectedContextType="series"
+          selectedVideo={null}
+          onSelectVideo={vi.fn()}
+          onSelectSeriesContext={vi.fn()}
+          onEnterLibraryHome={vi.fn()}
+        />
+      </WorkspaceProvider>,
+    );
+
+    const rowsRecent = screen.getAllByRole("button", { name: /^选择 EP/ }).map((el) => el.getAttribute("aria-label"));
+    expect(rowsRecent).toEqual(["选择 EP2 最新", "选择 EP1 中间", "选择 EP10 较旧"]);
+
+    // Switch sort to "按集数"
+    fireEvent.click(screen.getByRole("button", { name: "视频列表排序" }));
+    fireEvent.click(screen.getByRole("option", { name: "按集数" }));
+    expect(loadVideoSort("series-sort", storage)).toBe("episode");
+
+    const rowsEpisode = screen.getAllByRole("button", { name: /^选择 EP/ }).map((el) => el.getAttribute("aria-label"));
+    expect(rowsEpisode).toEqual(["选择 EP1 中间", "选择 EP2 最新", "选择 EP10 较旧"]);
   });
 });
