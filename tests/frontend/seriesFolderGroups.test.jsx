@@ -119,4 +119,38 @@ describe("WorkspaceLibraryPanel S3a multi-select & folders", () => {
     expect(screen.queryByRole("button", { name: "处理所选视频" })).not.toBeInTheDocument();
     expect(onGenerateSeries).not.toHaveBeenCalled();
   });
+
+  it("submits only pending selected video IDs when onGenerateSelectedVideos is provided (S3b)", () => {
+    const storage = createMemoryStorage();
+    const onGenerateSelectedVideos = vi.fn();
+    const onGenerateSeries = vi.fn();
+    const host = { api: { dispose: vi.fn() }, storage, features: {} };
+
+    render(
+      <WorkspaceProvider host={host}>
+        <WorkspaceLibraryPanel
+          activeSeries={sampleSeries}
+          preferenceStorage={storage}
+          selectedContextType="series"
+          selectedVideo={null}
+          onGenerateSeries={onGenerateSeries}
+          onGenerateSelectedVideos={onGenerateSelectedVideos}
+          onSelectVideo={vi.fn()}
+          onSelectSeriesContext={vi.fn()}
+          onEnterLibraryHome={vi.fn()}
+        />
+      </WorkspaceProvider>,
+    );
+
+    // Select v1..v3 (v3 is already processed, only v1 & v2 are pending)
+    fireEvent.click(screen.getByRole("button", { name: "选择 EP01 第一课" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择 EP03 第三课" }), { shiftKey: true });
+
+    const generateSelectedBtn = screen.getByRole("button", { name: "处理所选视频" });
+    fireEvent.click(generateSelectedBtn);
+
+    expect(onGenerateSelectedVideos).toHaveBeenCalledTimes(1);
+    expect(onGenerateSelectedVideos).toHaveBeenCalledWith(["v1", "v2"]);
+    expect(onGenerateSeries).not.toHaveBeenCalled();
+  });
 });

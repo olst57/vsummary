@@ -1193,6 +1193,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               summaryStyleInFooter={host.features?.summaryStyleAtConfirmation !== true}
               onRelinkVideo={actions.relinkVideo}
               onGenerateSeries={actions.generateSeries}
+              onGenerateSelectedVideos={(videoIds) => actions.generateSeries?.({ videoIds })}
               onCancelGeneration={host.features?.generationCancellation === false ? null : actions.cancelGeneration}
               onDownloadVideo={actions.downloadVideo}
               onAddPlaygroundVideo={() => setImportModalState({ mode: "playground" })}
