@@ -117,25 +117,53 @@ describe("WorkspaceVideoPlayer", () => {
     expect(pauseSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the native subtitle track while the video is fullscreen", async () => {
-    const { container } = render(
+  it("keeps native track showing with overlay captions class outside fullscreen and syncs CC menu changes", async () => {
+    const onSubtitlesEnabledChange = vi.fn();
+    const { container, rerender } = render(
       <WorkspaceVideoPlayer
         videoSource="/api/videos/s1/v1/preview"
         subtitleSource="/api/videos/s1/v1/subtitles.vtt"
+        subtitlesEnabled={false}
+        onSubtitlesEnabledChange={onSubtitlesEnabledChange}
       />,
     );
     const video = container.querySelector("video");
     const trackElement = container.querySelector("track");
     const track = new EventTarget();
-    Object.defineProperty(track, "mode", { value: "hidden", writable: true, configurable: true });
+    const textTracks = new EventTarget();
+    Object.defineProperty(track, "mode", { value: "disabled", writable: true, configurable: true });
     Object.defineProperty(trackElement, "track", { value: track, configurable: true });
-    Object.defineProperty(document, "fullscreenElement", { value: video, configurable: true });
+    Object.defineProperty(video, "textTracks", { value: textTracks, configurable: true });
 
-    fireEvent(document, new Event("fullscreenchange"));
+    // Toggle subtitlesEnabled to re-run the layout effect with mocked track/textTracks
+    rerender(
+      <WorkspaceVideoPlayer
+        videoSource="/api/videos/s1/v1/preview"
+        subtitleSource="/api/videos/s1/v1/subtitles.vtt"
+        subtitlesEnabled
+        onSubtitlesEnabledChange={onSubtitlesEnabledChange}
+      />,
+    );
+
+    expect(video.className).toContain("workspace-video-overlay-captions");
+
+    // Trigger track-added sync and verify native track stays "showing"
+    textTracks.dispatchEvent(new Event("addtrack"));
     await waitFor(() => expect(track.mode).toBe("showing"));
 
+    // Entering fullscreen removes overlay-captions class so native cues paint
+    Object.defineProperty(document, "fullscreenElement", { value: video, configurable: true });
+    fireEvent(document, new Event("fullscreenchange"));
+    await waitFor(() => expect(video.className).not.toContain("workspace-video-overlay-captions"));
+
+    // Leaving fullscreen restores overlay-captions class
     Object.defineProperty(document, "fullscreenElement", { value: null, configurable: true });
     fireEvent(document, new Event("fullscreenchange"));
-    await waitFor(() => expect(track.mode).toBe("hidden"));
+    await waitFor(() => expect(video.className).toContain("workspace-video-overlay-captions"));
+
+    // Turning captions off via native CC menu syncs back via onSubtitlesEnabledChange(false)
+    track.mode = "disabled";
+    textTracks.dispatchEvent(new Event("change"));
+    expect(onSubtitlesEnabledChange).toHaveBeenCalledWith(false);
   });
 });

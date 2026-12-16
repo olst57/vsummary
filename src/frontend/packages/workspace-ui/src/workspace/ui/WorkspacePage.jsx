@@ -31,12 +31,16 @@ import {
   shouldUseGpuMotion,
 } from "./shared/motionTokens";
 import { WorkspaceExportMenu } from "./shared/WorkspaceToolHeader";
-import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
+import {
+  WorkspaceNativeSubtitleSettings,
+  loadSubtitleStylePreference,
+  persistSubtitleStylePreference,
+  useSubtitleEnabledPreference,
+} from "./WorkspaceNativeSubtitleSettings";
 import { clampChatDrawerWidth, clampPlayerWidth, clampSidebarWidth, createB1DefaultLayout, createPanelId, getB1AnchoredParts, getPanelType, getStudioPanelIds, isB1DualPaneLayout, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, resolveEffectivePlayerWidth, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
 import { isPlaygroundSeries } from "../model/workspaceControllerConstants";
 
-const PLAYER_SUBTITLES_ENABLED_KEY = "video-include.player-subtitles-enabled";
 const PLAYER_PLAYBACK_RATE_KEY = "video-include.player-playback-rate";
 
 function readPreferenceValue(storage, key) {
@@ -55,13 +59,6 @@ function writePreferenceValue(storage, key, value) {
   } catch {
     // Ignore storage quota or restricted-mode errors.
   }
-}
-
-function loadSavedSubtitlesEnabled(storage) {
-  const raw = readPreferenceValue(storage, PLAYER_SUBTITLES_ENABLED_KEY);
-  if (raw === "false") return false;
-  if (raw === "true") return true;
-  return true;
 }
 
 function loadSavedPlaybackRate(storage) {
@@ -233,8 +230,17 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const prevPreviewPlayingRef = useRef(false);
   const [previewPlaybackRate, setPreviewPlaybackRate] = useState(() => loadSavedPlaybackRate(state.preferenceStorage));
-  const [previewSubtitlesEnabled, setPreviewSubtitlesEnabled] = useState(() => loadSavedSubtitlesEnabled(state.preferenceStorage));
-  const [previewSubtitleStyle, setPreviewSubtitleStyle] = useState(DEFAULT_SUBTITLE_STYLE);
+  const [previewSubtitlesEnabled, updatePreviewSubtitlesEnabled] = useSubtitleEnabledPreference(state.preferenceStorage);
+  const [previewSubtitleStyle, setPreviewSubtitleStyleState] = useState(() =>
+    loadSubtitleStylePreference(state.preferenceStorage),
+  );
+  const setPreviewSubtitleStyle = (next) => {
+    setPreviewSubtitleStyleState((current) => {
+      const resolved = typeof next === "function" ? next(current) : next;
+      persistSubtitleStylePreference(resolved, state.preferenceStorage);
+      return resolved;
+    });
+  };
   const [followOverviewPlayback, setFollowOverviewPlayback] = useState(false);
   const [chatDraft, setChatDraft] = useState("");
   const containerRef = useRef(null);
@@ -402,12 +408,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       actions.focusOverviewAtTime(playerSeekRequest.seconds);
     }
   }, [playerSeekRequest, studioScope]);
-
-  function updatePreviewSubtitlesEnabled(nextEnabled) {
-    const resolved = Boolean(nextEnabled);
-    setPreviewSubtitlesEnabled(resolved);
-    writePreferenceValue(state.preferenceStorage, PLAYER_SUBTITLES_ENABLED_KEY, resolved);
-  }
 
   function updatePreviewPlaybackRate(nextRate) {
     const numeric = Number(nextRate);

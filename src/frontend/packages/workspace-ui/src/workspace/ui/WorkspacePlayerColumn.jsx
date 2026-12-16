@@ -3,7 +3,7 @@ import { LayoutGroup, motion } from "framer-motion";
 import { Film, ListVideo, SkipBack, SkipForward, Sparkles, Unlink } from "lucide-react";
 
 import { formatTimestamp } from "../../shared/lib/time";
-import { WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
+import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
 import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { WorkspaceOverflowMenu } from "./shared/WorkspaceOverflowMenu";
@@ -69,9 +69,9 @@ export function WorkspacePlayerColumn({
   onSelectPrevVideo = null,
   onSelectNextVideo = null,
   subtitlesEnabled = false,
-  onSubtitlesEnabledChange = null,
-  subtitleStyle = null,
-  onSubtitleStyleChange = null,
+  onSubtitlesEnabledChange = () => {},
+  subtitleStyle = DEFAULT_SUBTITLE_STYLE,
+  onSubtitleStyleChange = () => {},
   followOverviewPlayback = false,
   onFollowOverviewPlaybackChange = null,
   hostRenderVideoPlayer = null,

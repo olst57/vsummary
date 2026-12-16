@@ -33,9 +33,12 @@ export function WorkspaceVideoPlayer({
   const nativeFullscreen = useNativeFullscreenSubtitles({
     videoRef,
     subtitleTrackRef,
-    subtitleSource,
+    videoSource: isAudioSource ? null : videoSource,
+    subtitleSource: isAudioSource ? null : subtitleSource,
     subtitlesEnabled,
+    onSubtitlesEnabledChange,
   });
+  const showSubtitleOverlay = Boolean(subtitleSource) && subtitlesEnabled && !nativeFullscreen;
 
   useEffect(() => {
     onPlaybackStateChange(false);
@@ -127,7 +130,7 @@ export function WorkspaceVideoPlayer({
       <video
         key={videoSource}
         ref={videoRef}
-        className="h-full w-full object-contain"
+        className={`h-full w-full object-contain${showSubtitleOverlay ? " workspace-video-overlay-captions" : ""}`}
         controls
         controlsList="nodownload noremoteplayback"
         disablePictureInPicture
@@ -182,13 +185,14 @@ export function WorkspaceVideoPlayer({
           />
         ) : null}
       </video>
-      {!nativeFullscreen ? (
+      {showSubtitleOverlay ? (
         <WorkspaceSubtitleDisplay
+          key={`subtitle-overlay:${videoSource}`}
           videoRef={videoRef}
           subtitleTrackRef={subtitleTrackRef}
           subtitleSource={subtitleSource}
           enabled={subtitlesEnabled}
-          style={{ ...subtitleStyle, onPositionChange: (position) => onSubtitleStyleChange({ ...subtitleStyle, position }) }}
+          style={{ ...subtitleStyle, onPositionChange: (position) => onSubtitleStyleChange?.({ ...subtitleStyle, position }) }}
         />
       ) : null}
     </>

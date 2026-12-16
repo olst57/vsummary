@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 function isVideoFullscreen(video) {
   return document.fullscreenElement === video || video?.webkitDisplayingFullscreen === true;
@@ -7,38 +7,59 @@ function isVideoFullscreen(video) {
 export function useNativeFullscreenSubtitles({
   videoRef,
   subtitleTrackRef,
+  videoSource,
   subtitleSource,
   subtitlesEnabled,
+  onSubtitlesEnabledChange,
 }) {
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const enabledRef = useRef(subtitlesEnabled);
+  const onChangeRef = useRef(onSubtitlesEnabledChange);
 
-  useEffect(() => {
+  enabledRef.current = subtitlesEnabled;
+  onChangeRef.current = onSubtitlesEnabledChange;
+
+  useLayoutEffect(() => {
     const video = videoRef.current;
     if (!video || !subtitleSource) {
       setNativeFullscreen(false);
       return undefined;
     }
 
-    const syncTrackMode = () => {
-      const fullscreen = isVideoFullscreen(video);
-      setNativeFullscreen(fullscreen);
+    const syncFullscreen = () => setNativeFullscreen(isVideoFullscreen(video));
+
+    const applyTrackMode = () => {
       const track = subtitleTrackRef.current?.track;
-      if (track) {
-        track.mode = subtitlesEnabled && fullscreen ? "showing" : "hidden";
+      if (!track) return;
+      track.mode = enabledRef.current ? "showing" : "disabled";
+    };
+
+    const handleTextTracksChange = () => {
+      const track = subtitleTrackRef.current?.track;
+      if (!track) return;
+      const showing = track.mode === "showing";
+      if (showing !== enabledRef.current) {
+        onChangeRef.current?.(showing);
       }
     };
 
-    document.addEventListener("fullscreenchange", syncTrackMode);
-    video.addEventListener("webkitbeginfullscreen", syncTrackMode);
-    video.addEventListener("webkitendfullscreen", syncTrackMode);
-    syncTrackMode();
+    const textTracks = video.textTracks;
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    video.addEventListener("webkitbeginfullscreen", syncFullscreen);
+    video.addEventListener("webkitendfullscreen", syncFullscreen);
+    textTracks?.addEventListener?.("change", handleTextTracksChange);
+    textTracks?.addEventListener?.("addtrack", applyTrackMode);
+    applyTrackMode();
+    syncFullscreen();
 
     return () => {
-      document.removeEventListener("fullscreenchange", syncTrackMode);
-      video.removeEventListener("webkitbeginfullscreen", syncTrackMode);
-      video.removeEventListener("webkitendfullscreen", syncTrackMode);
+      document.removeEventListener("fullscreenchange", syncFullscreen);
+      video.removeEventListener("webkitbeginfullscreen", syncFullscreen);
+      video.removeEventListener("webkitendfullscreen", syncFullscreen);
+      textTracks?.removeEventListener?.("change", handleTextTracksChange);
+      textTracks?.removeEventListener?.("addtrack", applyTrackMode);
     };
-  }, [subtitleSource, subtitlesEnabled, subtitleTrackRef, videoRef]);
+  }, [videoSource, subtitleSource, subtitlesEnabled, subtitleTrackRef, videoRef]);
 
   return nativeFullscreen;
 }

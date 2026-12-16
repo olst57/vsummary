@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { WorkspaceVideoPlayer } from "../../src/frontend/packages/workspace-ui/src/workspace/ui/WorkspaceVideoPlayer";
 import { WorkspacePreviewView } from "../../src/frontend/packages/workspace-ui/src/workspace/ui/views/WorkspacePreviewView";
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  SUBTITLES_ENABLED_STORAGE_KEY,
+  loadSubtitleEnabledPreference,
+  loadSubtitleStylePreference,
+  persistSubtitleStylePreference,
+  useSubtitleEnabledPreference,
+} from "../../src/frontend/packages/workspace-ui/src/workspace/ui/WorkspaceNativeSubtitleSettings";
 
 function createMemoryStorage(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -112,5 +120,33 @@ describe("S5a playback progress, volume, and mute memory", () => {
 
     fireEvent(video, new Event("ended"));
     expect(storage.getItem("video-include.playback-progress:s1/v1")).toBeNull();
+  });
+
+  it("syncs global subtitle switch and persists subtitle style via canonical scoped storage (S7)", () => {
+    const storage = createMemoryStorage();
+    expect(loadSubtitleEnabledPreference(storage, true)).toBe(true);
+
+    let setFirst;
+    function DualProbe() {
+      const [a, setA] = useSubtitleEnabledPreference(storage, true);
+      const [b] = useSubtitleEnabledPreference(storage, true);
+      setFirst = setA;
+      return <div data-a={String(a)} data-b={String(b)} />;
+    }
+
+    const { container } = render(<DualProbe />);
+    expect(container.firstChild.getAttribute("data-a")).toBe("true");
+    expect(container.firstChild.getAttribute("data-b")).toBe("true");
+
+    act(() => {
+      setFirst(false);
+    });
+    expect(container.firstChild.getAttribute("data-a")).toBe("false");
+    expect(container.firstChild.getAttribute("data-b")).toBe("false");
+    expect(storage.getItem(SUBTITLES_ENABLED_STORAGE_KEY)).toBe("false");
+
+    const customStyle = { ...DEFAULT_SUBTITLE_STYLE, color: "#ffdd00", fontScale: 5.5, position: 70 };
+    persistSubtitleStylePreference(customStyle, storage);
+    expect(loadSubtitleStylePreference(storage)).toEqual(customStyle);
   });
 });

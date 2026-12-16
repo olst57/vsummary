@@ -908,3 +908,10 @@
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* Keep the native CC menu in sync while the workspace overlay paints the cues. */
+.workspace-video-overlay-captions::cue {
+  color: transparent !important;
+  background: transparent !important;
+  text-shadow: none !important;
+}
