@@ -49,3 +49,31 @@ def test_rebuild_without_the_embedding_model_asks_for_the_download_instead_of_qu
         refresh_workspace_index(repository, services, WorkspaceContext("workspace", "actor", "request"))
     assert caught.value.status_code == 409 and "下载 RAG 向量模型" in caught.value.detail
     repository.request_index_refresh.assert_not_called()
+
+
+def test_rebuild_and_agent_block_read_dynamic_embedding_provider_both_directions():
+    from types import SimpleNamespace
+    from backend.api.routes.agent import _resolve_rag_block_message
+
+    provider_state = {"value": "openai_compatible"}
+    repository = Mock()
+    services = Mock(
+        embedding_provider="fastembed",
+        get_embedding_provider=lambda: provider_state["value"],
+    )
+    services.rag_model_manager.is_downloaded.return_value = False
+    services.rag_model_manager.has_active_download.return_value = False
+    context = WorkspaceContext("workspace", "actor", "request")
+    agent_ctx = SimpleNamespace(scope_type="series", series_id="s1")
+
+    # 启动期静态字段仍是 fastembed，但动态配置已热切为云端 openai_compatible：不应被本地未下载拦截
+    assert refresh_workspace_index(repository, services, context) == {"status": "queued"}
+    repository.request_index_refresh.assert_called_once_with("workspace")
+    assert _resolve_rag_block_message(agent_ctx, services) is None
+
+    # 动态热切回 fastembed 且本地未下载：两边都应正确拦截
+    provider_state["value"] = "fastembed"
+    with pytest.raises(HTTPException) as caught:
+        refresh_workspace_index(repository, services, context)
+    assert caught.value.status_code == 409
+    assert _resolve_rag_block_message(agent_ctx, services) is not None

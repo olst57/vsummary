@@ -9,10 +9,16 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from backend.api.adapters.durable_workspace_index_refresher import submit_workspace_index_refresh
 from backend.api.di.container import ApiContainerDep
 from backend.api.dependencies import WorkspaceContextDep, WorkspaceServicesDep
 from backend.core.context import WorkspaceContext
 from backend.local.application_update import ApplicationUpdateError, get_update_status, schedule_update
+from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import (
+    EMBEDDING_TEXT_FORMAT,
+    MANAGED_FASTEMBED_EMBEDDING_MODEL,
+    embedding_profiles_equivalent,
+)
 from backend.api.schemas.contracts import (
     ApplicationUpdateScheduleResponse,
     ApplicationUpdateStatusResponse,
@@ -162,6 +168,64 @@ def _to_workspace_settings_response(settings) -> WorkspaceSettingsResponse:
     )
 
 
+def _workspace_embedding_profile(settings) -> dict[str, object]:
+    if settings.rag_embedding_provider == "fastembed":
+        return {
+            "provider": "fastembed",
+            "model": MANAGED_FASTEMBED_EMBEDDING_MODEL,
+            "text_format": EMBEDDING_TEXT_FORMAT,
+        }
+    return {
+        "provider": settings.rag_embedding_provider,
+        "model": settings.rag_embedding_model,
+        "endpoint": settings.rag_embedding_endpoint,
+        "dimensions": settings.rag_embedding_dimensions,
+        "text_format": EMBEDDING_TEXT_FORMAT,
+    }
+
+
+def _workspace_rag_runtime_signature(settings) -> tuple[object, ...]:
+    provider = settings.rag_embedding_provider
+    rerank_enabled = bool(settings.rag_rerank_enabled)
+    rerank_provider = settings.rag_rerank_provider
+    uses_local_embedding = provider == "fastembed"
+    uses_local_rerank = rerank_enabled and rerank_provider == "fastembed"
+    uses_cloud_embedding = provider != "fastembed"
+    uses_cloud_rerank = rerank_enabled and rerank_provider == "api"
+    return (
+        provider,
+        MANAGED_FASTEMBED_EMBEDDING_MODEL if uses_local_embedding else settings.rag_embedding_model,
+        settings.rag_embedding_endpoint if uses_cloud_embedding else "",
+        settings.rag_embedding_dimensions if uses_cloud_embedding else None,
+        settings.rag_embedding_device if (uses_local_embedding or uses_local_rerank) else "",
+        rerank_enabled,
+        rerank_provider if rerank_enabled else "",
+        settings.rag_rerank_endpoint if uses_cloud_rerank else "",
+        settings.rag_rerank_model if uses_cloud_rerank else "",
+    )
+
+
+def _invalidate_retrieval_runtime(services) -> None:
+    invalidate_runtime = getattr(services, "invalidate_agent_retrieval_runtime", None)
+    if callable(invalidate_runtime):
+        invalidate_runtime()
+
+
+def _schedule_index_refresh_if_ready(container, services, settings) -> None:
+    if settings.rag_embedding_provider == "fastembed":
+        rag_model_manager = getattr(container, "rag_model_manager", None)
+        if rag_model_manager is not None and not rag_model_manager.is_downloaded("embedding"):
+            return
+    job_repository = getattr(container, "job_repository", None)
+    workspace_id = getattr(services, "workspace_id", None)
+    if job_repository is not None and isinstance(workspace_id, str) and workspace_id:
+        submit_workspace_index_refresh(
+            repository=job_repository,
+            workspace_id=workspace_id,
+            action="refresh_all",
+        )
+
+
 @router.put("/api/settings", response_model=WorkspaceSettingsResponse)
 async def update_workspace_settings(
     request: UpdateWorkspaceSettingsRequest,
@@ -171,7 +235,8 @@ async def update_workspace_settings(
     """PUT /api/settings — 更新工作区设置。
 
     全量写入所有可配参数到配置文件；更新后自动让 Agent 图服务
-    失效以便下次调用时重建，并同步调整视频生成并发度和超星延迟配置。
+    失效以便下次调用时重建，并在 RAG 配置变更时重建检索运行时、
+    在有效 Embedding Profile 变化且就绪时自动排队全量重建索引。
 
     Args:
         request: 包含所有可更新字段的请求体（字段均为可选）。
@@ -184,6 +249,13 @@ async def update_workspace_settings(
         HTTPException(400): 配置值无效。
     """
     try:
+        previous_settings = None
+        get_workspace_settings = getattr(container.settings_service, "get_workspace_settings", None)
+        if callable(get_workspace_settings):
+            try:
+                previous_settings = get_workspace_settings()
+            except ValueError:
+                previous_settings = None
         settings = container.settings_service.update_workspace_settings(
             theme=request.theme,
             show_takeaways=request.show_takeaways,
@@ -226,6 +298,23 @@ async def update_workspace_settings(
         )
         services.invalidate_agent_graph_service()
         services.invalidate_agent_workspace_indexes()
+        rag_runtime_changed = (
+            previous_settings is None
+            or _workspace_rag_runtime_signature(previous_settings) != _workspace_rag_runtime_signature(settings)
+            or request.rag_embedding_api_key is not None
+            or request.rag_rerank_api_key is not None
+        )
+        if rag_runtime_changed:
+            _invalidate_retrieval_runtime(services)
+        profile_changed = (
+            previous_settings is not None
+            and not embedding_profiles_equivalent(
+                _workspace_embedding_profile(previous_settings),
+                _workspace_embedding_profile(settings),
+            )
+        )
+        if profile_changed:
+            _schedule_index_refresh_if_ready(container, services, settings)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -401,6 +490,13 @@ def update_provider_settings(
         HTTPException(400): 配置值无效。
     """
     try:
+        previous_provider = None
+        get_provider_settings = getattr(container.settings_service, "get_provider_settings", None)
+        if callable(get_provider_settings):
+            try:
+                previous_provider = get_provider_settings()
+            except ValueError:
+                previous_provider = None
         env_settings = container.settings_service.update_provider_settings(
             llm_provider=request.llm_provider,
             openai_base_url=request.openai_base_url,
@@ -410,6 +506,8 @@ def update_provider_settings(
         )
         services.invalidate_agent_graph_service()
         services.invalidate_agent_workspace_indexes()
+        if previous_provider is None or previous_provider.hf_endpoint != env_settings.hf_endpoint:
+            _invalidate_retrieval_runtime(services)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 

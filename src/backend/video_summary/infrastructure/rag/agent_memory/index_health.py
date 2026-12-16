@@ -10,6 +10,7 @@ from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import
     _build_video_signature,
     _escape_lance_string,
     _read_signature_file,
+    embedding_profiles_equivalent,
     has_lance_table_dir,
     validate_lance_table_dir,
 )
@@ -56,7 +57,7 @@ def inspect_index_health(*, workspace, plan, embedding_profile, series_id: str |
                 if stored is not None and profile_path.is_file():
                     signatures = stored
                     profile = json.loads(profile_path.read_text(encoding="utf-8"))
-                    profile_stale = profile != embedding_profile
+                    profile_stale = not embedding_profiles_equivalent(profile, embedding_profile)
                     index_state = "stale" if (
                         plan.revision > plan.completed_revision or profile_stale
                     ) else "ready"

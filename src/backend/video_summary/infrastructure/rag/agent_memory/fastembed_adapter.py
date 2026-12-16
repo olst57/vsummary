@@ -141,7 +141,17 @@ def _create_text_embedding(*, model_name: str, device: str, cache_dir: str | Non
         kwargs["providers"] = ["CUDAExecutionProvider"]
     elif device == "cpu":
         kwargs["providers"] = ["CPUExecutionProvider"]
-    return text_embedding_cls(**kwargs)
+    try:
+        return text_embedding_cls(**kwargs)
+    except ValueError as error:
+        message = str(error)
+        if "not supported" in message.lower() or "list_supported_models" in message:
+            raise UserVisibleError(
+                "rag_embedding_model_unsupported",
+                f"本地 FastEmbed 不支持所配置的向量模型「{model_name}」，"
+                "请检查知识检索配置或使用受支持的本地向量模型（BAAI/bge-small-zh-v1.5）。",
+            ) from error
+        raise
 
 
 def _require_cuda_provider(embedding) -> None:

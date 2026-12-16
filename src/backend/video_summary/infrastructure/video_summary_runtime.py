@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Callable
 
 from backend.video_summary.infrastructure.asr.aliyun_bailian_transcriber import AliyunBailianTranscriber
@@ -76,10 +77,22 @@ class AsrModelNotReadyError(RuntimeError):
 
 
 class _UnavailableTranscriber:
-    """Defers a missing local ASR model error until ASR is actually required."""
+    """Defers a missing local ASR model error until ASR is actually required.
 
-    def __init__(self, message: str) -> None:
+    Re-checks model availability on demand so a model downloaded after the
+    workflow was cached becomes usable immediately without restarting.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        resolver: Callable[[], Transcriber | None] | None = None,
+    ) -> None:
         self._message = message
+        self._resolver = resolver
+        self._resolved: Transcriber | None = None
+        self._lock = Lock()
 
     def transcribe(
         self,
@@ -87,8 +100,18 @@ class _UnavailableTranscriber:
         output_stem: Path,
         on_progress: Callable[[float], None] | None = None,
     ) -> Transcript:
-        del audio_path, output_stem, on_progress
-        raise AsrModelNotReadyError(self._message)
+        transcriber = self._resolve_if_ready()
+        if transcriber is None:
+            raise AsrModelNotReadyError(self._message)
+        return transcriber.transcribe(audio_path, output_stem, on_progress=on_progress)
+
+    def _resolve_if_ready(self) -> Transcriber | None:
+        if self._resolver is None:
+            return None
+        with self._lock:
+            if self._resolved is None:
+                self._resolved = self._resolver()
+            return self._resolved
 
 
 def build_litellm_completion_gateway(
@@ -163,24 +186,27 @@ def _build_transcriber(settings: AppSettings) -> tuple[Transcriber, AsrRuntimeIn
     provider = settings.asr.provider
     if provider == "faster_whisper":
         model_manager = FasterWhisperModelManager(settings.asr.faster_whisper.models_dir)
-        if not model_manager.is_downloaded(settings.asr.faster_whisper.model_size):
-            return (
-                _UnavailableTranscriber("当前语音模型尚未下载，请先到设置中下载后再生成 AI 概况。"),
-                AsrRuntimeInfo(
-                    provider=provider,
-                    device=settings.asr.faster_whisper.device,
-                    model_label=settings.asr.faster_whisper.model_size,
-                ),
-            )
-        return (
-            FasterWhisperTranscriber(
+
+        def _build_faster_whisper() -> FasterWhisperTranscriber | None:
+            if not model_manager.is_downloaded(settings.asr.faster_whisper.model_size):
+                return None
+            return FasterWhisperTranscriber(
                 model_size=model_manager.resolve_model_source(settings.asr.faster_whisper.model_size),
                 device=settings.asr.faster_whisper.device,
                 compute_type=settings.asr.faster_whisper.compute_type,
                 transcription_mode=settings.asr.faster_whisper.transcription_mode,
                 language=settings.asr.language,
                 initial_prompt=settings.asr.faster_whisper.initial_prompt,
-            ),
+            )
+
+        transcriber = _build_faster_whisper()
+        if transcriber is None:
+            transcriber = _UnavailableTranscriber(
+                "当前语音模型尚未下载，请先到设置中下载后再生成 AI 概况。",
+                resolver=_build_faster_whisper,
+            )
+        return (
+            transcriber,
             AsrRuntimeInfo(
                 provider=provider,
                 device=settings.asr.faster_whisper.device,
@@ -189,21 +215,24 @@ def _build_transcriber(settings: AppSettings) -> tuple[Transcriber, AsrRuntimeIn
         )
     if provider == "whisper_cpp":
         model_manager = WhisperCppModelManager(settings.asr.whisper_cpp.models_dir)
-        if not model_manager.is_downloaded(settings.asr.whisper_cpp.model):
-            return (
-                _UnavailableTranscriber("当前 whisper.cpp 模型尚未下载，请先到设置中下载后再生成 AI 概况。"),
-                AsrRuntimeInfo(
-                    provider=provider,
-                    device="external",
-                    model_label=settings.asr.whisper_cpp.model,
-                ),
-            )
-        return (
-            WhisperCppTranscriber(
+
+        def _build_whisper_cpp() -> WhisperCppTranscriber | None:
+            if not model_manager.is_downloaded(settings.asr.whisper_cpp.model):
+                return None
+            return WhisperCppTranscriber(
                 binary_path=settings.asr.whisper_cpp.binary_path,
                 model_path=model_manager.resolve_model_path(settings.asr.whisper_cpp.model),
                 language=settings.asr.language,
-            ),
+            )
+
+        transcriber = _build_whisper_cpp()
+        if transcriber is None:
+            transcriber = _UnavailableTranscriber(
+                "当前 whisper.cpp 模型尚未下载，请先到设置中下载后再生成 AI 概况。",
+                resolver=_build_whisper_cpp,
+            )
+        return (
+            transcriber,
             AsrRuntimeInfo(
                 provider=provider,
                 device="external",

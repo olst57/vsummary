@@ -123,6 +123,8 @@ class WorkspaceServices:
     debug_mode: bool
     embedding_provider: str = "fastembed"
     after_summary: Callable[..., Awaitable[list[str]]] | None = None
+    get_embedding_provider: Callable[[], str] | None = None
+    invalidate_agent_retrieval_runtime: Callable[[], None] | None = None
 
 
 _LAZY_SCOPE_TYPES: dict[str, tuple[str, str]] = {

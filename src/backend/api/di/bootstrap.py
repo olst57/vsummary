@@ -200,6 +200,8 @@ def build_host_container(
 
     def model_downloaded(model_key: str) -> None:
         if model_key == "embedding" and context_provider is not None:
+            if load_settings(config_path, root_dir).agent_retrieval.embedding_provider != "fastembed":
+                return
             context = context_provider.get_context(request_id="model-download")
             submit_workspace_index_refresh(repository=job_repository, workspace_id=context.workspace_id)
 
@@ -741,10 +743,12 @@ def build_workspace_services(
         agent_session_store=agent_session_store,
         invalidate_agent_graph_service=agent_runtime.invalidate_agent_graph_service,
         invalidate_agent_workspace_indexes=agent_runtime.invalidate_workspace_indexes,
+        invalidate_agent_retrieval_runtime=agent_runtime.invalidate_retrieval_runtime,
         refresh_agent_workspace_indexes=agent_runtime.refresh_workspace_indexes,
         inspect_agent_workspace_indexes=agent_runtime.inspect_workspace_indexes,
         debug_mode=settings.debug.mode,
         embedding_provider=settings.agent_retrieval.embedding_provider,
+        get_embedding_provider=lambda: load_settings(config_path, root_dir).agent_retrieval.embedding_provider,
         after_summary=auto_artifacts.run,
     )
     return workspace_services

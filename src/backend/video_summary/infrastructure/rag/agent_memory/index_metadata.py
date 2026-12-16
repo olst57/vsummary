@@ -15,12 +15,31 @@ INDEX_SCHEMA_VERSION = 7
 INDEX_TABLE_NAME = f"agent_graph_evidence_v{INDEX_SCHEMA_VERSION}"
 # Bump whenever the embedded text changes, so stored indexes are rebuilt instead of mixing formats.
 EMBEDDING_TEXT_FORMAT = 3
+# Keep aligned with RAG_MODEL_SPECS["embedding"].model_name without importing heavy modules here.
+MANAGED_FASTEMBED_EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5"
 SeriesSignature = tuple[str, ...]
 SeriesSignatureMap = dict[str, SeriesSignature]
 
 
+def resolve_effective_embedding_model(settings: AgentRetrievalSettings) -> str:
+    """Return the active embedding model for the configured provider.
+
+    Local FastEmbed always uses the managed local model so preserved cloud
+    model fields (e.g. BAAI/bge-m3) never break cloud <-> local hot-switching.
+    """
+    if settings.embedding_provider == "fastembed":
+        return MANAGED_FASTEMBED_EMBEDDING_MODEL
+    return settings.embedding_model
+
+
 def build_embedding_profile(settings: AgentRetrievalSettings) -> dict[str, object]:
     """Identity of the stored vectors; a published index whose profile differs gets rebuilt."""
+    if settings.embedding_provider == "fastembed":
+        return {
+            "provider": "fastembed",
+            "model": MANAGED_FASTEMBED_EMBEDDING_MODEL,
+            "text_format": EMBEDDING_TEXT_FORMAT,
+        }
     return {
         "provider": settings.embedding_provider,
         "model": settings.embedding_model,
@@ -28,6 +47,29 @@ def build_embedding_profile(settings: AgentRetrievalSettings) -> dict[str, objec
         "dimensions": settings.embedding_dimensions,
         "text_format": EMBEDDING_TEXT_FORMAT,
     }
+
+
+def _normalize_profile_for_comparison(profile: object) -> dict[str, object] | None:
+    if not isinstance(profile, dict):
+        return None
+    if profile.get("provider") == "fastembed":
+        # Legacy local profiles also serialized cloud-only endpoint/dimensions fields;
+        # ignore those inert fields so valid local indexes are not needlessly rebuilt.
+        return {
+            "provider": "fastembed",
+            "model": profile.get("model"),
+            "text_format": profile.get("text_format"),
+        }
+    return dict(profile)
+
+
+def embedding_profiles_equivalent(left: object, right: object) -> bool:
+    """Compare two embedding profiles while staying compatible with legacy local profile files."""
+    normalized_left = _normalize_profile_for_comparison(left)
+    normalized_right = _normalize_profile_for_comparison(right)
+    if normalized_left is None or normalized_right is None:
+        return False
+    return normalized_left == normalized_right
 
 
 def has_lance_table_dir(db_uri: str, table_name: str) -> bool:

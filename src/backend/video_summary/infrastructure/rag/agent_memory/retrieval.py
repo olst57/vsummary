@@ -17,7 +17,6 @@ from datetime import timedelta
 import json
 import logging
 from pathlib import Path
-from shutil import copyfile
 from threading import RLock, Thread
 
 import lancedb
@@ -53,6 +52,8 @@ from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import
     _read_signature_file,
     _write_signature_file,
     build_embedding_profile,
+    embedding_profiles_equivalent,
+    resolve_effective_embedding_model,
 )
 from backend.video_summary.infrastructure.rag.rag_models import fastembed_model_roots, find_local_fastembed_model
 from backend.video_summary.library.ports import VideoLibraryReader
@@ -201,7 +202,7 @@ class SeriesRetrievalService:
         """Clone the published snapshot and embed only changed video content."""
         with self._index_lock:
             source_profile = json.loads((source_dir / "embedding-profile.json").read_text(encoding="utf-8"))
-            if source_profile != self._embedding_profile or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
+            if not embedding_profiles_equivalent(source_profile, self._embedding_profile) or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
                 self._rebuild_index()
                 return
             signatures = _read_signature_file(str(source_dir), INDEX_TABLE_NAME)
@@ -210,7 +211,10 @@ class SeriesRetrievalService:
                 return
             source = lancedb.connect(str(source_dir)).open_table(INDEX_TABLE_NAME)
             lancedb.connect(self._db_uri).clone_table(INDEX_TABLE_NAME, source.to_lance().uri)
-            copyfile(source_dir / "embedding-profile.json", Path(self._db_uri) / "embedding-profile.json")
+            (Path(self._db_uri) / "embedding-profile.json").write_text(
+                json.dumps(self._embedding_profile, sort_keys=True),
+                encoding="utf-8",
+            )
             current_series = {series.id: series for series in self._workspace.list_series()}
             for completed, change in enumerate(changes, start=1):
                 if check_cancelled is not None:
@@ -457,7 +461,10 @@ class SeriesRetrievalService:
                 raise RuntimeError("RAG index is not ready; refresh has been queued.")
             self._db_uri = str(location)
             profile_path = Path(self._db_uri) / "embedding-profile.json"
-            if not profile_path.exists() or json.loads(profile_path.read_text(encoding="utf-8")) != self._embedding_profile:
+            if not profile_path.exists() or not embedding_profiles_equivalent(
+                json.loads(profile_path.read_text(encoding="utf-8")),
+                self._embedding_profile,
+            ):
                 self._schedule_refresh()
                 raise RuntimeError("RAG embedding profile changed; index refresh has been queued.")
             loaded = self._try_load_existing_index()
@@ -750,10 +757,11 @@ def _build_default_embed_model(root_dir: Path | None, model_http_client=None):
         return MockEmbedding(embed_dim=32)
     apply_runtime_env_overrides(root_dir)
     settings = load_settings(root_dir / "config" / "settings.toml", root_dir)
+    effective_model = resolve_effective_embedding_model(settings.agent_retrieval)
     return _build_embed_model_from_settings(
         retrieval_settings=settings.agent_retrieval,
         cache_dir=fastembed_model_roots(root_dir)[0],
-        model_path=find_local_fastembed_model(root_dir, settings.agent_retrieval.embedding_model, "embedding"),
+        model_path=find_local_fastembed_model(root_dir, effective_model, "embedding"),
         model_http_client=model_http_client,
     )
 
@@ -777,7 +785,7 @@ def _build_embed_model_from_settings(
             batch_size=retrieval_settings.embedding_batch_size, client=model_http_client)
     if retrieval_settings.embedding_provider == "fastembed":
         return build_fastembed_embedding(
-            model_name=retrieval_settings.embedding_model,
+            model_name=resolve_effective_embedding_model(retrieval_settings),
             device=retrieval_settings.embedding_device,
             embed_batch_size=retrieval_settings.embedding_batch_size,
             cache_dir=str(cache_dir) if cache_dir is not None else None,

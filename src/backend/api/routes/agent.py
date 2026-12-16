@@ -303,6 +303,14 @@ def _build_agent_context_override(session_id: str, request_context) -> AgentCont
     )
 
 
+def _active_embedding_provider(services) -> str:
+    loader = getattr(services, "get_embedding_provider", None)
+    provider = loader() if callable(loader) else None
+    if isinstance(provider, str) and provider:
+        return provider
+    return str(getattr(services, "embedding_provider", "fastembed"))
+
+
 def _resolve_rag_block_message(context: AgentContext | None, container) -> str | None:
     """检测当前 scope 是否需要 RAG 模型但模型未就绪，返回阻断提示。
 
@@ -315,7 +323,7 @@ def _resolve_rag_block_message(context: AgentContext | None, container) -> str |
     """
     if context is None or context.scope_type != ScopeType.SERIES.value:
         return None
-    if container.embedding_provider != "fastembed":
+    if _active_embedding_provider(container) != "fastembed":
         return None
     rag_model_manager = container.rag_model_manager
     if rag_model_manager.has_active_download():

@@ -55,10 +55,20 @@ class LazyAgentRuntimeProvider:
         self._context_loader = None
         self.session_store = session_store
         self._lock = Lock()
-        self._preference_signature = None
+        self._graph_config_signature: tuple[object, ...] | None = None
+        self._budget_config_signature: tuple[object, ...] | None = None
         self._cached_agent_graph_service: AgentGraphService | None = None
         self._cached_context_budget_service: AgentContextBudgetService | None = None
         self._cached_retrieval_service: SeriesRetrievalService | None = None
+
+    def _build_config_signature(self) -> tuple[object, ...]:
+        config_path = self._root_dir / "config" / "settings.toml"
+        dotenv_path = self._root_dir / ".env"
+        return (
+            preference_cache_key(),
+            config_path.read_text(encoding="utf-8") if config_path.is_file() else "",
+            dotenv_path.read_text(encoding="utf-8") if dotenv_path.is_file() else "",
+        )
 
     def _get_context_loader(self):
         if self._context_loader is None:
@@ -69,9 +79,9 @@ class LazyAgentRuntimeProvider:
 
     def get_agent_graph_service(self) -> AgentGraphService:
         with self._lock:
-            signature = preference_cache_key()
-            if self._cached_agent_graph_service is None or signature != self._preference_signature:
-                self._preference_signature = signature
+            signature = self._build_config_signature()
+            if self._cached_agent_graph_service is None or signature != self._graph_config_signature:
+                self._graph_config_signature = signature
                 env_settings = load_env_settings(self._root_dir)
                 agent_base_url = normalize_openai_base_url(env_settings.base_url)
                 _ensure_agent_api_key(env_settings.provider, env_settings.api_key, agent_base_url)
@@ -102,6 +112,7 @@ class LazyAgentRuntimeProvider:
                     compact_threshold_ratio=app_settings.agent_context.compact_threshold_ratio,
                     blocking_threshold_ratio=app_settings.agent_context.blocking_threshold_ratio,
                 )
+                self._budget_config_signature = signature
                 planner_gateway = LiteLLMChatGateway(
                     provider=env_settings.provider,
                     model=env_settings.model,
@@ -169,11 +180,29 @@ class LazyAgentRuntimeProvider:
         with self._lock:
             self._cached_agent_graph_service = None
             self._cached_context_budget_service = None
+            self._graph_config_signature = None
+            self._budget_config_signature = None
 
     def invalidate_workspace_indexes(self) -> None:
+        """Invalidate in-memory index caches on content updates without unloading models."""
         with self._lock:
             if self._cached_retrieval_service is not None:
-                self._cached_retrieval_service.invalidate()
+                invalidate_index = getattr(self._cached_retrieval_service, "invalidate_index", None)
+                if callable(invalidate_index):
+                    invalidate_index()
+                else:
+                    self._cached_retrieval_service.invalidate()
+
+    def invalidate_retrieval_runtime(self) -> None:
+        """Rebuild the cached retrieval runtime after RAG/provider settings changes."""
+        with self._lock:
+            if self._cached_retrieval_service is not None:
+                invalidate_runtime = getattr(self._cached_retrieval_service, "invalidate_runtime", None)
+                if callable(invalidate_runtime):
+                    invalidate_runtime()
+                else:
+                    self._cached_retrieval_service.invalidate()
+                    self._cached_retrieval_service = None
 
     def inspect_workspace_indexes(self, plan, series_id: str | None = None):
         from backend.video_summary.infrastructure.rag.agent_memory.index_health import inspect_index_health
@@ -208,10 +237,11 @@ class LazyAgentRuntimeProvider:
 
     def get_context_budget_service(self) -> AgentContextBudgetService:
         with self._lock:
-            if self._cached_context_budget_service is None:
+            signature = self._build_config_signature()
+            if self._cached_context_budget_service is None or signature != self._budget_config_signature:
                 from backend.agent import AgentContextBudgetService
 
-                app_settings = load_settings(self._root_dir / "config" / "settings.toml", self._root_dir)
+                app_settings = load_effective_settings(self._root_dir / "config" / "settings.toml", self._root_dir)
                 self._cached_context_budget_service = AgentContextBudgetService(
                     context_loader=self._get_context_loader(),
                     session_store=self.session_store,
@@ -221,6 +251,7 @@ class LazyAgentRuntimeProvider:
                     compact_threshold_ratio=app_settings.agent_context.compact_threshold_ratio,
                     blocking_threshold_ratio=app_settings.agent_context.blocking_threshold_ratio,
                 )
+                self._budget_config_signature = signature
             return self._cached_context_budget_service
 
     def _get_or_create_retrieval_service(self) -> SeriesRetrievalService:
@@ -232,14 +263,13 @@ class LazyAgentRuntimeProvider:
             return retrieval_service
 
     def _build_lazy_retrieval_service(self):
-        if self._rag_model_manager is None or load_settings(self._root_dir / "config" / "settings.toml", self._root_dir).agent_retrieval.embedding_provider != "fastembed":
-            return self._build_series_retrieval_service()
         from backend.api.adapters.rag_retrieval_proxy import _RagModelAwareRetrievalService
 
         return _RagModelAwareRetrievalService(
             rag_model_manager=self._rag_model_manager,
             factory=self._build_series_retrieval_service,
             settings_loader=lambda: load_settings(self._root_dir / "config" / "settings.toml", self._root_dir),
+            env_loader=lambda: load_env_settings(self._root_dir),
         )
 
     def _embedding_model_missing(self) -> bool:

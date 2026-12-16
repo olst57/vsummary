@@ -84,11 +84,19 @@ def workspace_index_status(job_repository: JobRepositoryDep, services: Workspace
     return {**status, **health}
 
 
+def _active_embedding_provider(services) -> str:
+    loader = getattr(services, "get_embedding_provider", None)
+    provider = loader() if callable(loader) else None
+    if isinstance(provider, str) and provider:
+        return provider
+    return str(getattr(services, "embedding_provider", "fastembed"))
+
+
 @router.post("/api/workspace/index/refresh", status_code=202)
 def refresh_workspace_index(job_repository: JobRepositoryDep, services: WorkspaceServicesDep,
     context: WorkspaceContext = Depends(get_workspace_context)):
     # A rebuild without the local embedding model can only fail; point the user at the download instead.
-    if services.embedding_provider == "fastembed" and not services.rag_model_manager.is_downloaded("embedding"):
+    if _active_embedding_provider(services) == "fastembed" and not services.rag_model_manager.is_downloaded("embedding"):
         raise HTTPException(status_code=409, detail=rag_index_embedding_required_message())
     job_repository.request_index_refresh(context.workspace_id)
     return {"status": "queued"}
