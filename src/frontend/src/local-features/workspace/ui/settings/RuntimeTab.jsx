@@ -326,6 +326,15 @@ export function RuntimeTab({
   );
   const restartRequired = Boolean(addonsData?.restartRequired);
   const restarting = Boolean(runtimeAddonsState?.restarting);
+  const isNvidiaRuntime =
+    runtimeCapabilities?.platform !== "darwin" &&
+    runtimeCapabilities?.accelerator === "nvidia";
+  const asrGpuAddon = apiAddons?.find((item) => item.id === "asr-gpu-cu12") ?? null;
+  const whisperGpuAvailable = fasterWhisperAvailable
+    ? asrGpuAddon
+      ? Boolean(asrGpuAddon.active) && isNvidiaRuntime
+      : isNvidiaRuntime
+    : false;
 
   return (
     <>
@@ -345,16 +354,19 @@ export function RuntimeTab({
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          <div className="flex h-full flex-col rounded-xl border border-line bg-surface p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="whitespace-nowrap text-xs font-bold text-strong">
+          <div className="flex h-full min-w-0 flex-col rounded-xl border border-line bg-surface p-3">
+            <div className="flex min-w-0 items-center justify-between gap-1.5">
+              <span
+                className="min-w-0 truncate text-xs font-bold text-strong"
+                title="本地检索 · FastEmbed"
+              >
                 本地检索 · FastEmbed
               </span>
               <StatusPill tone={fastembedAvailable ? "success" : "subtle"}>
                 {fastembedAvailable
                   ? gpuEmbeddingAvailable
-                    ? "GPU 就绪"
-                    : "CPU 就绪"
+                    ? "GPU"
+                    : "CPU"
                   : "未安装"}
               </StatusPill>
             </div>
@@ -367,25 +379,39 @@ export function RuntimeTab({
             </p>
           </div>
 
-          <div className="flex h-full flex-col rounded-xl border border-line bg-surface p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="whitespace-nowrap text-xs font-bold text-strong">
+          <div className="flex h-full min-w-0 flex-col rounded-xl border border-line bg-surface p-3">
+            <div className="flex min-w-0 items-center justify-between gap-1.5">
+              <span
+                className="min-w-0 truncate text-xs font-bold text-strong"
+                title="本地转写 · Whisper"
+              >
                 本地转写 · Whisper
               </span>
               <StatusPill tone={fasterWhisperAvailable ? "success" : "subtle"}>
-                {fasterWhisperAvailable ? "已就绪" : "未安装"}
+                {fasterWhisperAvailable
+                  ? whisperGpuAvailable
+                    ? "GPU"
+                    : "CPU"
+                  : "未安装"}
               </StatusPill>
             </div>
             <p className="mt-1 text-[11px] text-subtle">
               {fasterWhisperAvailable
-                ? "支持本地 Faster-Whisper 语音转写"
+                ? whisperGpuAvailable
+                  ? "支持本地 GPU Faster-Whisper 语音转写"
+                  : "支持本地 CPU Faster-Whisper 语音转写"
                 : "可改用阿里云百炼云端转写或安装下方扩展"}
             </p>
           </div>
 
-          <div className="flex h-full flex-col rounded-xl border border-line bg-surface p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="whitespace-nowrap text-xs font-bold text-strong">ONNX 运行时</span>
+          <div className="flex h-full min-w-0 flex-col rounded-xl border border-line bg-surface p-3">
+            <div className="flex min-w-0 items-center justify-between gap-1.5">
+              <span
+                className="min-w-0 truncate text-xs font-bold text-strong"
+                title="ONNX 运行时"
+              >
+                ONNX 运行时
+              </span>
               <StatusPill tone={onnxruntimeAvailable ? "success" : "subtle"}>
                 {onnxruntimeAvailable
                   ? gpuEmbeddingAvailable

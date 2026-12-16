@@ -112,7 +112,7 @@ const PILL_TONES = {
 
 export function StatusPill({ tone = "subtle", children, className = "" }) {
   return (
-    <span className={`inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${PILL_TONES[tone] ?? PILL_TONES.subtle} ${className}`}>
+    <span className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${PILL_TONES[tone] ?? PILL_TONES.subtle} ${className}`}>
       {children}
     </span>
   );

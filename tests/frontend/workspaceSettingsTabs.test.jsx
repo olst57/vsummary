@@ -547,7 +547,7 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
     expect(screen.getByRole("heading", { name: "本地环境与模型" })).toBeInTheDocument();
   });
 
-  it("shows GPU 就绪 and CUDA 就绪 pills on RuntimeTab when gpuEmbeddingAvailable is true", () => {
+  it("shows concise GPU pills for FastEmbed and Whisper and CUDA 就绪 for ONNX on GPU runtime", () => {
     renderPanel({
       initialTab: "runtime",
       uiOverrides: {
@@ -564,8 +564,114 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
       },
     });
 
-    expect(screen.getByText("GPU 就绪")).toBeInTheDocument();
+    const fastembedTitle = screen.getByText("本地检索 · FastEmbed");
+    const whisperTitle = screen.getByText("本地转写 · Whisper");
+    expect(fastembedTitle).toHaveClass("min-w-0", "truncate");
+    expect(whisperTitle).toHaveClass("min-w-0", "truncate");
+
+    expect(fastembedTitle.nextElementSibling).toHaveTextContent("GPU");
+    expect(fastembedTitle.nextElementSibling).toHaveClass("shrink-0");
+    expect(whisperTitle.nextElementSibling).toHaveTextContent("GPU");
+    expect(whisperTitle.nextElementSibling).toHaveClass("shrink-0");
     expect(screen.getByText("CUDA 就绪")).toBeInTheDocument();
     expect(screen.getByText("支持本地 GPU 向量化与 BGE 重排")).toBeInTheDocument();
+    expect(screen.getByText("支持本地 GPU Faster-Whisper 语音转写")).toBeInTheDocument();
+  });
+
+  it("shows CPU pills for FastEmbed and Whisper when CPU runtimes are active even on NVIDIA hardware", async () => {
+    const onLoadRuntimeAddons = vi.fn().mockResolvedValue({
+      pythonAbi: "cp311-win_amd64",
+      restartRequired: false,
+      addons: [
+        {
+          id: "rag-cpu",
+          name: "本地知识检索运行时 (CPU)",
+          accelerator: "cpu",
+          installed: true,
+          active: true,
+          builtin: false,
+          hardwareSupported: true,
+          downloadAvailable: true,
+        },
+        {
+          id: "asr-cpu",
+          name: "本地语音转写运行时 (CPU)",
+          accelerator: "cpu",
+          installed: true,
+          active: true,
+          builtin: false,
+          hardwareSupported: true,
+          downloadAvailable: true,
+        },
+        {
+          id: "asr-gpu-cu12",
+          name: "本地语音转写加速运行时 (NVIDIA CUDA 12)",
+          accelerator: "nvidia",
+          installed: false,
+          active: false,
+          builtin: false,
+          hardwareSupported: true,
+          downloadAvailable: true,
+        },
+      ],
+    });
+
+    renderPanel({
+      initialTab: "runtime",
+      props: {
+        onLoadRuntimeAddons,
+      },
+      uiOverrides: {
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "nvidia",
+          nvidiaCudaAvailable: true,
+          fasterWhisperAvailable: true,
+          gpuEmbeddingAvailable: false,
+          fastembedAvailable: true,
+          onnxruntimeAvailable: true,
+          unavailableReason: "",
+        },
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("本地转写 · Whisper").nextElementSibling).toHaveTextContent("CPU");
+    });
+
+    expect(screen.getByText("本地检索 · FastEmbed").nextElementSibling).toHaveTextContent("CPU");
+    expect(screen.getByText("支持本地 CPU 向量化与 BGE 重排")).toBeInTheDocument();
+    expect(screen.getByText("支持本地 CPU Faster-Whisper 语音转写")).toBeInTheDocument();
+  });
+
+  it("highlights Cloud Fast mode (never disabled Hybrid mode) on Cloud-Lite first run", () => {
+    renderPanel({
+      initialTab: "setup",
+      uiOverrides: {
+        asrProvider: "aliyun_bailian",
+        ragEmbeddingProvider: "fastembed",
+        runtimeCapabilities: {
+          platform: "windows",
+          accelerator: "unknown",
+          fasterWhisperAvailable: false,
+          gpuEmbeddingAvailable: false,
+          fastembedAvailable: false,
+          onnxruntimeAvailable: false,
+          unavailableReason: "cloud-lite",
+        },
+      },
+    });
+
+    const cloudButton = screen.getByRole("button", { name: /云端极速模式/ });
+    const hybridButton = screen.getByRole("button", { name: /混合模式（CPU 检索）/ });
+    const localButton = screen.getByRole("button", { name: /全本地加速/ });
+
+    expect(cloudButton).toHaveAttribute("aria-pressed", "true");
+    expect(cloudButton).toHaveClass("border-accent");
+    expect(hybridButton).toBeDisabled();
+    expect(hybridButton).toHaveAttribute("aria-pressed", "false");
+    expect(hybridButton).not.toHaveClass("border-accent");
+    expect(localButton).toBeDisabled();
+    expect(localButton).toHaveAttribute("aria-pressed", "false");
   });
 });

@@ -139,6 +139,22 @@ export function SetupTab({
   const percent = Math.round(
     (setupHealth.readyRequiredCount / Math.max(1, setupHealth.totalRequiredCount)) * 100,
   );
+  // Cloud-Lite ships with `embedding_provider = "fastembed"` only as an unconfigured
+  // placeholder (because empty cloud endpoints fail startup validation). Never highlight
+  // a disabled local preset card; treat Cloud Fast mode as the active preset when local
+  // FastEmbed is unavailable.
+  const cloudPresetActive =
+    ui.asrProvider === "aliyun_bailian" &&
+    (ragEmbeddingProvider === "openai_compatible" || !fastembedAvailable);
+  const hybridPresetActive =
+    fastembedAvailable &&
+    ui.asrProvider === "aliyun_bailian" &&
+    ragEmbeddingProvider === "fastembed";
+  const localPresetActive =
+    fasterWhisperAvailable &&
+    fastembedAvailable &&
+    ui.asrProvider === "faster_whisper" &&
+    ragEmbeddingProvider === "fastembed";
 
   return (
     <>
@@ -207,15 +223,13 @@ export function SetupTab({
         <div role="group" aria-label="运行模式预设" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <button
             type="button"
-            aria-pressed={
-              ui.asrProvider === "aliyun_bailian" && ragEmbeddingProvider === "openai_compatible"
-            }
+            aria-pressed={cloudPresetActive}
             onClick={() => {
               onChangeSetting("asrProvider", "aliyun_bailian");
               onChangeSetting("ragEmbeddingProvider", "openai_compatible");
             }}
             className={`rounded-2xl border p-3.5 text-left transition-colors ${
-              ui.asrProvider === "aliyun_bailian" && ragEmbeddingProvider === "openai_compatible"
+              cloudPresetActive
                 ? "border-accent bg-accent/5"
                 : "border-line bg-surface hover:border-accent/50"
             }`}
@@ -233,9 +247,7 @@ export function SetupTab({
 
           <button
             type="button"
-            aria-pressed={
-              ui.asrProvider === "aliyun_bailian" && ragEmbeddingProvider === "fastembed"
-            }
+            aria-pressed={hybridPresetActive}
             disabled={!fastembedAvailable}
             onClick={() => {
               onChangeSetting("asrProvider", "aliyun_bailian");
@@ -243,7 +255,7 @@ export function SetupTab({
               onChangeSetting("ragEmbeddingDevice", "cpu");
             }}
             className={`rounded-2xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-              ui.asrProvider === "aliyun_bailian" && ragEmbeddingProvider === "fastembed"
+              hybridPresetActive
                 ? "border-accent bg-accent/5"
                 : "border-line bg-surface hover:border-accent/50"
             }`}
@@ -263,16 +275,14 @@ export function SetupTab({
 
           <button
             type="button"
-            aria-pressed={
-              ui.asrProvider === "faster_whisper" && ragEmbeddingProvider === "fastembed"
-            }
+            aria-pressed={localPresetActive}
             disabled={!fasterWhisperAvailable || !fastembedAvailable}
             onClick={() => {
               onChangeSetting("asrProvider", "faster_whisper");
               onChangeSetting("ragEmbeddingProvider", "fastembed");
             }}
             className={`rounded-2xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-              ui.asrProvider === "faster_whisper" && ragEmbeddingProvider === "fastembed"
+              localPresetActive
                 ? "border-accent bg-accent/5"
                 : "border-line bg-surface hover:border-accent/50"
             }`}
