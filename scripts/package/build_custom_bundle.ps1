@@ -334,22 +334,26 @@ print(f'[OK] Tuned settings.toml: asr={asr_provider}({fw_device}/{fw_compute}), 
     )
 
     $AppFilesCode = @"
-import json
+import json, sys
 from pathlib import Path
-root = Path(r'$BundleRoot')
+root = Path(sys.argv[1])
+version = sys.argv[2]
 entries = []
 for name in ('VSummary.exe', 'VERSION', 'BUNDLE_PROFILE.json', 'start.bat', 'update.bat', 'README.md', 'LICENSE', '.env.example'):
     if (root / name).is_file():
         entries.append(name)
-for sub in ('src', 'assets', 'extensions', 'updater'):
+for sub in ('src', 'assets', 'extensions', 'updater', 'config'):
     sub_dir = root / sub
     if sub_dir.is_dir():
         for p in sorted(sub_dir.rglob('*')):
             if p.is_file():
-                entries.append(p.relative_to(root).as_posix())
-(root / 'updater' / 'app-files.json').write_text(json.dumps(entries, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+                rel = p.relative_to(root).as_posix()
+                if rel != 'updater/app-files.json':
+                    entries.append(rel)
+payload = {'version': version, 'files': sorted(set(entries))}
+(root / 'updater' / 'app-files.json').write_text(json.dumps(payload, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
 "@
-    & $BundlePython -c $AppFilesCode
+    & $BundlePython -c $AppFilesCode $BundleRoot $Version
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to regenerate updater/app-files.json"
     }
@@ -365,6 +369,9 @@ for sub in ('src', 'assets', 'extensions', 'updater'):
         $SmokeArgs = @($SmokeScript, $BundleRoot, "--expect-lite", "--temp-parent", $ResolvedOutputDir)
         if ($SelectedAddons.Count -gt 0) {
             $SmokeArgs += @("--expect-bundled-addons", ($SelectedAddons -join ","))
+        }
+        if (Test-Path -LiteralPath (Join-Path $BundleRoot "updater\runtime-addons-manifest.json") -PathType Leaf) {
+            $SmokeArgs += "--require-local-addons-manifest"
         }
         & $BundlePython @SmokeArgs
         if ($LASTEXITCODE -ne 0) {

@@ -40,6 +40,18 @@ CORE_IMPORTS = (
     "dashscope",
     "fastapi",
     "uvicorn",
+    "f2",
+    "f2.apps.douyin.crawler",
+    "PIL",
+    "opencc",
+    "pymysql",
+    "alembic",
+    "mcp",
+    "langgraph",
+    "chaoxing_downloader",
+    "DrissionPage",
+    "markdown_it",
+    "filelock",
     "backend.local.runtime_addons_loader",
     "backend.local.runtime_addons_manager",
 )
@@ -117,6 +129,30 @@ def _verify_binaries(pack_root: Path, mysql_home: Path) -> None:
     print("[OK] ffmpeg & mysqld binaries executable")
 
 
+def _verify_app_files_manifest(pack_root: Path) -> None:
+    version_path = pack_root / "VERSION"
+    if not version_path.is_file():
+        raise FileNotFoundError(f"Missing VERSION file: {version_path}")
+    expected_version = version_path.read_text(encoding="utf-8-sig").strip()
+    app_files_path = pack_root / "updater" / "app-files.json"
+    if not app_files_path.is_file():
+        raise FileNotFoundError(f"Missing updater/app-files.json: {app_files_path}")
+    payload = json.loads(app_files_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"updater/app-files.json must be a JSON object, got {type(payload).__name__}")
+    if payload.get("version") != expected_version:
+        raise RuntimeError(
+            f"updater/app-files.json version mismatch: {payload.get('version')!r} != {expected_version!r}"
+        )
+    files = payload.get("files")
+    if not isinstance(files, list) or not files or not all(isinstance(item, str) and item for item in files):
+        raise RuntimeError("updater/app-files.json 'files' must be a non-empty list of strings")
+    normalized = [item.replace("\\", "/") for item in files]
+    if "updater/app-files.json" in normalized:
+        raise RuntimeError("updater/app-files.json must not list itself in 'files'")
+    print(f"[OK] updater/app-files.json valid (version={expected_version}, files={len(normalized)})")
+
+
 def _get_json(base_url: str, path: str, *, timeout: float = 5.0) -> tuple[int, dict | list]:
     with urllib.request.urlopen(f"{base_url}{path}", timeout=timeout) as resp:
         return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -128,6 +164,7 @@ def run_smoke_test(
     expect_lite: bool = True,
     expect_bundled_addons: tuple[str, ...] = (),
     expect_deno_ejs: bool = False,
+    require_local_addons_manifest: bool = False,
     temp_parent: Path | None = None,
     startup_timeout: float = 45.0,
 ) -> None:
@@ -140,6 +177,7 @@ def run_smoke_test(
     env = _build_pack_env(pack_root)
     _verify_imports(python_exe, env, expect_lite=expect_lite, expect_deno_ejs=expect_deno_ejs)
     _verify_binaries(pack_root, mysql_home)
+    _verify_app_files_manifest(pack_root)
 
     port = _find_free_port()
     base_temp = temp_parent if temp_parent is not None else Path(tempfile.gettempdir())
@@ -236,6 +274,13 @@ def run_smoke_test(
         addon_ids = [item["id"] for item in addons["addons"]]
         assert addon_ids == ["rag-cpu", "rag-gpu-cu12", "asr-cpu", "asr-gpu-cu12"], addon_ids
         assert addons["python_abi"] == "cp311-win_amd64", addons["python_abi"]
+        if require_local_addons_manifest:
+            assert addons["manifest_source"] == "local", addons
+            assert addons.get("manifest_error") is None, addons
+            missing_download = [item["id"] for item in addons["addons"] if not item.get("download_available")]
+            assert not missing_download, f"Addons missing valid url/sha256 in bundled manifest: {missing_download}"
+        elif addons.get("manifest_source") == "builtin_fallback":
+            print("[WARN] runtime-addons is running on builtin_fallback (no bundled runtime-addons-manifest.json)")
         if expect_bundled_addons:
             by_id = {item["id"]: item for item in addons["addons"]}
             for aid in expect_bundled_addons:
@@ -355,6 +400,11 @@ def main() -> int:
         help="Comma-separated add-on IDs expected to be pre-installed in runtime/addons/<abi>/ (e.g. rag-cpu,asr-cpu).",
     )
     parser.add_argument("--expect-deno-ejs", action="store_true", help="Assert deno binary and yt_dlp_ejs module are present.")
+    parser.add_argument(
+        "--require-local-addons-manifest",
+        action="store_true",
+        help="Assert updater/runtime-addons-manifest.json is bundled (manifest_source == 'local' and all addons downloadable).",
+    )
     parser.add_argument("--temp-parent", type=Path, default=None, help="Parent directory for isolated smoke temp files.")
     parser.add_argument("--startup-timeout", type=float, default=45.0, help="Seconds to wait for /api/health.")
     args = parser.parse_args()
@@ -365,6 +415,7 @@ def main() -> int:
         expect_lite=args.expect_lite,
         expect_bundled_addons=bundled,
         expect_deno_ejs=args.expect_deno_ejs,
+        require_local_addons_manifest=args.require_local_addons_manifest,
         temp_parent=args.temp_parent,
         startup_timeout=args.startup_timeout,
     )

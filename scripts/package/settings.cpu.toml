@@ -74,3 +74,10 @@ timeout_seconds = 10
 [external_import.chaoxing]
 request_delay_seconds = 0.2
 init_course_delay_seconds = 0.3
+
+[external_import.bilibili]
+request_delay_seconds = 0.3
+
+[external_import.douyin]
+request_delay_seconds = 1.0
+source = "f2"

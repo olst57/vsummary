@@ -51,12 +51,28 @@ jobs:
           $assetsJson = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json assets 2>$null
           if ($LASTEXITCODE -eq 0 -and $assetsJson) {
             $names = @((($assetsJson | ConvertFrom-Json).assets | ForEach-Object { $_.name }))
-            $liteName = "vsummary-lite-cloud-$env:RELEASE_TAG.zip"
-            if (($names -contains $liteName) -and ($names -contains "runtime-addons-manifest.json")) {
-              Write-Host "Modular release assets already attached to $env:RELEASE_TAG; skipping rebuild."
+            $expected = @(
+              "vsummary-lite-cloud-$env:RELEASE_TAG.zip",
+              "runtime-addons-manifest.json",
+              "SHA256SUMS.txt",
+              "vsummary-addon-rag-cpu-cp311-win_amd64-v$env:ADDON_VERSION.zip",
+              "vsummary-addon-rag-gpu-cu12-cp311-win_amd64-v$env:ADDON_VERSION.zip",
+              "vsummary-addon-asr-cpu-cp311-win_amd64-v$env:ADDON_VERSION.zip",
+              "vsummary-addon-asr-gpu-cu12-cp311-win_amd64-v$env:ADDON_VERSION.zip"
+            )
+            foreach ($profile in ($env:BUNDLE_PROFILES -split ",")) {
+              $trimmed = $profile.Trim()
+              if ($trimmed) {
+                $expected += "vsummary-$trimmed-$env:RELEASE_TAG.zip"
+              }
+            }
+            $missing = @($expected | Where-Object { $names -notcontains $_ })
+            if ($missing.Count -eq 0) {
+              Write-Host "All expected modular release assets ($($expected.Count)) are already attached to $env:RELEASE_TAG; skipping rebuild."
               Add-Content -Path $env:GITHUB_OUTPUT -Value "skip=true"
               exit 0
             }
+            Write-Host "Missing modular release assets on $($env:RELEASE_TAG): $($missing -join ', '); rebuilding."
           }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "skip=false"
 
@@ -99,6 +115,8 @@ jobs:
           $baseRuntime = Join-Path $env:RUNNER_TEMP "vsummary-base-runtime"
           & $env:CONDA_EXE env create --prefix $baseRuntime --file scripts/package/environment.gpu.yml --yes
           if ($LASTEXITCODE -ne 0) { throw "conda env create failed ($LASTEXITCODE)" }
+          & (Join-Path $baseRuntime "python.exe") -m pip install --no-cache-dir --no-deps -r requirements.nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "pip install --no-deps requirements.nodeps.txt (f2) failed ($LASTEXITCODE)" }
           & robocopy $env:MYSQL_RUNTIME_SOURCE (Join-Path $baseRuntime "mysql") /E /MT:16 /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "robocopy MySQL runtime failed ($LASTEXITCODE)" }
           Add-Content -Path $env:GITHUB_ENV -Value "BASE_RUNTIME=$baseRuntime"

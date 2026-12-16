@@ -18,6 +18,7 @@ param(
     [string]$BaseRuntime = "D:\AIProgram\vsummary-full-gpu-v0.6.0\runtime",
     [string]$OutputDir = "temp/packs",
     [string]$AddonsManifestPath = "",
+    [switch]$AllowFallbackAddonsManifest,
     [switch]$SkipFrontendBuild,
     [switch]$SkipDesktopBuild,
     [switch]$SkipEnsureEjs,
@@ -72,6 +73,20 @@ if (-not (Test-Path -LiteralPath (Join-Path $ResolvedBaseRuntime "python.exe") -
 }
 if (-not (Test-Path -LiteralPath (Join-Path $ResolvedBaseRuntime "mysql\bin\mysqld.exe") -PathType Leaf)) {
     throw "BaseRuntime does not contain intact runtime\mysql\bin\mysqld.exe: $ResolvedBaseRuntime"
+}
+
+$ResolvedManifest = ""
+if ([string]::IsNullOrWhiteSpace($AddonsManifestPath)) {
+    if (-not $AllowFallbackAddonsManifest) {
+        throw "AddonsManifestPath is required for Cloud-Lite release builds so updater/runtime-addons-manifest.json is bundled. Pass -AddonsManifestPath <path> or explicitly opt in with -AllowFallbackAddonsManifest."
+    }
+    Write-Warning "AllowFallbackAddonsManifest is set; updater/runtime-addons-manifest.json will NOT be bundled."
+}
+else {
+    $ResolvedManifest = Resolve-RepoPath $AddonsManifestPath
+    if (-not (Test-Path -LiteralPath $ResolvedManifest -PathType Leaf)) {
+        throw "AddonsManifestPath not found: $ResolvedManifest"
+    }
 }
 
 $ResolvedOutputDir = Resolve-RepoPath $OutputDir
@@ -233,12 +248,60 @@ foreach ($uf in @("__init__.py", "apply_and_restart.py", "update.py")) {
     Copy-Item -LiteralPath (Join-Path $RepoRoot "updater\$uf") -Destination (Join-Path $DestUpdater $uf) -Force
 }
 
-if (-not [string]::IsNullOrWhiteSpace($AddonsManifestPath)) {
-    $ResolvedManifest = Resolve-RepoPath $AddonsManifestPath
-    if (-not (Test-Path -LiteralPath $ResolvedManifest -PathType Leaf)) {
-        throw "AddonsManifestPath not found: $ResolvedManifest"
+if (-not [string]::IsNullOrWhiteSpace($ResolvedManifest)) {
+    $DestManifest = Join-Path $DestUpdater "runtime-addons-manifest.json"
+    Copy-Item -LiteralPath $ResolvedManifest -Destination $DestManifest -Force
+    $ValidateManifestCode = @"
+import json, re, sys
+from pathlib import Path
+
+pack_root = Path(sys.argv[1])
+manifest_path = Path(sys.argv[2])
+sys.path.insert(0, str(pack_root / 'src'))
+from backend.local.runtime_addons_loader import current_python_abi
+
+data = json.loads(manifest_path.read_text(encoding='utf-8'))
+if not isinstance(data, dict):
+    raise SystemExit('runtime-addons-manifest.json root must be a JSON object')
+if data.get('schema_version') != 1:
+    raise SystemExit(f"Unsupported manifest schema_version: {data.get('schema_version')!r}")
+expected_abi = current_python_abi()
+if data.get('python_abi') != expected_abi:
+    raise SystemExit(f"Manifest python_abi={data.get('python_abi')!r} does not match staged runtime ABI {expected_abi!r}")
+addons = data.get('addons')
+if not isinstance(addons, list) or not addons:
+    raise SystemExit('Manifest addons must be a non-empty list')
+sha_re = re.compile(r'^[0-9a-f]{64}$')
+seen = set()
+for item in addons:
+    if not isinstance(item, dict):
+        raise SystemExit('Each manifest addon entry must be an object')
+    aid = str(item.get('id') or '').strip()
+    if not aid or aid in seen:
+        raise SystemExit(f'Invalid or duplicate addon id: {aid!r}')
+    seen.add(aid)
+    url = str(item.get('url') or '').strip()
+    if not (url.startswith('https://') or url.startswith('http://') or url.startswith('file://')):
+        raise SystemExit(f'Addon {aid!r} has invalid download url: {url!r}')
+    sha = str(item.get('sha256') or '').strip().lower()
+    if not sha_re.match(sha):
+        raise SystemExit(f'Addon {aid!r} has invalid sha256: {sha!r}')
+    size = item.get('size_bytes')
+    if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+        raise SystemExit(f'Addon {aid!r} has invalid size_bytes: {size!r}')
+    conflicts = item.get('conflicts', [])
+    if not isinstance(conflicts, list) or not all(isinstance(c, str) for c in conflicts):
+        raise SystemExit(f'Addon {aid!r} has invalid conflicts: {conflicts!r}')
+required_ids = {'rag-cpu', 'rag-gpu-cu12', 'asr-cpu', 'asr-gpu-cu12'}
+missing_ids = sorted(required_ids - seen)
+if missing_ids:
+    raise SystemExit(f'Manifest missing required addon entries: {missing_ids}')
+print(f'[OK] Validated bundled runtime-addons-manifest.json ({len(seen)} addons, abi={expected_abi})')
+"@
+    & $StagedPython -c $ValidateManifestCode $PackRoot $DestManifest
+    if ($LASTEXITCODE -ne 0) {
+        throw "Bundled runtime-addons-manifest.json validation failed ($LASTEXITCODE)"
     }
-    Copy-Item -LiteralPath $ResolvedManifest -Destination (Join-Path $DestUpdater "runtime-addons-manifest.json") -Force
     Write-Host "[OK] Bundled runtime-addons-manifest.json from $ResolvedManifest"
 }
 
@@ -289,6 +352,9 @@ if (-not $SkipSmokeTest) {
     )
     if ($HasDenoEjs) {
         $SmokeArgs += "--expect-deno-ejs"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ResolvedManifest)) {
+        $SmokeArgs += "--require-local-addons-manifest"
     }
     & $StagedPython @SmokeArgs
     if ($LASTEXITCODE -ne 0) {
