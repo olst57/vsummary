@@ -20,7 +20,7 @@ and generates runtime-addons-manifest.json + SHA256SUMS.txt.
 
 param(
     [string]$AddonVersion = "1.0.0",
-    [string]$BaseRuntime = "D:\AIProgram\vsummary-full-gpu-v0.6.0\runtime",
+    [string]$BaseRuntime = "D:\AIProgram\vsummary-full-gpu-v0.6.5\runtime",
     [string]$LitePython = "",
     [string]$OutputDir = "temp/packs/addons",
     [string]$BaseUrl = "",
