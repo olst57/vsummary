@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WorkspacePage } from "@workspace/workspace/ui/WorkspacePage";
 import { buildWorkspacePageModel } from "@workspace/workspace/ui/workspacePageModel";
@@ -106,7 +106,22 @@ function renderWorkspacePage() {
   return view;
 }
 
+const originalInnerWidth = window.innerWidth;
+
+beforeEach(() => {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: 1440,
+  });
+});
+
 afterEach(() => {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: originalInnerWidth,
+  });
   document.body.style.cursor = "";
   document.body.style.userSelect = "";
   vi.restoreAllMocks();
@@ -186,7 +201,7 @@ describe("WorkspacePage split card layout and sidebar resizing", () => {
     expect(document.body.style.userSelect).toBe("");
   });
 
-  it("unmounts separator and removes aside right border when collapsed", () => {
+  it("unmounts separator and removes aside right border when collapsed", async () => {
     const view = renderWorkspacePage();
     const aside = view.container.querySelector("aside");
     expect(aside.className).toContain("md:border-r");
@@ -194,6 +209,8 @@ describe("WorkspacePage split card layout and sidebar resizing", () => {
     fireEvent.click(screen.getByRole("button", { name: "收起视频列表" }));
 
     expect(screen.queryByRole("separator", { name: "调整来源列表宽度" })).toBeNull();
-    expect(aside.className).toContain("md:border-r-0");
+    await waitFor(() => {
+      expect(aside.className).toContain("md:border-r-0");
+    });
   });
 });

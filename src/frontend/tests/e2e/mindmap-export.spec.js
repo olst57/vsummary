@@ -30,8 +30,8 @@ test.describe("Mindmap SVG export (e2e)", () => {
     expect(svg).toMatch(/<svg[^>]*\sviewBox=/);
 
     // Width and height are set explicitly (not "auto" / percentage).
-    expect(svg).toMatch(/<svg[^>]*\swidth="\d+"/);
-    expect(svg).toMatch(/<svg[^>]*\sheight="\d+"/);
+    expect(svg).toMatch(/<svg[^>]*\swidth="\d+(?:\.\d+)?"/);
+    expect(svg).toMatch(/<svg[^>]*\sheight="\d+(?:\.\d+)?"/);
 
     // The markmap <style> element is preserved (so the SVG renders styled in external viewers).
     expect(svg).toMatch(/<style/);

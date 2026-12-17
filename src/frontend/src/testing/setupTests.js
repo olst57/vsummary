@@ -1,6 +1,56 @@
 import "@testing-library/jest-dom/vitest";
 import { vi } from "vitest";
 
+// Node 26 exposes an experimental WebStorage stub whose methods are unavailable
+// unless --localstorage-file is passed, which breaks jsdom tests reading window.localStorage.
+function createMemoryStorage() {
+  const store = new Map();
+  return {
+    get length() {
+      return store.size;
+    },
+    key(index) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    getItem(key) {
+      const k = String(key);
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(key, value) {
+      store.set(String(key), String(value));
+    },
+    removeItem(key) {
+      store.delete(String(key));
+    },
+    clear() {
+      store.clear();
+    },
+  };
+}
+
+function ensureStorage(target, prop) {
+  let usable = false;
+  try {
+    usable = typeof target?.[prop]?.getItem === "function" && typeof target?.[prop]?.setItem === "function";
+  } catch {
+    usable = false;
+  }
+  if (!usable && target) {
+    Object.defineProperty(target, prop, {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true,
+    });
+  }
+}
+
+ensureStorage(globalThis, "localStorage");
+ensureStorage(globalThis, "sessionStorage");
+if (typeof window !== "undefined") {
+  ensureStorage(window, "localStorage");
+  ensureStorage(window, "sessionStorage");
+}
+
 HTMLCanvasElement.prototype.getContext = vi.fn(function getContext(type) {
   if (type !== "2d") {
     return null;

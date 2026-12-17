@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ChatDrawer } from "@workspace/workspace/ui/ChatDrawer";
@@ -78,7 +78,7 @@ describe("WorkspaceNativeSubtitleSettings Escape layering", () => {
     );
   }
 
-  it("closes the popover, restores focus to the gear and consumes Escape", () => {
+  it("closes the popover, restores focus to the gear and consumes Escape", async () => {
     const view = renderSettings();
     const trigger = screen.getByRole("button", { name: "字幕设置" });
     fireEvent.click(trigger);
@@ -89,9 +89,12 @@ describe("WorkspaceNativeSubtitleSettings Escape layering", () => {
 
     const notCanceled = fireEvent.keyDown(window, { key: "Escape" });
 
-    expect(screen.queryByText("字幕外观")).not.toBeInTheDocument();
     expect(notCanceled).toBe(false);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
     expect(trigger).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.queryByText("字幕外观")).not.toBeInTheDocument();
+    });
   });
 
   it("leaves an already-handled Escape alone", () => {

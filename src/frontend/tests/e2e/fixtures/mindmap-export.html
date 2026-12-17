@@ -12,7 +12,7 @@
   <h1>Mindmap export fixture</h1>
   <svg id="mindmap" width="800" height="500" class="mindmap-svg"></svg>
   <br />
-  <button id="export-svg" type="button">导出 SVG</button>
+  <button id="export-svg" type="button" disabled>导出 SVG</button>
 
   <script type="module">
     import { Markmap } from "markmap-view";
@@ -30,9 +30,11 @@
 
     // Wait for markmap to finish rendering before exposing the export button.
     setTimeout(() => {
-      document.getElementById("export-svg").addEventListener("click", () => {
+      const btn = document.getElementById("export-svg");
+      btn.addEventListener("click", () => {
         exportMindmapAsSVG(mm, "e2e-test.svg");
       });
+      btn.disabled = false;
     }, 200);
   </script>
 </body>
