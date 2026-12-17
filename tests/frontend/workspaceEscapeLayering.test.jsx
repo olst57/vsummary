@@ -7,6 +7,7 @@ import {
   WorkspaceNativeSubtitleSettings,
 } from "@workspace/workspace/ui/WorkspaceNativeSubtitleSettings";
 import { WorkspaceDialog } from "@workspace/workspace/ui/shared/WorkspaceDialog";
+import { WorkspaceOverflowMenu } from "@workspace/workspace/ui/shared/WorkspaceOverflowMenu";
 
 vi.mock("@workspace/workspace/ui/WorkspaceChatPanel", () => ({
   WorkspaceChatPanel: () => null,
@@ -118,5 +119,53 @@ describe("WorkspaceDialog Escape layering", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(windowListener).not.toHaveBeenCalled();
     expect(notCanceled).toBe(false);
+  });
+});
+
+describe("WorkspaceOverflowMenu Escape layering", () => {
+  it("closes the menu, restores focus to trigger, and stops Escape from reaching ChatDrawer", () => {
+    const onDrawerClose = vi.fn();
+    const onMenuOpenChange = vi.fn();
+    render(
+      <>
+        <ChatDrawer isOpen onClose={onDrawerClose} width={400} onWidthChange={vi.fn()} />
+        <WorkspaceOverflowMenu open onOpenChange={onMenuOpenChange} label="面板布局">
+          <div role="menu" aria-label="面板布局">
+            <button type="button" role="menuitem">在右侧拆分面板</button>
+          </div>
+        </WorkspaceOverflowMenu>
+      </>,
+    );
+
+    const trigger = screen.getByRole("button", { name: "面板布局" });
+    const notCanceled = fireEvent.keyDown(document.body, { key: "Escape" });
+
+    expect(onMenuOpenChange).toHaveBeenCalledWith(false);
+    expect(onDrawerClose).not.toHaveBeenCalled();
+    expect(notCanceled).toBe(false);
+    expect(trigger).toHaveFocus();
+  });
+
+  it("leaves an already-handled Escape alone", () => {
+    const onMenuOpenChange = vi.fn();
+    render(
+      <WorkspaceOverflowMenu open onOpenChange={onMenuOpenChange} label="面板布局">
+        <div role="menu" aria-label="面板布局">
+          <button type="button" role="menuitem">在右侧拆分面板</button>
+        </div>
+      </WorkspaceOverflowMenu>,
+    );
+
+    const event = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    event.preventDefault();
+    act(() => {
+      document.dispatchEvent(event);
+    });
+
+    expect(onMenuOpenChange).not.toHaveBeenCalled();
   });
 });

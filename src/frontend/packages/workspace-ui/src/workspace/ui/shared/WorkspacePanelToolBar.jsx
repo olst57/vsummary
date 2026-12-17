@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState } from "react";
 import { LayoutGroup, motion } from "framer-motion";
-import { Captions, LayoutGrid, PanelBottom, PanelRight, PlaySquare, Plus, RotateCcw } from "lucide-react";
+import { Captions, LayoutGrid, PlaySquare, Plus } from "lucide-react";
 
 import { useElementWidth } from "../../../shared/lib/useElementWidth";
 import { isSpecialSeries } from "../../model/workspaceControllerConstants";
@@ -48,9 +48,6 @@ export function WorkspacePanelToolBar({
   onFollowInOverview = null,
   exportActions = [],
   narrow = false,
-  onSplit = null,
-  onResetLayout = null,
-  canResetLayout = false,
   compactSinglePane = false,
   activePane = "content",
   onSwitchPane = null,
@@ -340,13 +337,13 @@ export function WorkspacePanelToolBar({
         <WorkspaceOverflowMenu
           open={moreMenuOpen}
           onOpenChange={setMoreMenuOpen}
-          label="更多工具与面板操作"
+          label="更多工具"
           placement="bottom"
           menuClassName="min-w-[180px]"
           triggerContent={<Plus size={15} aria-hidden="true" />}
           triggerClassName="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-transparent text-subtle transition-colors hover:bg-soft hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
         >
-          <div className="p-1" role="menu" aria-label="更多工具与面板操作">
+          <div className="p-1" role="menu" aria-label="更多工具">
             <p className="px-2.5 py-1 text-[11px] font-semibold text-faint">更多工具</p>
             {overflowPrimaryIds.map((id) => {
               const meta = tileRegistry[id];
@@ -394,55 +391,6 @@ export function WorkspacePanelToolBar({
                 </button>
               );
             })}
-
-            {(!narrow && onSplit) || (onResetLayout && canResetLayout) ? (
-              <>
-                <div className="my-1 border-t border-line-soft" />
-                <p className="px-2.5 py-1 text-[11px] font-semibold text-faint">面板布局</p>
-                {!narrow && onSplit ? (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onSplit("row");
-                        setMoreMenuOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-body transition-colors hover:bg-soft hover:text-strong"
-                    >
-                      <PanelRight size={14} className="shrink-0 text-subtle" aria-hidden="true" />
-                      <span>在右侧拆分面板</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onSplit("column");
-                        setMoreMenuOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-body transition-colors hover:bg-soft hover:text-strong"
-                    >
-                      <PanelBottom size={14} className="shrink-0 text-subtle" aria-hidden="true" />
-                      <span>在下方拆分面板</span>
-                    </button>
-                  </>
-                ) : null}
-                {onResetLayout && canResetLayout ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onResetLayout();
-                      setMoreMenuOpen(false);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-body transition-colors hover:bg-soft hover:text-strong"
-                  >
-                    <RotateCcw size={14} className="shrink-0 text-subtle" aria-hidden="true" />
-                    <span>重置双栏布局</span>
-                  </button>
-                ) : null}
-              </>
-            ) : null}
           </div>
         </WorkspaceOverflowMenu>
       </div>

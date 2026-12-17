@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { MoreHorizontal } from "lucide-react";
 
@@ -52,6 +52,26 @@ export function WorkspaceOverflowMenu({
 
   useOutsidePointerUp(open, [triggerRef, menuRef], () => onOpenChange(false));
 
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    const closeOnEscape = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      // This menu floats above the workspace and drawer: consume Escape so
+      // lower window listeners (e.g. ChatDrawer) do not also close, and return
+      // focus to the button that opened the menu.
+      event.preventDefault();
+      event.stopPropagation();
+      onOpenChange(false);
+      triggerRef.current?.focus?.();
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [open, onOpenChange]);
+
   const yOffset = placement === "top" ? 6 : -6;
   const originClass = placement === "top" ? "origin-bottom-right" : "origin-top-right";
 
@@ -65,6 +85,7 @@ export function WorkspaceOverflowMenu({
         className={triggerClassName}
         title={label}
         aria-label={label}
+        aria-haspopup="menu"
         aria-expanded={open}
       >
         {triggerContent ?? <MoreHorizontal size={18} />}

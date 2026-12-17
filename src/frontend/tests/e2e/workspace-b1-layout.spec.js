@@ -473,7 +473,18 @@ test("tool bar switching, D3 follow-playback sync, chapter seek, separator resiz
   });
   expect(taggedBeforeSplit).toBe(true);
 
-  await page.getByRole("button", { name: "更多工具与面板操作" }).click();
+  // Verify "更多工具" dropdown no longer contains "面板布局" / split actions
+  await page.getByRole("button", { name: "更多工具" }).click();
+  const moreToolsMenu = page.getByRole("menu", { name: "更多工具" });
+  await expect(moreToolsMenu).toBeVisible();
+  await expect(moreToolsMenu.getByText("面板布局")).toHaveCount(0);
+  await expect(moreToolsMenu.getByRole("menuitem", { name: "在右侧拆分面板" })).toHaveCount(0);
+  await expect(moreToolsMenu.getByRole("menuitem", { name: "在下方拆分面板" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(moreToolsMenu).toHaveCount(0);
+
+  // Top toolbar "面板布局" menu -> split right (keeps left player mounted) -> close 3rd pane -> split bottom -> close
+  await page.getByRole("button", { name: "面板布局" }).click();
   await page.getByRole("menuitem", { name: "在右侧拆分面板" }).click();
   await expect(page.locator(".workspace-mosaic")).toBeVisible();
   await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-b1-mode", "anchored-mosaic");
@@ -485,6 +496,28 @@ test("tool bar switching, D3 follow-playback sync, chapter seek, separator resiz
   await expect(page.locator(".workspace-mosaic")).toHaveCount(0);
   const tokenAfterClose = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
   expect(tokenAfterClose).toBe("player-persisted");
+
+  await page.getByRole("button", { name: "面板布局" }).click();
+  await page.getByRole("menuitem", { name: "在下方拆分面板" }).click();
+  await expect(page.locator(".workspace-mosaic")).toBeVisible();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-b1-mode", "anchored-mosaic");
+  const tokenAfterBottomSplit = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
+  expect(tokenAfterBottomSplit).toBe("player-persisted");
+
+  // Top toolbar "面板布局" -> "重置双栏布局" restores dual-pane with default AI 概括 and hides the reset item
+  await page.getByRole("button", { name: "面板布局" }).click();
+  const layoutMenuBeforeReset = page.getByRole("menu", { name: "面板布局" });
+  await expect(layoutMenuBeforeReset.getByRole("menuitem", { name: "重置双栏布局" })).toBeVisible();
+  await layoutMenuBeforeReset.getByRole("menuitem", { name: "重置双栏布局" }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-b1-mode", "dual-pane");
+  await expect(page.locator(".workspace-mosaic")).toHaveCount(0);
+  await expect(contentTabs.getByRole("tab", { name: "AI 概括" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "面板布局" }).click();
+  const layoutMenuAfterReset = page.getByRole("menu", { name: "面板布局" });
+  await expect(layoutMenuAfterReset).toBeVisible();
+  await expect(layoutMenuAfterReset.getByRole("menuitem", { name: "重置双栏布局" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(layoutMenuAfterReset).toHaveCount(0);
 });
 
 test("migrates v2 layout with custom splitPercentages to v3 B1 dual-pane", async ({ page }) => {
@@ -530,16 +563,20 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await expect(cmdPaletteBtn).toHaveAttribute("title", "命令面板 (Ctrl+K)");
   await expect(cmdPaletteBtn).toHaveText("");
   const badgeOrder = await page.evaluate(() => {
+    const layoutBtn = document.querySelector('header button[aria-label="面板布局"]');
     const healthBtn = Array.from(document.querySelectorAll("button")).find((node) => node.textContent?.includes("待配置 (3)"));
     const sourceBadge = Array.from(document.querySelectorAll("header *")).find((node) => node.textContent?.trim() === "Source");
     const cmdBtn = document.querySelector('header button[aria-label="打开命令面板"]');
     const chatBtn = document.querySelector('header button[aria-label="打开分析助手"]');
-    if (!healthBtn || !sourceBadge || !cmdBtn || !chatBtn) return null;
+    if (!layoutBtn || !healthBtn || !sourceBadge || !cmdBtn || !chatBtn) return null;
+    const l = layoutBtn.getBoundingClientRect();
     const h = healthBtn.getBoundingClientRect();
     const s = sourceBadge.getBoundingClientRect();
     const c = cmdBtn.getBoundingClientRect();
     const ch = chatBtn.getBoundingClientRect();
     return {
+      layoutRight: Math.round(l.right),
+      healthLeft: Math.round(h.left),
       healthRight: Math.round(h.right),
       sourceLeft: Math.round(s.left),
       sourceRight: Math.round(s.right),
@@ -547,10 +584,11 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
       cmdRight: Math.round(c.right),
       chatLeft: Math.round(ch.left),
       cmdSameSizeAsChat: Math.abs(c.width - ch.width) <= 1 && Math.abs(c.height - ch.height) <= 1,
-      sameRow: Math.abs(h.top - s.top) <= 6 && Math.abs((c.top + c.height / 2) - (ch.top + ch.height / 2)) <= 2,
+      sameRow: Math.abs(l.top - h.top) <= 6 && Math.abs(h.top - s.top) <= 6 && Math.abs((c.top + c.height / 2) - (ch.top + ch.height / 2)) <= 2,
     };
   });
   expect(badgeOrder).not.toBeNull();
+  expect(badgeOrder.layoutRight).toBeLessThanOrEqual(badgeOrder.healthLeft);
   expect(badgeOrder.healthRight).toBeLessThanOrEqual(badgeOrder.sourceLeft);
   expect(badgeOrder.sourceRight).toBeLessThanOrEqual(badgeOrder.cmdLeft);
   expect(badgeOrder.cmdRight).toBeLessThanOrEqual(badgeOrder.chatLeft);
@@ -804,10 +842,10 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await page.getByRole("button", { name: "展开视频列表" }).click();
   await expect(page.getByRole("button", { name: "收起视频列表" })).toBeVisible();
 
-  // GPU motion is enabled by default and cleanly falls back when disabled in Settings -> 常规与显示
+  // GPU motion is enabled by default and cleanly falls back when disabled in Settings -> 常规
   await expect(page.locator('[data-gpu-motion="on"]')).toHaveCount(1);
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("tab", { name: "常规与显示" }).click();
+  await page.getByRole("tab", { name: "常规", exact: true }).click();
   const gpuSwitch = page.getByRole("button", { name: "过渡动画 GPU 加速" });
   await expect(gpuSwitch).toHaveAttribute("aria-pressed", "true");
   await gpuSwitch.click();
@@ -817,8 +855,7 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await expect(gpuSwitch).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator('[data-gpu-motion="on"]')).toHaveCount(1);
 
-  // Settings -> 杂项 tab exposes close-window behavior (最小化到托盘 / 完全退出)
-  await page.getByRole("tab", { name: "杂项" }).click();
+  // Settings -> 常规 tab also exposes close-window behavior (最小化到托盘 / 完全退出)
   const trayOpt = page.getByRole("button", { name: "最小化到托盘" });
   const quitOpt = page.getByRole("button", { name: "完全退出" });
   await expect(trayOpt).toBeVisible();

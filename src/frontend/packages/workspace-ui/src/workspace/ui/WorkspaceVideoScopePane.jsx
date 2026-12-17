@@ -15,9 +15,6 @@ export function WorkspaceVideoScopePane({
   previewPlaying = false,
   onFollowInOverview = null,
   narrow = false,
-  onSplitPanel = null,
-  onResetLayout = null,
-  canResetLayout = false,
   compactSinglePane = false,
   activePane = "content",
   onSwitchPane = null,
@@ -91,9 +88,6 @@ export function WorkspaceVideoScopePane({
       previewPlaying={previewPlaying}
       onFollowInOverview={onFollowInOverview}
       narrow={narrow}
-      onSplitPanel={onSplitPanel}
-      onResetLayout={onResetLayout}
-      canResetLayout={canResetLayout}
       compactSinglePane={compactSinglePane}
       activePane={activePane}
       onSwitchPane={onSwitchPane}

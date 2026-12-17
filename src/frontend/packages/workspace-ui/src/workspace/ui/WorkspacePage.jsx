@@ -520,7 +520,10 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
         };
       }
       const baseStudioLayout = current.studioLayout;
-      const resolvedTargetPanelId = targetPanelId ?? getStudioPanelIds(baseStudioLayout)[0] ?? null;
+      const studioIds = getStudioPanelIds(baseStudioLayout);
+      const resolvedTargetPanelId = (targetPanelId && studioIds.includes(targetPanelId))
+        ? targetPanelId
+        : (studioIds[studioIds.length - 1] ?? null);
       return {
         ...current,
         studioLayout: baseStudioLayout && resolvedTargetPanelId
@@ -759,9 +762,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
             onFollowInOverview={() => followInOverview(singlePaneExtra.rightPanelId)}
             narrow={isNarrow}
-            onSplit={(direction) => openStudioPanel("studio", direction, singlePaneExtra.rightPanelId)}
-            onResetLayout={resetToB1Layout}
-            canResetLayout={canResetB1Layout}
             compactSinglePane
             activePane={singlePaneExtra.activePane}
             onSwitchPane={singlePaneExtra.onSwitchPane}
@@ -874,9 +874,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       previewPlaying,
       onFollowInOverview: () => followInOverview(panelId),
       narrow: isNarrow,
-      onSplitPanel: (direction) => openStudioPanel("studio", direction, panelId),
-      onResetLayout: resetToB1Layout,
-      canResetLayout: canResetB1Layout,
       compactSinglePane: Boolean(singlePaneExtra?.compactSinglePane),
       activePane: singlePaneExtra?.activePane ?? "content",
       onSwitchPane: singlePaneExtra?.onSwitchPane ?? null,
@@ -901,9 +898,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
             onFollowInOverview={toolbarProps.onFollowInOverview}
             narrow={isNarrow}
-            onSplit={toolbarProps.onSplitPanel}
-            onResetLayout={resetToB1Layout}
-            canResetLayout={canResetB1Layout}
             compactSinglePane={toolbarProps.compactSinglePane}
             activePane={toolbarProps.activePane}
             onSwitchPane={toolbarProps.onSwitchPane}
@@ -1214,6 +1208,11 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           onToggleChatDrawer={chatScopeActive ? chat.toggleDrawer : null}
           chatDrawerOpen={chatScopeActive && chat.drawerOpen}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onSplitPanel={activeSeries && !isPlaygroundHome && !isNarrow
+            ? (direction) => openStudioPanel("studio", direction, focusedPanel)
+            : null}
+          onResetLayout={activeSeries && !isPlaygroundHome ? resetToB1Layout : null}
+          canResetLayout={Boolean(activeSeries && !isPlaygroundHome && canResetB1Layout)}
         />
 
         {visibleError && !anyModalOpen && (

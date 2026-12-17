@@ -1,7 +1,13 @@
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BookOpenText,
+  ChevronDown,
+  LayoutPanelLeft,
   MessageSquare,
+  PanelBottom,
+  PanelRight,
+  RotateCcw,
   SquareTerminal,
   Settings2,
   PanelLeftClose,
@@ -10,6 +16,7 @@ import {
 } from "lucide-react";
 
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
+import { WorkspaceOverflowMenu } from "./shared/WorkspaceOverflowMenu";
 
 
 
@@ -26,11 +33,21 @@ export function WorkspaceToolbar({
   chatDrawerOpen = false,
   onOpenCommandPalette = null,
   onOpenUsagePage,
+  onSplitPanel = null,
+  onResetLayout = null,
+  canResetLayout = false,
   toolbarExtras,
   toolbarTrailing,
   toolbarButtons,
   brand,
 }) {
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const hasLayoutActions = Boolean(onSplitPanel || (onResetLayout && canResetLayout));
+  useEffect(() => {
+    if (!hasLayoutActions) {
+      setLayoutMenuOpen(false);
+    }
+  }, [hasLayoutActions]);
   const seriesVideos = activeSeries?.videos ?? [];
   const activeVideoIndex = activeVideo ? seriesVideos.findIndex((item) => item.id === activeVideo.id) : -1;
   const scopeTitle = activeVideo ? activeVideo.title : "整个系列";
@@ -100,6 +117,80 @@ export function WorkspaceToolbar({
       </div>
 
       <div className="flex shrink-0 items-center gap-1 md:gap-2">
+        {hasLayoutActions ? (
+          <WorkspaceOverflowMenu
+            open={layoutMenuOpen}
+            onOpenChange={setLayoutMenuOpen}
+            label="面板布局"
+            placement="bottom"
+            menuClassName="min-w-[180px]"
+            triggerContent={(
+              <>
+                <LayoutPanelLeft size={13} className="shrink-0" aria-hidden="true" />
+                <span className="hidden lg:inline">面板布局</span>
+                <ChevronDown
+                  size={12}
+                  className={`hidden shrink-0 transition-transform duration-150 lg:inline ${layoutMenuOpen ? "rotate-180" : ""}`}
+                  aria-hidden="true"
+                />
+              </>
+            )}
+            triggerClassName={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 sm:h-7 sm:gap-1.5 sm:px-2.5 sm:text-[11px] ${
+              layoutMenuOpen
+                ? "border-accent/30 bg-accent/10 text-accent"
+                : "border-line/80 bg-muted text-subtle hover:border-accent/40 hover:text-strong"
+            }`}
+          >
+            <div className="p-1" role="menu" aria-label="面板布局">
+              <p className="px-2.5 py-1 text-[11px] font-semibold text-faint">面板布局</p>
+              {onSplitPanel ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSplitPanel("row");
+                      setLayoutMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-body transition-colors hover:bg-soft hover:text-strong"
+                  >
+                    <PanelRight size={14} className="shrink-0 text-subtle" aria-hidden="true" />
+                    <span>在右侧拆分面板</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSplitPanel("column");
+                      setLayoutMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-body transition-colors hover:bg-soft hover:text-strong"
+                  >
+                    <PanelBottom size={14} className="shrink-0 text-subtle" aria-hidden="true" />
+                    <span>在下方拆分面板</span>
+                  </button>
+                </>
+              ) : null}
+              {onResetLayout && canResetLayout ? (
+                <>
+                  {onSplitPanel ? <div className="my-1 border-t border-line-soft" /> : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onResetLayout();
+                      setLayoutMenuOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-body transition-colors hover:bg-soft hover:text-strong"
+                  >
+                    <RotateCcw size={14} className="shrink-0 text-subtle" aria-hidden="true" />
+                    <span>重置双栏布局</span>
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </WorkspaceOverflowMenu>
+        ) : null}
         {toolbarExtras}
         {onOpenCommandPalette ? (
           <button

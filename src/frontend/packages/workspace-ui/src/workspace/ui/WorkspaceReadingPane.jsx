@@ -158,9 +158,6 @@ export function WorkspaceReadingPane({
   previewPlaying = false,
   onFollowInOverview = null,
   narrow = false,
-  onSplitPanel = null,
-  onResetLayout = null,
-  canResetLayout = false,
   compactSinglePane = false,
   activePane = "content",
   onSwitchPane = null,
@@ -231,9 +228,6 @@ export function WorkspaceReadingPane({
           onFollowInOverview={onFollowInOverview}
           exportActions={panelExportActions}
           narrow={narrow}
-          onSplit={onSplitPanel}
-          onResetLayout={onResetLayout}
-          canResetLayout={canResetLayout}
           compactSinglePane={compactSinglePane}
           activePane={activePane}
           onSwitchPane={onSwitchPane}
