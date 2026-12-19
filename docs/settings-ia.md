@@ -212,7 +212,6 @@ Tab 分组定义与顺序位于 `settings/settingsConfig.js`（`SETTINGS_TAB_GRO
 | 健康判定共享 | `src/frontend/src/local-features/workspace/model/localSetupHealth.js` | `LocalSetupBanner`、`LocalHealthBadge`、`WorkspaceSettingsPanel` 三处共用 `evaluateLocalSetupHealth` |
 | 外部深链 | `src/frontend/packages/workspace-ui/src/workspace/ui/WorkspacePage.jsx` | 分别打开 `runtime`（模型/下载）、`runtime`（本地转写）、`system`（更新） |
 | 外部深链 | `src/frontend/src/local-features/workspace/localHost.jsx` | 引导页 `LocalSetupBanner` → `setup`；健康徽标 → `setup`；版本徽标 → `system` |
-| 外部深链 | `src/frontend/src/local-features/workspace/ui/LocalStatusBar.jsx` | `setup` |
 | 外部入口 | `src/frontend/packages/workspace-ui/src/workspace/ui/WorkspaceCommandPalette.jsx` | 命令面板打开设置，未传参 → 默认 `general`（必配未就绪时自动落到 `setup`） |
 | 旧 Tab ID 兼容 | `src/frontend/src/local-features/workspace/ui/settings/settingsConfig.js` | `resolveSettingsTabTarget` 自动将 `keys` / `ai` / `rag` / `network` / `update` / `misc` 映射至新 Tab/子栏 |
 | 回归测试 | `tests/frontend/workspaceSettings*.test.*`、`tests/frontend/localSetupHealth.test.js`、`tests/frontend/features/workspace/ui/WorkspaceLegacyMigrationPanel.test.jsx` | 覆盖 7 Tab 键盘导航、无 Key 本地供应商、Key 草稿/显式保存、下载进度归属、ASR 保存与 `paraformer-8k-v2`、健康检查跳转与旧版迁移勾选保留 |

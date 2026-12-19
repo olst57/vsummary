@@ -6,7 +6,6 @@ import {
   LoaderCircle,
   RefreshCw,
   Sparkles,
-  FileVideo,
   AlertTriangle,
   CircleDashed,
   FolderKanban,

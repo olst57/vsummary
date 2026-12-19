@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { vi } from "vitest";
+import { afterEach, vi } from "vitest";
 
 // Node 26 exposes an experimental WebStorage stub whose methods are unavailable
 // unless --localstorage-file is passed, which breaks jsdom tests reading window.localStorage.
@@ -50,6 +50,21 @@ if (typeof window !== "undefined") {
   ensureStorage(window, "localStorage");
   ensureStorage(window, "sessionStorage");
 }
+
+// Tests must seed their own storage; never leak preferences across test cases.
+afterEach(() => {
+  const targets = [globalThis, typeof window !== "undefined" ? window : null];
+  for (const target of targets) {
+    if (!target) continue;
+    for (const prop of ["localStorage", "sessionStorage"]) {
+      try {
+        target[prop]?.clear?.();
+      } catch {
+        // Ignore unavailable or mocked storage.
+      }
+    }
+  }
+});
 
 HTMLCanvasElement.prototype.getContext = vi.fn(function getContext(type) {
   if (type !== "2d") {

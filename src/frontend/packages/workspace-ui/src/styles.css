@@ -1,4 +1,3 @@
-@import "katex/dist/katex.min.css";
 @import "react-mosaic-component/react-mosaic-component.css";
 /* IBM Plex Sans is loaded by the host (index.html link or @fontsource); Chinese uses system fonts.
    Previously this file @imported "Public Sans", which was never referenced by

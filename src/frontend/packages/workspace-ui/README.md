@@ -15,6 +15,22 @@ npm install @alpha03123/vsummary-workspace-ui@next
 
 The package deliberately has no Local API client or local-only route dependency.
 
+## Host stylesheet setup
+
+The shared stylesheet (`@alpha03123/vsummary-workspace-ui/styles.css`) no longer bundles KaTeX's CSS.
+Hosts that render markdown math must import KaTeX's stylesheet themselves, before the workspace
+stylesheet, so `.katex` rules and its font files resolve from the host build:
+
+```js
+import "katex/dist/katex.min.css";
+import "@alpha03123/vsummary-workspace-ui/styles.css";
+```
+
+Hosts that never render math can skip the KaTeX stylesheet import. The library's markdown
+pipeline renders math through `rehype-katex`, which brings its own `katex` runtime copy, so
+hosts that import `katex/dist/katex.min.css` must keep `katex` in their own dependencies
+(as this repository's root `package.json` does).
+
 ## Host extension contract
 
 `WorkspaceApp` accepts a host with `api`, scoped `storage`, `panels` and optional render callbacks.
