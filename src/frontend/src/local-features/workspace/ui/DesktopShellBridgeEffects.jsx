@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, FolderOpen, FolderUp, X } from "lucide-react";
 import { desktopBridge as defaultDesktopBridge, filterSupportedMediaPaths } from "../../desktop/desktopBridge";
 import { createDragOverlayTracker } from "../../desktop/dragOverlayState";
-import { WorkspaceImportModal } from "./WorkspaceImportModal";
+
+const WorkspaceImportModal = lazy(() => import("./WorkspaceImportModal").then((module) => ({ default: module.WorkspaceImportModal })));
 
 const DOWNLOAD_TOAST_TIMEOUT_MS = 8000;
 const ACTIONS_NOT_READY_MESSAGE = "导入操作尚未就绪";
@@ -323,17 +324,25 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
           </div>
         ) : null}
         {importRequest ? (
-          <WorkspaceImportModal
-            key={importRequest.requestId}
-            mode={importRequest.mode}
-            targetSeriesId={importRequest.targetSeriesId}
-            targetSeriesTitle={importRequest.targetSeriesTitle}
-            initialSourcePaths={importRequest.initialSourcePaths}
-            initialHardlinkAvailable={importRequest.initialHardlinkAvailable}
-            initialSeriesTitle={importRequest.initialSeriesTitle}
-            onClose={closeImportRequest}
-            {...importCallbacks}
-          />
+          <Suspense
+            fallback={
+              <div role="status" className="fixed inset-0 z-[65] flex items-center justify-center bg-black/40 p-4 text-sm font-medium text-white">
+                正在加载导入…
+              </div>
+            }
+          >
+            <WorkspaceImportModal
+              key={importRequest.requestId}
+              mode={importRequest.mode}
+              targetSeriesId={importRequest.targetSeriesId}
+              targetSeriesTitle={importRequest.targetSeriesTitle}
+              initialSourcePaths={importRequest.initialSourcePaths}
+              initialHardlinkAvailable={importRequest.initialHardlinkAvailable}
+              initialSeriesTitle={importRequest.initialSeriesTitle}
+              onClose={closeImportRequest}
+              {...importCallbacks}
+            />
+          </Suspense>
         ) : null}
         {downloadToast ? (
           <div

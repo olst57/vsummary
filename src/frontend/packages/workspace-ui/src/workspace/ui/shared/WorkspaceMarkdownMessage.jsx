@@ -1,10 +1,12 @@
 import {useWorkspaceRuntime} from "../../../runtime/WorkspaceProvider";
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import rehypeKatex from "rehype-katex";
 import ReactMarkdown, {defaultUrlTransform} from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { CopyToClipboardButton } from "./CopyToClipboardButton";
 
 const CITATION_PREVIEW_TEXT_MAX_LENGTH = 300;
@@ -15,6 +17,10 @@ const CITATION_PREVIEW_VIEWPORT_PADDING = 16;
 const THINK_BLOCK_PATTERN = /<think>([\s\S]*?)(?:<\/think>|$)/gi;
 const NOTE_IMAGE_MARKER_PATTERN = /\[\[IMG:(\d+(?::\d{2}){1,2}(?:\.\d+)?|\d+(?:\.\d+)?)\]\]/g;
 const MarkdownRenderContext = createContext(null);
+// Hoisted so streaming updates do not recreate these arrays for every message.
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
+const markdownCodeParser = unified().use(remarkParse);
 
 function normalizeCitations(citations) {
   if (!Array.isArray(citations)) {
@@ -32,6 +38,91 @@ function truncateCitationText(text) {
     return normalizedText;
   }
   return `${normalizedText.slice(0, CITATION_PREVIEW_TEXT_MAX_LENGTH).trimEnd()}...`;
+}
+
+/**
+ * Find every CommonMark code segment in `content` (fenced and indented code
+ * blocks, including those nested in blockquotes or list items, plus inline
+ * code spans that may wrap across lines) so the markdown pre-processing below
+ * leaves code untouched.
+ *
+ * Uses remark-parse rather than a line scanner so container prefixes
+ * (`> `, list indentation) and multi-line inline spans match what
+ * react-markdown will render.
+ */
+function findCodeRanges(content) {
+  let tree;
+  try {
+    tree = markdownCodeParser.parse(content);
+  } catch {
+    return [];
+  }
+  const ranges = [];
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "code" || node.type === "inlineCode") {
+      const start = node.position?.start?.offset;
+      const end = node.position?.end?.offset;
+      if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start && end <= content.length) {
+        ranges.push({ start, end });
+      }
+      return;
+    }
+    if (Array.isArray(node.children)) {
+      node.children.forEach(visit);
+    }
+  };
+  visit(tree);
+  ranges.sort((left, right) => left.start - right.start);
+  const merged = [];
+  for (const range of ranges) {
+    const previous = merged[merged.length - 1];
+    if (previous && range.start < previous.end) {
+      previous.end = Math.max(previous.end, range.end);
+    } else {
+      merged.push({ ...range });
+    }
+  }
+  return merged;
+}
+
+function pickMaskChar(content, preferredCode) {
+  for (let code = preferredCode; code <= 0xf8ff; code += 1) {
+    const char = String.fromCharCode(code);
+    if (!content.includes(char)) return char;
+  }
+  return null;
+}
+
+/**
+ * Temporarily swap code segments for inert private-use sentinels, run
+ * `transform` on the rest, then restore the original code verbatim. Using
+ * sentinels keeps line anchors (`^`/`$`) correct for line-based rules.
+ */
+function transformOutsideCode(content, transform) {
+  if (typeof content !== "string" || !content) {
+    return "";
+  }
+  const ranges = findCodeRanges(content);
+  if (!ranges.length) {
+    return transform(content);
+  }
+  const open = pickMaskChar(content, 0xe000) ?? "\ue000";
+  const close = pickMaskChar(content, 0xe001) ?? "\ue001";
+  let masked = "";
+  let cursor = 0;
+  ranges.forEach((range, index) => {
+    masked += content.slice(cursor, range.start);
+    masked += `${open}${index}${close}`;
+    cursor = range.end;
+  });
+  masked += content.slice(cursor);
+  const transformed = transform(masked);
+  const tokenPattern = new RegExp(`${open}(\\d+)${close}`, "g");
+  return transformed.replace(tokenPattern, (match, index) => {
+    const range = ranges[Number(index)];
+    return range ? content.slice(range.start, range.end) : match;
+  });
 }
 
 function injectCitationLinks(content, citations) {
@@ -58,6 +149,22 @@ function normalizeMathDelimiters(content) {
     .replace(/\\\[([\s\S]*?)\\\]/g, (_match, expression) => `\n\n$$\n${expression.trim()}\n$$\n\n`)
     .replace(/\\\(([\s\S]*?)\\\)/g, (_match, expression) => `$${expression.trim()}$`)
     .replace(/^[ \t]*\[\s*([^\]\n]*(?:\\[A-Za-z]+|[A-Za-z]\([^)]*\)|[A-Za-z]\s*[=+\-*/^]|[=+\-*/^]\s*[A-Za-z]|[{}_^])[^\]\n]*)\s*\][ \t]*$/gm, (_match, expression) => `$$\n${expression.trim()}\n$$`);
+}
+
+/**
+ * Run all content preprocessing (note images, math delimiters, citations)
+ * with code segments masked once so none of the passes can rewrite code.
+ */
+function preprocessMarkdownContent(content, noteImageContext, citations) {
+  if (typeof content !== "string" || !content) {
+    return "";
+  }
+  return transformOutsideCode(content, (text) =>
+    injectCitationLinks(
+      normalizeMathDelimiters(replaceNoteImageMarkers(text, noteImageContext)),
+      citations,
+    ),
+  );
 }
 
 function splitThinkBlocks(content) {
@@ -321,6 +428,9 @@ function normalizeFrameKey(seconds) {
 
 function NoteFrameImage({ src, alt, seconds, onSeek, onOpenTranscriptAtTime, ...props }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
   if (failed) {
     return <p className="rounded-xl border border-warning-border bg-warning-subtle px-3 py-2 text-sm text-warning">此处插图不可用：{formatImageTimestamp(seconds)} 的视频画面无法加载</p>;
   }
@@ -449,7 +559,7 @@ function MarkdownSegment({ content, citations, headingIds, onOpenCitationReferen
   const {api}=useWorkspaceRuntime();
   const normalizedCitations = useMemo(() => normalizeCitations(citations), [citations]);
   const renderedContent = useMemo(
-    () => injectCitationLinks(normalizeMathDelimiters(replaceNoteImageMarkers(content, noteImageContext)), normalizedCitations),
+    () => preprocessMarkdownContent(content, noteImageContext, normalizedCitations),
     [content, noteImageContext, normalizedCitations],
   );
   const citationMap = useMemo(() => new Map(normalizedCitations.map((citation) => [citation.id, citation])), [normalizedCitations]);
@@ -457,11 +567,15 @@ function MarkdownSegment({ content, citations, headingIds, onOpenCitationReferen
     () => ({ citationMap, headingIds, onOpenCitationReference, onSeek, onOpenTranscriptAtTime }),
     [citationMap, headingIds, onOpenCitationReference, onSeek, onOpenTranscriptAtTime],
   );
+  const urlTransform = useCallback(
+    (url) => (url.startsWith("/api/") ? api.resourceUrl(url) : defaultUrlTransform(url)),
+    [api],
+  );
   return (
     <MarkdownRenderContext.Provider value={renderContext}>
-      <ReactMarkdown urlTransform={url=>url.startsWith("/api/")?api.resourceUrl(url):defaultUrlTransform(url)}
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
+      <ReactMarkdown urlTransform={urlTransform}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={MARKDOWN_COMPONENTS}
       >
         {renderedContent}
@@ -470,8 +584,8 @@ function MarkdownSegment({ content, citations, headingIds, onOpenCitationReferen
   );
 }
 
-export function WorkspaceMarkdownMessage({ content, isStreaming = false, citations = null, headingIds = null, onOpenCitationReference, noteImageContext = null, onSeek = null, onOpenTranscriptAtTime = null }) {
-  const parts = splitThinkBlocks(content);
+export const WorkspaceMarkdownMessage = memo(function WorkspaceMarkdownMessage({ content, isStreaming = false, citations = null, headingIds = null, onOpenCitationReference, noteImageContext = null, onSeek = null, onOpenTranscriptAtTime = null }) {
+  const parts = useMemo(() => splitThinkBlocks(content), [content]);
   return (
     <div className="flex flex-col gap-4">
       {(parts.length ? parts : [{ type: "answer", content }]).map((part, index) => (
@@ -492,4 +606,4 @@ export function WorkspaceMarkdownMessage({ content, isStreaming = false, citatio
       ))}
     </div>
   );
-}
+});

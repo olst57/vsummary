@@ -40,6 +40,21 @@ function makeController({ linked = true, part = 1 } = {}) {
   return controller;
 }
 
+function makeMessageController() {
+  const first = { id: "video-1", title: "First", sourceId: "BV1example", itemIndex: 1, isLinked: false, status: "ready", processed: true };
+  const second = { id: "video-2", title: "Second", sourceId: "BV1second", itemIndex: 1, isLinked: false, status: "ready", processed: true };
+  const series = { id: "inbox-1", title: "B站导入", kind: "bilibili_inbox", videos: [first, second] };
+  const state = { ...createInitialWorkspaceState(), library: { workspace: { id: "workspace-1", title: "Workspace" }, series: [series] } };
+  const controller = {
+    state, activeSeries: series, selectedVideo: first, selectedContextType: "video",
+    ui: { showTakeaways: true }, tools: { overview: { generated: true } },
+    summary: { title: first.title, key_takeaways: [], chapters: [] },
+    onSelectVideo: vi.fn(), onResolveBilibiliInboxVideo: vi.fn(), onProcessLinkedVideo: vi.fn(), onCancelGeneration: vi.fn(),
+  };
+  useWorkspaceController.mockReturnValue(controller);
+  return controller;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   selectTarget();
@@ -89,6 +104,27 @@ describe("WorkspaceVideoScopeEmbed", () => {
     expect(screen.getByRole("button", { name: /逐字稿/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "下载并生成" })).not.toBeInTheDocument();
   });
+
+  it("accepts the first chrome-extension origin and rejects a second different one", () => {
+    const controller = makeMessageController();
+    render(<WorkspaceVideoScopeEmbed />);
+    expect(controller.onSelectVideo).toHaveBeenCalledWith("inbox-1", "video-1");
+
+    fireEvent(window, new MessageEvent("message", {
+      source: window.parent,
+      origin: "chrome-extension://first-extension",
+      data: { type: "vsummary:set-video-context", context: { url: "https://www.bilibili.com/video/BV1second?p=1", tabId: 1 } },
+    }));
+    expect(controller.onSelectVideo).toHaveBeenLastCalledWith("inbox-1", "video-2");
+    const callsAfterAccepted = controller.onSelectVideo.mock.calls.length;
+
+    fireEvent(window, new MessageEvent("message", {
+      source: window.parent,
+      origin: "chrome-extension://second-extension",
+      data: { type: "vsummary:set-video-context", context: { url: "https://www.bilibili.com/video/BV1example?p=1", tabId: 1 } },
+    }));
+    expect(controller.onSelectVideo).toHaveBeenCalledTimes(callsAfterAccepted);
+  });
 });
 
 describe("isVideoScopeMessage", () => {
@@ -113,5 +149,25 @@ describe("isVideoScopeMessage", () => {
       origin: "http://127.0.0.1:4173",
       data: { type: "vsummary:seek-result" },
     })).toBe(false);
+  });
+
+  it("requires subsequent messages to match the remembered extension origin", () => {
+    const parentWindow = window.parent;
+
+    expect(isVideoScopeMessage({
+      source: parentWindow,
+      origin: "chrome-extension://extension-id",
+      data: { type: "vsummary:seek-result", ok: false },
+    }, "chrome-extension://extension-id")).toBe(true);
+    expect(isVideoScopeMessage({
+      source: parentWindow,
+      origin: "chrome-extension://other-extension",
+      data: { type: "vsummary:seek-result", ok: false },
+    }, "chrome-extension://extension-id")).toBe(false);
+    expect(isVideoScopeMessage({
+      source: parentWindow,
+      origin: "https://example.com",
+      data: { type: "vsummary:seek-result", ok: false },
+    }, "chrome-extension://extension-id")).toBe(false);
   });
 });

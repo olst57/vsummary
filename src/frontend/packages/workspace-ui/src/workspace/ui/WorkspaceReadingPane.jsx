@@ -1,8 +1,9 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
-import { lazy, Suspense, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
+import { WorkspaceErrorBoundary } from "./shared/WorkspaceErrorBoundary";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceToolGrid } from "./shared/WorkspaceToolGrid";
 import { WorkspaceToolHeader } from "./shared/WorkspaceToolHeader";
@@ -207,9 +208,11 @@ export function WorkspaceReadingPane({
   const shouldAnimateContent = Boolean(
     contentKey && lastContentKeyRef.current !== null && lastContentKeyRef.current !== contentKey,
   );
-  if (contentKey) {
-    lastContentKeyRef.current = contentKey;
-  }
+  useEffect(() => {
+    if (contentKey) {
+      lastContentKeyRef.current = contentKey;
+    }
+  }, [contentKey]);
 
   return (
     <section className="@container relative flex h-full w-full flex-col bg-transparent">
@@ -275,6 +278,10 @@ export function WorkspaceReadingPane({
             ) : null}
 
             <div className={`relative ${isMindmapTool ? "min-h-0 flex-1 overflow-hidden" : ""}`}>
+              <WorkspaceErrorBoundary
+                label="内容"
+                resetKeys={[selectedContextType, activeSeries?.id ?? null, selectedVideo?.id ?? null, toolId]}
+              >
               <Suspense fallback={<WorkspaceToolLoadingState toolName={currentToolMeta.label} />}>
                   {isSeriesHome ? (
                     <div className="flex flex-col gap-6">
@@ -525,6 +532,7 @@ export function WorkspaceReadingPane({
                     />
                   ) : null}
               </Suspense>
+              </WorkspaceErrorBoundary>
             </div>
           </motion.div>
         )}

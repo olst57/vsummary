@@ -32,7 +32,9 @@
     setTimeout(() => {
       const btn = document.getElementById("export-svg");
       btn.addEventListener("click", () => {
-        exportMindmapAsSVG(mm, "e2e-test.svg");
+        exportMindmapAsSVG(mm, "e2e-test.svg").catch((error) => {
+          console.error("mindmap export failed", error);
+        });
       });
       btn.disabled = false;
     }, 200);

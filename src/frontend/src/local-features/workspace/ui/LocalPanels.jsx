@@ -1,8 +1,9 @@
-import React from 'react';
-import {WorkspaceSettingsPanel} from './WorkspaceSettingsPanel';
-import {WorkspaceUsagePage} from '@alpha03123/vsummary-workspace-ui';
-import {WorkspaceImportModal} from './WorkspaceImportModal';
-export function LocalSettingsPanel({page}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceSettingsPanel
+import React,{Suspense,lazy} from 'react';
+import {WorkspaceErrorBoundary,WorkspaceUsagePage} from '@alpha03123/vsummary-workspace-ui';
+const WorkspaceSettingsPanel=lazy(()=>import('./WorkspaceSettingsPanel').then((module)=>({default:module.WorkspaceSettingsPanel})));
+const WorkspaceImportModal=lazy(()=>import('./WorkspaceImportModal').then((module)=>({default:module.WorkspaceImportModal})));
+function PanelLoading({label}){return <div role="status" className="flex min-h-[200px] w-full items-center justify-center p-6 text-sm font-medium text-subtle">{label}</div>;}
+export function LocalSettingsPanel({page}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceErrorBoundary label="设置面板"><Suspense fallback={<PanelLoading label="正在加载设置…"/>}><WorkspaceSettingsPanel
                   ui={ui}
                   initialTab={state.settingsPanelInitialTab}
                   fasterWhisperModels={generation.fasterWhisperModels}
@@ -56,16 +57,16 @@ export function LocalSettingsPanel({page}){const {shell:{state,ui},generation,ac
                     actions.openUsagePage();
                   }}
                   onClose={actions.closeSettingsPanel}
-                />);}
-export function LocalUsagePanel({page}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceUsagePage
+                /></Suspense></WorkspaceErrorBoundary>);}
+export function LocalUsagePanel({page}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceErrorBoundary label="用量统计"><WorkspaceUsagePage
                   usage={generation.providerUsage}
                   range={generation.providerUsageRange}
                   loading={generation.providerUsageLoading}
                   error={generation.providerUsageError}
                   onChangeRange={actions.changeProviderUsageRange}
                   onClose={actions.closeUsagePage}
-                />);}
-export function LocalImportPanel({page, request: importModalState, onClose}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceImportModal
+                /></WorkspaceErrorBoundary>);}
+export function LocalImportPanel({page, request: importModalState, onClose}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceErrorBoundary label="导入面板"><Suspense fallback={<PanelLoading label="正在加载导入…"/>}><WorkspaceImportModal
           mode={importModalState.mode}
           targetSeriesId={importModalState.targetSeriesId ?? null}
           targetSeriesTitle={importModalState.targetSeriesTitle ?? ""}
@@ -87,4 +88,4 @@ export function LocalImportPanel({page, request: importModalState, onClose}){con
            onImportLocalSeries={async (seriesTitle, sourcePaths, storageMode) => actions.importLocalSeries(seriesTitle, sourcePaths, storageMode)}
            onImportSeriesVideos={async (seriesId, sourcePaths) => actions.importSeriesVideos(seriesId, sourcePaths)}
            onImportLocalPlaygroundVideos={async (sourcePaths) => actions.importLocalPlaygroundVideos(sourcePaths)}
-        />);}
+        /></Suspense></WorkspaceErrorBoundary>);}

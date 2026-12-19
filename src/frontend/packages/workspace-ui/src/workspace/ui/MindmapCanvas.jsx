@@ -26,18 +26,26 @@ export const MARKMAP_OPTIONS = {
 export function MindmapCanvas({ root, selectedNodeId, onSelectNode, markmapRef, theme }) {
   const svgRef = useRef(null);
   const mmRef = useRef(null);
+  // Keep the latest callback in a ref so changing `onSelectNode` never tears
+  // down and recreates the markmap instance.
+  const onSelectNodeRef = useRef(onSelectNode);
+  useEffect(() => {
+    onSelectNodeRef.current = onSelectNode;
+  }, [onSelectNode]);
 
   useEffect(() => {
-    if (!root || !svgRef.current) {
+    const svgEl = svgRef.current;
+    if (!root || !svgEl) {
       mmRef.current?.destroy();
       mmRef.current = null;
+      if (markmapRef) markmapRef.current = null;
       return;
     }
 
     mmRef.current?.destroy();
 
     const data = convertToMarkmapNode(root);
-    const mm = Markmap.create(svgRef.current, MARKMAP_OPTIONS, data);
+    const mm = Markmap.create(svgEl, MARKMAP_OPTIONS, data);
     mmRef.current = mm;
     if (markmapRef) markmapRef.current = mm;
 
@@ -47,21 +55,23 @@ export function MindmapCanvas({ root, selectedNodeId, onSelectNode, markmapRef, 
       }
     };
     const selectNode = (nodeElement) => {
-      if (!nodeElement || !onSelectNode) return;
+      const onSelectNodeLatest = onSelectNodeRef.current;
+      if (!nodeElement || !onSelectNodeLatest) return;
       const nodeData = d3.select(nodeElement).datum();
       if (!nodeData) return;
-      onSelectNode({
+      onSelectNodeLatest({
         id: nodeData.payload?.id,
-        title: nodeData.content,
+        // `content` is HTML-escaped for markmap; report the original title.
+        title: nodeData.payload?.rawTitle ?? nodeData.content,
         summary: nodeData.payload?.summary,
         start_seconds: nodeData.payload?.startSeconds ?? 0,
         end_seconds: nodeData.payload?.endSeconds ?? 0,
         children: nodeData.children || [],
       });
     };
-    svgRef.current.addEventListener("mousedown", preventTextSelection, true);
+    svgEl.addEventListener("mousedown", preventTextSelection, true);
 
-    const svg = d3.select(svgRef.current);
+    const svg = d3.select(svgEl);
     svg.on("mouseover.mindmap-hover", (event) => {
       event.target.closest(".markmap-node")?.classList.add("mindmap-hovered");
     });
@@ -71,8 +81,11 @@ export function MindmapCanvas({ root, selectedNodeId, onSelectNode, markmapRef, 
         node.classList.remove("mindmap-hovered");
       }
     });
-    svg.on("click", (event) => {
-      if (event.target instanceof SVGCircleElement) {
+    svg.on("click.mindmap-click", (event) => {
+      // Circles toggle the branch themselves; ignore them here. Check localName
+      // instead of `instanceof SVGCircleElement` so the handler also works in
+      // environments (e.g. jsdom) where that constructor is not global.
+      if (event.target?.localName === "circle") {
         return;
       }
       const target = event.target.closest(".markmap-node");
@@ -83,7 +96,8 @@ export function MindmapCanvas({ root, selectedNodeId, onSelectNode, markmapRef, 
 
     return () => {
       svg.on(".mindmap-hover", null);
-      svgRef.current?.removeEventListener("mousedown", preventTextSelection, true);
+      svg.on(".mindmap-click", null);
+      svgEl.removeEventListener("mousedown", preventTextSelection, true);
       mm.destroy();
       mmRef.current = null;
       if (markmapRef) markmapRef.current = null;
@@ -133,15 +147,35 @@ export function MindmapCanvas({ root, selectedNodeId, onSelectNode, markmapRef, 
   );
 }
 
-function convertToMarkmapNode(node) {
+const HTML_ESCAPE_MAP = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+// markmap-view injects `content` through d3's `.html()` (innerHTML), so titles
+// must be HTML-escaped: a title like `<img onerror=...>` or `<T>` would
+// otherwise execute as markup / be swallowed as a tag. The original title is
+// preserved in `payload.rawTitle` for selection callbacks.
+export function escapeMarkmapContent(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => HTML_ESCAPE_MAP[char]);
+}
+
+export function convertToMarkmapNode(node) {
+  const rawTitle = typeof node.title === "string" ? node.title : String(node.title ?? "");
   return {
-    content: node.title,
+    content: escapeMarkmapContent(rawTitle),
     payload: {
       id: node.id,
+      rawTitle,
       summary: node.summary,
       startSeconds: node.start_seconds,
       endSeconds: node.end_seconds,
     },
+    // Children keep the same markmap-node shape: escaped `content` for
+    // rendering plus `payload.rawTitle`. Consumers only read `payload`/`id`.
     children: (node.children || []).map(convertToMarkmapNode),
   };
 }

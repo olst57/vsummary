@@ -71,6 +71,9 @@ export async function exportMindmapAsSVG(mm, filename) {
     // 1:1 in the new viewBox, not at the user's current pan/zoom.
     const innerG = clone.querySelector("g");
     if (innerG) innerG.removeAttribute("transform");
+    // Defense in depth: the live DOM is already escaped before rendering, but
+    // never let executable markup ride along into the exported file either.
+    sanitizeSvgClone(clone);
 
     const svgData = new XMLSerializer().serializeToString(clone);
     const blob = new Blob([svgData], { type: "image/svg+xml;charset=utf-8" });
@@ -92,6 +95,50 @@ export async function exportMindmapAsSVG(mm, filename) {
       // and surfacing a second error would mask the original cause.
     }
   }
+}
+
+const URL_ATTRIBUTES = new Set(["href", "src", "action", "formaction"]);
+
+function isJavaScriptUrl(value) {
+  // Strip ASCII whitespace/control characters the way URL parsing does before
+  // checking the scheme, so ` java\nscript:` cannot slip through.
+  const normalized = String(value ?? "").replace(/[\u0000-\u0020\u007f]+/g, "");
+  return /^javascript:/i.test(normalized);
+}
+
+/**
+ * Strip executable content from a cloned SVG before serialization: <script>
+ * elements, inline event handler attributes (`on*`), and `javascript:` URLs.
+ * Non-executable markmap output (<style>, <foreignObject>, text) is untouched.
+ */
+export function sanitizeSvgClone(clone) {
+  for (const element of Array.from(clone.querySelectorAll("*"))) {
+    if ((element.localName || "").toLowerCase() === "script") {
+      element.remove();
+      continue;
+    }
+    if (!element.attributes) continue;
+    for (const attribute of Array.from(element.attributes)) {
+      const attrName = attribute.name.toLowerCase();
+      const localName = (attribute.localName || "").toLowerCase();
+      if (attrName.startsWith("on") || localName.startsWith("on")) {
+        element.removeAttribute(attribute.name);
+        continue;
+      }
+      if ((URL_ATTRIBUTES.has(attrName) || URL_ATTRIBUTES.has(localName)) && isJavaScriptUrl(attribute.value)) {
+        element.removeAttribute(attribute.name);
+      }
+    }
+  }
+  // Old-school attribute on the root itself, e.g. <svg onload="...">.
+  if (clone.attributes) {
+    for (const attribute of Array.from(clone.attributes)) {
+      if (attribute.name.toLowerCase().startsWith("on")) {
+        clone.removeAttribute(attribute.name);
+      }
+    }
+  }
+  return clone;
 }
 
 function triggerDownload(href, filename) {

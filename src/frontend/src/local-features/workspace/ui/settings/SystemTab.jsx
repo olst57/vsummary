@@ -3,6 +3,19 @@ import { Check, Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { WorkspaceLegacyMigrationPanel } from "../WorkspaceLegacyMigrationPanel";
 import { SectionLabel } from "./settingsUi";
 
+/** Only http(s) URLs may be used as update download links. */
+export function safeHttpUrl(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export function SystemTab({
   applicationUpdate,
   restartCountdown,
@@ -27,6 +40,7 @@ export function SystemTab({
     applicationUpdate.status === "available" &&
     !canApplyIncremental &&
     Boolean(applicationUpdate.data?.requiresFullPackage);
+  const fullPackageUrl = safeHttpUrl(applicationUpdate.data?.fullPackageUrl);
 
   return (
     <>
@@ -96,9 +110,9 @@ export function SystemTab({
               <Download size={16} aria-hidden="true" />
               更新
             </button>
-            {applicationUpdate.data?.fullPackageUrl ? (
+            {fullPackageUrl ? (
               <a
-                href={applicationUpdate.data.fullPackageUrl}
+                href={fullPackageUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="text-xs font-semibold text-subtle underline decoration-line underline-offset-4 transition-colors hover:text-strong"
@@ -112,9 +126,9 @@ export function SystemTab({
 
       {requiresFullPackage ? (
         <WorkspaceSettingRow title="需要完整安装包" description={applicationUpdate.detail}>
-          {applicationUpdate.data?.fullPackageUrl ? (
+          {fullPackageUrl ? (
             <a
-              href={applicationUpdate.data.fullPackageUrl}
+              href={fullPackageUrl}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-bold text-on-accent transition-colors hover:bg-accent/90"

@@ -3,15 +3,18 @@ import {motion} from 'framer-motion';
 import {BarChart3, X} from 'lucide-react';
 import {twMerge} from 'tailwind-merge';
 import {popScaleVariant} from '../../lib/animations';
+import {WorkspaceErrorBoundary} from './shared/WorkspaceErrorBoundary';
 import {WorkspaceStateBlock} from './shared/WorkspaceStateBlock';
 
 const AnalyticsContent=lazy(()=>import('./WorkspaceUsageAnalytics').then(module=>({default:module.WorkspaceUsageAnalytics})));
 
 /** Composable analytics with its own lazy chart loading boundary. */
 export function WorkspaceUsageAnalytics(props) {
- return <Suspense fallback={<WorkspaceStateBlock loading title="正在读取用量统计" className="mt-0 min-h-0 py-12"/>}>
-  <AnalyticsContent {...props}/>
- </Suspense>;
+ return <WorkspaceErrorBoundary resetKeys={[props.range]} label="用量统计">
+  <Suspense fallback={<WorkspaceStateBlock loading title="正在读取用量统计" className="mt-0 min-h-0 py-12"/>}>
+   <AnalyticsContent {...props}/>
+  </Suspense>
+ </WorkspaceErrorBoundary>;
 }
 
 /** Shared usage surface. Hosts can supply quota content or use the token analytics view. */

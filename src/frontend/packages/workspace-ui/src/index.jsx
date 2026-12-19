@@ -35,6 +35,8 @@ export {WorkspaceSelectionBar} from './workspace/ui/shared/WorkspaceSelectionCon
 export {WorkspaceMetricCard} from './workspace/ui/shared/WorkspaceMetricCard';
 export {WorkspaceToolbar} from './workspace/ui/WorkspaceToolbar';
 export {useFocusTrap} from './shared/lib/useFocusTrap';
+export {isImeComposing} from './shared/lib/isImeComposing';
+export {WorkspaceErrorBoundary,isChunkLoadError} from './workspace/ui/shared/WorkspaceErrorBoundary';
 export {WorkspaceUsagePage,WorkspaceUsageAnalytics} from './workspace/ui/WorkspaceUsagePage';
 // Read-only renderers, reused by hosts for static showcases (Cloud's guest examples).
 export {WorkspaceMarkdownMessage} from './workspace/ui/shared/WorkspaceMarkdownMessage';

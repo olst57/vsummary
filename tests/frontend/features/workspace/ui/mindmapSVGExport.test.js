@@ -162,4 +162,79 @@ describe("exportMindmapAsSVG", () => {
 
     svgNode.cloneNode = origCloneNode;
   });
+
+  it("strips scripts, inline event handlers and javascript: URLs from the exported SVG", async () => {
+    const { mm, svgNode } = makeMarkmapMock();
+    const innerG = svgNode.querySelector("g");
+
+    // Simulate malicious content that reached the live DOM.
+    const scriptEl = document.createElementNS("http://www.w3.org/2000/svg", "script");
+    scriptEl.textContent = "window.__xss = 1";
+    innerG.appendChild(scriptEl);
+    svgNode.setAttribute("onload", "window.__xss = 2");
+
+    const foreignObject = document.createElementNS("http://www.w3.org/2000/svg", "foreignObject");
+    const wrapper = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    wrapper.setAttribute("onclick", "alert(1)");
+    wrapper.setAttribute("onmouseover", "alert(2)");
+    wrapper.setAttribute("title", "keep me");
+
+    const badLink = document.createElementNS("http://www.w3.org/1999/xhtml", "a");
+    badLink.setAttribute("href", "  JaVaScRiPt:alert(1)");
+    badLink.setAttribute("onclick", "alert(3)");
+    const badImage = document.createElementNS("http://www.w3.org/1999/xhtml", "img");
+    badImage.setAttribute("src", "java\nscript:alert(4)");
+    badImage.setAttribute("onerror", "alert(5)");
+    const xlinkLink = document.createElementNS("http://www.w3.org/2000/svg", "a");
+    xlinkLink.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "javascript:alert(6)");
+    const goodLink = document.createElementNS("http://www.w3.org/1999/xhtml", "a");
+    goodLink.setAttribute("href", "https://example.com/notes");
+
+    wrapper.append(badLink, badImage, goodLink);
+    foreignObject.append(wrapper);
+    innerG.append(foreignObject, xlinkLink);
+
+    const styleEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
+    styleEl.textContent = ".markmap-node { fill: #333; }";
+    svgNode.appendChild(styleEl);
+
+    const blobs = [];
+    vi.stubGlobal("Blob", class {
+      constructor(parts, options) {
+        this.parts = parts;
+        this.options = options;
+        blobs.push(this);
+      }
+    });
+    const createObjectURL = vi.fn(() => "blob:test");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL });
+    const createSpy = vi.spyOn(document, "createElement").mockImplementation((tag) => {
+      const el = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+      if (tag === "a") el.click = vi.fn();
+      return el;
+    });
+
+    await exportMindmapAsSVG(mm, "sanitized.svg");
+
+    expect(blobs).toHaveLength(1);
+    expect(blobs[0].options).toEqual({ type: "image/svg+xml;charset=utf-8" });
+    const exported = blobs[0].parts.join("");
+    expect(exported).not.toMatch(/<script/i);
+    expect(exported).not.toMatch(/\son[a-z]+\s*=/i);
+    expect(exported).not.toMatch(/javascript:/i);
+    expect(exported).not.toContain("window.__xss");
+    // Legitimate markmap output survives.
+    expect(exported).toContain("<style");
+    expect(exported).toContain("markmap-node");
+    expect(exported).toContain("<foreignObject");
+    expect(exported).toContain('title="keep me"');
+    expect(exported).toContain("https://example.com/notes");
+
+    // The live SVG was not mutated by sanitization.
+    expect(svgNode.querySelector("script")).not.toBeNull();
+    expect(svgNode.getAttribute("onload")).toBe("window.__xss = 2");
+
+    createSpy.mockRestore();
+  });
 });

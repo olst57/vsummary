@@ -1,16 +1,25 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Sparkles, ArrowUp, LoaderCircle, Square, ChevronLeft, ChevronRight, Wrench, Clock3, BrainCircuit, CheckCircle2, FileText, PlayCircle, Plus, MessagesSquare } from "lucide-react";
+import { isImeComposing } from "../../shared/lib/isImeComposing";
 import { formatRange } from "../../shared/lib/time";
 
 import { CopyToClipboardButton } from "./shared/CopyToClipboardButton";
+import { WorkspaceErrorBoundary } from "./shared/WorkspaceErrorBoundary";
 import { WorkspaceProviderSelect } from "./shared/WorkspaceSettingsControls";
 
 const WorkspaceMarkdownMessage = lazy(() =>
-  import("./shared/WorkspaceMarkdownMessage").then((module) => ({
+  import("./shared/WorkspaceMarkdownMessageLazy").then((module) => ({
     default: module.WorkspaceMarkdownMessage,
   })),
 );
+
+const SUGGESTED_PROMPTS = [
+  { title: "总结核心结论", desc: "给我总结一下这个视频的核心结论", icon: Sparkles },
+  { title: "记录重点知识", desc: "帮我记一下这个视频的重点", icon: FileText },
+  { title: "提取系列主题", desc: "这个系列主要讲了哪些主题？", icon: BrainCircuit },
+  { title: "时间轴定位", desc: "某个知识点在视频里的什么时间出现？", icon: Clock3 },
+];
 
 export function WorkspaceChatSessionManager({ chatSessions = [], activeSessionId = null, onSelectChatSession, onStartNewChat }) {
   const [open, setOpen] = useState(false);
@@ -155,12 +164,23 @@ export function WorkspaceChatPanel({
       .map((message) => ({ id: message.id, prompt: message.content.trim() })),
     [chatMessages],
   );
-  const suggestedPrompts = [
-    { title: "总结核心结论", desc: "给我总结一下这个视频的核心结论", icon: Sparkles },
-    { title: "记录重点知识", desc: "帮我记一下这个视频的重点", icon: FileText },
-    { title: "提取系列主题", desc: "这个系列主要讲了哪些主题？", icon: BrainCircuit },
-    { title: "时间轴定位", desc: "某个知识点在视频里的什么时间出现？", icon: Clock3 },
-  ];
+
+  // Message rows are memoized, so callbacks handed to them must keep a stable
+  // identity while streaming. Read the latest props through refs at call time.
+  const onOpenSeekReferenceRef = useRef(onOpenSeekReference);
+  const onOpenCitationReferenceRef = useRef(onOpenCitationReference);
+  useEffect(() => {
+    onOpenSeekReferenceRef.current = onOpenSeekReference;
+  }, [onOpenSeekReference]);
+  useEffect(() => {
+    onOpenCitationReferenceRef.current = onOpenCitationReference;
+  }, [onOpenCitationReference]);
+  const handleOpenSeekReference = useCallback((reference) => {
+    onOpenSeekReferenceRef.current?.(reference);
+  }, []);
+  const handleOpenCitationReference = useCallback((reference) => {
+    onOpenCitationReferenceRef.current?.(reference);
+  }, []);
 
   useEffect(() => {
     if (!activeSessionId) {
@@ -213,12 +233,12 @@ export function WorkspaceChatPanel({
     updateDraft("");
   }
 
-  function jumpToConversationTurn(messageId) {
+  const jumpToConversationTurn = useCallback((messageId) => {
     const target = document.getElementById(`chat-message-${messageId}`);
     target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-  }
+  }, []);
 
-  function renderMessageContent(message, isAssistant) {
+  const renderMessageContent = useCallback((message, isAssistant) => {
     if (message.kind === "thought-trace") {
       return <WorkspaceThoughtTraceMessage message={message} />;
     }
@@ -228,7 +248,7 @@ export function WorkspaceChatPanel({
     }
 
     if (message.kind === "seek-reference") {
-      return <WorkspaceSeekReferenceMessage message={message} onOpenSeekReference={onOpenSeekReference} />;
+      return <WorkspaceSeekReferenceMessage message={message} onOpenSeekReference={handleOpenSeekReference} />;
     }
 
     if (!isAssistant) {
@@ -236,16 +256,21 @@ export function WorkspaceChatPanel({
     }
 
     return (
-      <Suspense fallback={<AssistantMessageFallback content={message.content} />}>
-        <WorkspaceMarkdownMessage
-          content={message.content}
-          isStreaming={message.streamingStatus === "running"}
-          citations={message.citations}
-          onOpenCitationReference={onOpenCitationReference}
-        />
-      </Suspense>
+      <WorkspaceErrorBoundary
+        resetKeys={[message.id, message.streamingStatus ?? null]}
+        fallback={<AssistantMessageFallback content={message.content} />}
+      >
+        <Suspense fallback={<AssistantMessageFallback content={message.content} />}>
+          <WorkspaceMarkdownMessage
+            content={message.content}
+            isStreaming={message.streamingStatus === "running"}
+            citations={message.citations}
+            onOpenCitationReference={handleOpenCitationReference}
+          />
+        </Suspense>
+      </WorkspaceErrorBoundary>
     );
-  }
+  }, [handleOpenSeekReference, handleOpenCitationReference]);
 
   return (
     <div className="@container flex h-full w-full flex-col bg-muted/45">
@@ -302,7 +327,7 @@ export function WorkspaceChatPanel({
             <p className="mb-6 max-w-sm text-center text-xs leading-relaxed text-subtle">直接输入问题，或者点下面的快捷提问。</p>
 
             <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 md:grid-cols-2">
-              {suggestedPrompts.map((prompt, idx) => {
+              {SUGGESTED_PROMPTS.map((prompt, idx) => {
                 const Icon = prompt.icon;
                 return (
                   <button
@@ -366,6 +391,7 @@ export function WorkspaceChatPanel({
             value={currentDraft}
             onChange={(event) => updateDraft(event.target.value)}
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 handleSubmit();
@@ -408,8 +434,9 @@ function AssistantMessageFallback({ content }) {
 // Hoisted out of `WorkspaceChatPanel`: the composer resizes on every keystroke,
 // and rendering the list inline recreated this element 60 times a second. As a
 // module-level function it stays reference-equal between renders, so the thread
-// is cheap to re-render while typing.
-function ConversationMessage({ message, renderMessageContent }) {
+// is cheap to re-render while typing. Wrapped in memo so streaming one message
+// does not re-render every earlier message in the thread.
+const ConversationMessage = memo(function ConversationMessage({ message, renderMessageContent }) {
   const isAssistant = message.role === "assistant";
   const canCopy = message.kind == null && typeof message.content === "string" && message.content.trim();
 
@@ -453,7 +480,7 @@ function ConversationMessage({ message, renderMessageContent }) {
       </div>
     </div>
   );
-}
+});
 
 function ConversationJumpRail({ turns, onJump, anchorRef }) {
   const [activeTurnId, setActiveTurnId] = useState(null);

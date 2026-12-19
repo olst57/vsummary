@@ -75,15 +75,22 @@ function TranscriptTab({example,focusSeconds}){
  * A read-only processed example, opened from the empty library's sample cards. It is a layer over the
  * workspace (which keeps applying the theme underneath); closing it just clears the hash.
  */
-export default function ExamplePage({slug,onClose}){
- const [example,setExample]=useState(null),[missing,setMissing]=useState(false);
+export default function ExamplePage({slug,onClose,loaders=LOADERS}){
+ const [example,setExample]=useState(null),[missing,setMissing]=useState(false),[loadError,setLoadError]=useState(false);
+ const [reloadToken,setReloadToken]=useState(0);
  const [tab,setTab]=useState('summary'),[focusSeconds,setFocusSeconds]=useState(null);
  useEffect(()=>{
-  setExample(null);setMissing(false);setTab('summary');setFocusSeconds(null);
-  const load=LOADERS[`./data/${slug}.json`];
-  if(!load){setMissing(true);return;}
-  load().then(module=>setExample(module.default));
- },[slug]);
+  let cancelled=false;
+  setExample(null);setMissing(false);setLoadError(false);setTab('summary');setFocusSeconds(null);
+  const load=loaders[`./data/${slug}.json`];
+  if(!load){setMissing(true);return undefined;}
+  load().then(module=>{
+   if(cancelled)return;
+   if(module?.default)setExample(module.default);
+   else setLoadError(true);
+  }).catch(()=>{if(!cancelled)setLoadError(true);});
+  return ()=>{cancelled=true;};
+ },[slug,reloadToken,loaders]);
  useEffect(()=>{
   const onKey=event=>{if(event.key==='Escape')onClose();};
   window.addEventListener('keydown',onKey);
@@ -99,6 +106,11 @@ export default function ExamplePage({slug,onClose}){
   </header>
   <div className="mx-auto max-w-4xl px-5 pb-16 pt-8">
    {missing?<p className="text-sm text-faint">没有找到这个示例。</p>
+   :loadError?<div role="alert" className="rounded-2xl border border-danger-border bg-danger-subtle p-5 text-danger">
+    <p className="text-sm font-semibold">示例加载失败</p>
+    <p className="mt-1 text-sm text-subtle">这个示例暂时无法打开，请重试或返回视频库。</p>
+    <button type="button" onClick={()=>setReloadToken(token=>token+1)} className="mt-4 rounded-lg bg-accent px-4 py-2 text-sm font-bold text-on-accent transition-colors hover:bg-accent/90">重试</button>
+   </div>
    :!example?<p className="text-sm text-faint">正在加载示例…</p>
    :<>
     <div className="flex flex-wrap items-center gap-2">

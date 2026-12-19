@@ -36,9 +36,39 @@ function getInitialBilibiliTarget() {
   return parseBilibiliTarget(params.get("bilibili_url"));
 }
 
-export function isVideoScopeMessage(event) {
-  return event.source === window.parent &&
-    event.origin.startsWith("chrome-extension://");
+function toChromeExtensionOrigin(value) {
+  if (typeof value !== "string" || !value) {
+    return null;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "chrome-extension:" || !parsed.host) {
+      return null;
+    }
+    // URL.origin serializes non-special schemes as "null" in some runtimes.
+    return `chrome-extension://${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+function readInitialParentOrigin() {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  return toChromeExtensionOrigin(document.referrer);
+}
+
+export function isVideoScopeMessage(event, rememberedParentOrigin = null) {
+  if (!event || event.source !== window.parent) {
+    return false;
+  }
+  const origin = toChromeExtensionOrigin(event.origin);
+  if (!origin) {
+    return false;
+  }
+  const expectedOrigin = toChromeExtensionOrigin(rememberedParentOrigin);
+  return !expectedOrigin || origin === expectedOrigin;
 }
 
 export function WorkspaceVideoScopeEmbed() {
@@ -46,6 +76,12 @@ export function WorkspaceVideoScopeEmbed() {
   const page = buildWorkspacePageModel(controller);
   const [target, setTarget] = useState(getInitialBilibiliTarget);
   const targetRef = useRef(target);
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+  const parentOriginRef = useRef(undefined);
+  if (parentOriginRef.current === undefined) {
+    parentOriginRef.current = readInitialParentOrigin();
+  }
   const [playback, setPlayback] = useState(null);
   const [playbackError, setPlaybackError] = useState(null);
   const [followOverviewPlayback, setFollowOverviewPlayback] = useState(false);
@@ -59,8 +95,11 @@ export function WorkspaceVideoScopeEmbed() {
 
   useEffect(() => {
     function handleVideoContext(event) {
-      if (!isVideoScopeMessage(event)) {
+      if (!isVideoScopeMessage(event, parentOriginRef.current)) {
         return;
+      }
+      if (!parentOriginRef.current) {
+        parentOriginRef.current = toChromeExtensionOrigin(event.origin);
       }
       if (event.data?.type === "vsummary:playback-time") {
         const { key, tabId, seconds, error } = event.data;
@@ -104,7 +143,7 @@ export function WorkspaceVideoScopeEmbed() {
 
     window.addEventListener("message", handleVideoContext);
     if (window.parent !== window) {
-      window.parent.postMessage({ type: "vsummary:video-scope-ready" }, "*");
+      window.parent.postMessage({ type: "vsummary:video-scope-ready" }, parentOriginRef.current ?? "*");
     }
     return () => window.removeEventListener("message", handleVideoContext);
   }, []);
@@ -124,27 +163,33 @@ export function WorkspaceVideoScopeEmbed() {
       type: "vsummary:seek",
       seconds,
       autoplay: true,
-    }, "*");
+    }, parentOriginRef.current ?? "*");
   }
 
+  const targetKey = target?.key ?? null;
+  const targetSourceUrl = target?.sourceUrl ?? null;
+  const targetBvid = target?.bvid ?? null;
+  const targetPage = target?.page ?? null;
+  const library = controller.state.library;
+
   useEffect(() => {
-    if (!target || !target.bvid || !controller.state.library || error?.key === target.key) {
+    if (!targetKey || !targetBvid || !library || error?.key === targetKey) {
       return;
     }
-    const inbox = controller.state.library.series?.find(isBilibiliInboxSeries);
-    const video = inbox?.videos.find((item) => item.sourceId === target.bvid && item.itemIndex === target.page);
+    const inbox = library.series?.find(isBilibiliInboxSeries);
+    const video = inbox?.videos.find((item) => item.sourceId === targetBvid && item.itemIndex === targetPage);
     if (!video) {
-      if (requestedTargetKeyRef.current !== target.key) {
-        requestedTargetKeyRef.current = target.key;
-        controller.onResolveBilibiliInboxVideo(target.sourceUrl)
+      if (requestedTargetKeyRef.current !== targetKey) {
+        requestedTargetKeyRef.current = targetKey;
+        controllerRef.current.onResolveBilibiliInboxVideo(targetSourceUrl)
           .catch((resolveError) => {
             setError({
-              key: target.key,
+              key: targetKey,
               message: resolveError instanceof Error ? resolveError.message : "导入当前 Bilibili 视频失败。",
             });
           })
           .finally(() => {
-            if (requestedTargetKeyRef.current === target.key) {
+            if (requestedTargetKeyRef.current === targetKey) {
               requestedTargetKeyRef.current = null;
             }
           });
@@ -152,11 +197,11 @@ export function WorkspaceVideoScopeEmbed() {
       return;
     }
     requestedTargetKeyRef.current = null;
-    if (selectedTargetKeyRef.current !== target.key) {
-      selectedTargetKeyRef.current = target.key;
-      controller.onSelectVideo(inbox.id, video.id);
+    if (selectedTargetKeyRef.current !== targetKey) {
+      selectedTargetKeyRef.current = targetKey;
+      controllerRef.current.onSelectVideo(inbox.id, video.id);
     }
-  }, [controller, error?.key, target]);
+  }, [error?.key, library, targetBvid, targetKey, targetPage, targetSourceUrl]);
 
   if (error && error.key === target?.key) {
     return <WorkspaceStateBlock eyebrow="VSummary" title="无法打开视频工作区" description={error.message} dashed />;

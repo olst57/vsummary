@@ -71,4 +71,47 @@ test.describe("Mindmap SVG export (e2e)", () => {
     // The cloned <svg> retains the markmap-dark class.
     expect(svg).toMatch(/<svg[^>]*\sclass="[^"]*markmap-dark/);
   });
+
+  test("T15: exported SVG strips script, inline handlers, and javascript: URLs", async ({ page }) => {
+    await page.goto("/tests/e2e/fixtures/mindmap-export.html");
+    await page.waitForFunction(() => {
+      const btn = document.getElementById("export-svg");
+      return btn && !btn.disabled;
+    });
+
+    // Simulate malicious content that reached the live DOM.
+    await page.evaluate(() => {
+      const svg = document.getElementById("mindmap");
+      svg.setAttribute("onload", "alert(0)");
+      const script = document.createElementNS("http://www.w3.org/2000/svg", "script");
+      script.textContent = "window.__xss = true;";
+      svg.appendChild(script);
+
+      const node = svg.querySelector("foreignObject div div");
+      if (node) {
+        node.setAttribute("onclick", "alert(1)");
+        node.setAttribute("onerror", "alert(2)");
+        const link = document.createElementNS("http://www.w3.org/1999/xhtml", "a");
+        link.setAttribute("href", "javascript:alert(3)");
+        link.textContent = "bad";
+        node.appendChild(link);
+      }
+    });
+
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.click("#export-svg"),
+    ]);
+
+    const downloadedPath = await download.path();
+    const svg = await readFile(downloadedPath, "utf-8");
+
+    expect(svg).not.toMatch(/<script/i);
+    expect(svg).not.toMatch(/\son[a-z]+\s*=/i);
+    expect(svg).not.toMatch(/javascript:/i);
+    expect(svg).not.toContain("window.__xss");
+    // Legitimate markmap output is preserved.
+    expect(svg).toMatch(/<foreignObject/);
+    expect(svg).toMatch(/<style/);
+  });
 });

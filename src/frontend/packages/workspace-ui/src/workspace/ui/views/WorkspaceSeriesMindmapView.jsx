@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown, ChevronUp, LoaderCircle, Network, Download, RefreshCw } from "lucide-react";
 
@@ -23,7 +23,23 @@ export function WorkspaceSeriesMindmapView({
 }) {
   const [maxDepth, setMaxDepth] = useState(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [exportError, setExportError] = useState("");
   const markmapRef = useRef(null);
+
+  useEffect(() => {
+    setExportError("");
+  }, [seriesMindmap]);
+
+  async function handleExportMindmap() {
+    if (!markmapRef.current) return;
+    setExportError("");
+    try {
+      await exportMindmapAsSVG(markmapRef.current, `series-mindmap-${seriesId}.svg`);
+    } catch (error) {
+      console.error("导出 SVG 失败：", error);
+      setExportError("导出 SVG 失败，请稍后重试。");
+    }
+  }
 
 
   if (seriesMindmapLoading) {
@@ -106,7 +122,7 @@ export function WorkspaceSeriesMindmapView({
         <button type="button" onClick={() => onGenerateSeriesMindmap(maxDepth)} disabled={generatingSeriesMindmap} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-accent/10 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40" title={generatingSeriesMindmap ? "正在重新生成全局思维导图" : "重新生成全局思维导图"} aria-label={generatingSeriesMindmap ? "正在重新生成全局思维导图" : "重新生成全局思维导图"}>
           <RefreshCw size={14} strokeWidth={2} className={generatingSeriesMindmap ? "animate-spin" : ""} />
         </button>
-        <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-accent/10 hover:text-accent" onClick={() => markmapRef.current && exportMindmapAsSVG(markmapRef.current, `series-mindmap-${seriesId}.svg`)} title="导出 SVG" aria-label="导出 SVG"><Download size={14} strokeWidth={2} /></button>
+        <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-accent/10 hover:text-accent" onClick={handleExportMindmap} title="导出 SVG" aria-label="导出 SVG"><Download size={14} strokeWidth={2} /></button>
         <button type="button" onClick={() => setControlsOpen(false)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-faint transition-colors hover:bg-accent/10 hover:text-accent" title="收起导图工具" aria-label="收起导图工具" aria-expanded="true">
           <ChevronUp size={16} />
         </button>
@@ -124,6 +140,11 @@ export function WorkspaceSeriesMindmapView({
       <div className="relative min-h-0 flex-1 w-full overflow-hidden">
         <MindmapCanvas root={seriesMindmap} selectedNodeId={selectedNode?.id ?? null} onSelectNode={onFocusNode} markmapRef={markmapRef} theme={theme} />
         {actionBar}
+        {exportError ? (
+          <div role="alert" className="absolute bottom-3 left-1/2 z-20 -translate-x-1/2 rounded-xl border border-danger-border bg-danger-subtle px-3 py-1.5 text-xs font-medium text-danger shadow-sm">
+            {exportError}
+          </div>
+        ) : null}
       </div>
     </div>
   );
