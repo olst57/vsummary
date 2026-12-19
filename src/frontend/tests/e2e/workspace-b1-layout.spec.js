@@ -606,13 +606,13 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await expect(cmdPaletteBtn).toBeVisible();
   await expect(cmdPaletteBtn).toHaveAttribute("title", "命令面板 (Ctrl+K)");
   await expect(cmdPaletteBtn).toHaveText("");
-  const playerToggleBtn = page.getByRole("button", { name: "隐藏播放器" });
+  const playerToggleBtn = page.getByRole("button", { name: "显示播放器" });
   await expect(playerToggleBtn).toBeVisible();
   await expect(playerToggleBtn).toHaveAttribute("aria-pressed", "true");
   await expect(playerToggleBtn).toHaveAttribute("title", "隐藏播放器 (P)");
   await expect(playerToggleBtn).toHaveText("");
   const badgeOrder = await page.evaluate(() => {
-    const playerBtn = document.querySelector('header button[aria-label="隐藏播放器"]');
+    const playerBtn = document.querySelector('header button[aria-label="显示播放器"]');
     const layoutBtn = document.querySelector('header button[aria-label="面板布局"]');
     const healthBtn = Array.from(document.querySelectorAll("button")).find((node) => node.textContent?.includes("待配置 (3)"));
     const sourceBadge = Array.from(document.querySelectorAll("header *")).find((node) => node.textContent?.trim() === "Source");
@@ -1007,11 +1007,10 @@ test("orthogonal player toggle: auto-pause, hidden shortcuts, narrow keep-alive 
   expect(afterHide.time).toBe(42);
   expect(afterHide.token).toBe("orthogonal-video-alive");
 
-  // 2. While hidden, Space / ArrowRight / Shift+N / Shift+P must NOT trigger playback or switch videos
+  // 2. While hidden, Space / ArrowRight must NOT trigger playback or seek
+  // (Shift+N / Shift+P keep working while hidden and are covered in workspace-menus.spec.js)
   await page.keyboard.press("Space");
   await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("Shift+N");
-  await page.keyboard.press("Shift+P");
   const afterHiddenKeys = await page.evaluate(() => ({
     ...window.__videoStats,
     time: document.querySelector('[data-b1-pane="player"] video')?.currentTime,
@@ -1109,7 +1108,7 @@ test("orthogonal player toggle: auto-pause, hidden shortcuts, narrow keep-alive 
   await page.getByRole("button", { name: "显示播放器" }).click();
   await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
   await expect(playerPane).toBeVisible();
-  await expect(page.getByRole("button", { name: "隐藏播放器" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "显示播放器" })).toHaveAttribute("aria-pressed", "true");
   expect(await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken)).toBe("orthogonal-video-alive");
 
   // Single-pane "P" switches back to content in 1 press without clobbering persisted desktop playerVisible

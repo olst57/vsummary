@@ -42,6 +42,7 @@ export function WorkspaceToolHeader({ meta, onBack, backLabel = "全部工具", 
 export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
   const [open, setOpen] = useState(false);
   const menuRef = useRef(null);
+  const triggerRef = useRef(null);
   const enabledActions = exportActions.filter((action) => action.enabled);
   const disabledReason = exportActions.find((action) => !action.enabled)?.disabledReason ?? "当前内容不可导出";
   const disabled = enabledActions.length === 0;
@@ -52,11 +53,25 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
   useEffect(() => {
     if (!open) return undefined;
     const closeOnEscape = (event) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      // The menu floats above the workspace: consume Escape so lower window
+      // listeners (e.g. ChatDrawer) do not also close, and return focus to the
+      // button that opened it.
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus?.();
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [open]);
+
+  function closeAfterSelection() {
+    setOpen(false);
+    triggerRef.current?.focus?.();
+  }
 
   if (disabled) {
     return (
@@ -78,6 +93,7 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
   return (
     <div ref={menuRef} className="relative shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
@@ -104,7 +120,7 @@ export function WorkspaceExportMenu({ exportActions, buttonLabel = "导出" }) {
                 href={action.href}
                 download
                 role="menuitem"
-                onClick={() => setOpen(false)}
+                onClick={closeAfterSelection}
                 className="flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold text-body transition hover:bg-soft hover:text-strong"
               >
                 <Download size={15} aria-hidden="true" />

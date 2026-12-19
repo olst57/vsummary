@@ -4,7 +4,7 @@ import { Download } from "lucide-react";
 import { DEFAULT_SUBTITLE_STYLE } from "./WorkspaceNativeSubtitleSettings";
 import { WorkspaceSubtitleDisplay } from "./WorkspaceSubtitleDisplay";
 import { useNativeFullscreenSubtitles } from "./useNativeFullscreenSubtitles";
-import { startVideoPlayback, useVideoVolume } from "./workspacePlaybackPreferences";
+import { startVideoPlayback, snapPlaybackRate, useVideoVolume } from "./workspacePlaybackPreferences";
 
 export function WorkspaceVideoPlayer({
   videoSource,
@@ -33,6 +33,9 @@ export function WorkspaceVideoPlayer({
   const lastHandledSeekKeyRef = useRef(null);
   activeRef.current = active;
   const isAudioSource = videoSourceType === "audio";
+  const effectivePlaybackRate = Number.isFinite(playbackRate) && playbackRate > 0
+    ? snapPlaybackRate(playbackRate)
+    : playbackRate;
   useVideoVolume(videoRef, isAudioSource ? null : videoSource, preferenceStorage);
   const nativeFullscreen = useNativeFullscreenSubtitles({
     videoRef,
@@ -51,14 +54,14 @@ export function WorkspaceVideoPlayer({
 
   useLayoutEffect(() => {
     const video = videoRef.current;
-    if (isAudioSource || !video || !Number.isFinite(playbackRate) || playbackRate <= 0) {
+    if (isAudioSource || !video || !Number.isFinite(effectivePlaybackRate) || effectivePlaybackRate <= 0) {
       return;
     }
-    video.defaultPlaybackRate = playbackRate;
-    if (Math.abs(video.playbackRate - playbackRate) > 0.001) {
-      video.playbackRate = playbackRate;
+    video.defaultPlaybackRate = effectivePlaybackRate;
+    if (Math.abs(video.playbackRate - effectivePlaybackRate) > 0.001) {
+      video.playbackRate = effectivePlaybackRate;
     }
-  }, [isAudioSource, playbackRate, videoSource]);
+  }, [isAudioSource, effectivePlaybackRate, videoSource]);
 
   useLayoutEffect(() => () => {
     videoRef.current?.pause();
@@ -69,6 +72,13 @@ export function WorkspaceVideoPlayer({
       videoRef.current.pause();
     }
   }, [active]);
+
+  // Every switch to a source may resume it again, including one already resumed this session.
+  // This must run before the seek effect so a seek request is not skipped by a stale key.
+  useEffect(() => {
+    resumedVideoSourceRef.current = null;
+    lastHandledSeekKeyRef.current = null;
+  }, [videoSource]);
 
   useEffect(() => {
     if (isAudioSource || !playerSeekRequest || !videoRef.current) {
@@ -109,12 +119,6 @@ export function WorkspaceVideoPlayer({
       video.removeEventListener("loadedmetadata", seekTo);
     };
   }, [isAudioSource, playerSeekRequest, videoSource]);
-
-  // Every switch to a source may resume it again, including one already resumed this session.
-  useEffect(() => {
-    resumedVideoSourceRef.current = null;
-    lastHandledSeekKeyRef.current = null;
-  }, [videoSource]);
 
   useEffect(() => {
     if (isAudioSource || !Number.isFinite(resumeSeconds) || resumeSeconds <= 0 || !videoRef.current) {
@@ -164,10 +168,10 @@ export function WorkspaceVideoPlayer({
         }}
         onLoadedMetadata={(event) => {
           const video = event.currentTarget;
-          if (Number.isFinite(playbackRate) && playbackRate > 0) {
-            video.defaultPlaybackRate = playbackRate;
-            if (Math.abs(video.playbackRate - playbackRate) > 0.001) {
-              video.playbackRate = playbackRate;
+          if (Number.isFinite(effectivePlaybackRate) && effectivePlaybackRate > 0) {
+            video.defaultPlaybackRate = effectivePlaybackRate;
+            if (Math.abs(video.playbackRate - effectivePlaybackRate) > 0.001) {
+              video.playbackRate = effectivePlaybackRate;
             }
           }
           const nextDuration = video.duration;
@@ -181,8 +185,17 @@ export function WorkspaceVideoPlayer({
             return;
           }
           const nextRate = video.playbackRate;
-          if (Number.isFinite(nextRate) && nextRate > 0 && Math.abs(nextRate - playbackRate) > 0.001) {
-            onPlaybackRateChange?.(nextRate);
+          if (!Number.isFinite(nextRate) || nextRate <= 0) {
+            return;
+          }
+          const snappedRate = snapPlaybackRate(nextRate);
+          // Native controls can produce rates outside the discrete stops (e.g. 0.25x / 1.75x):
+          // snap the element and report the snapped value so playback and UI stay in sync.
+          if (Math.abs(nextRate - snappedRate) > 0.001) {
+            video.playbackRate = snappedRate;
+          }
+          if (Math.abs(snappedRate - playbackRate) > 0.001) {
+            onPlaybackRateChange?.(snappedRate);
           }
         }}
         onDurationChange={(event) => {

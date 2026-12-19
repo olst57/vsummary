@@ -3,6 +3,7 @@ import { LayoutGroup, motion } from "framer-motion";
 import { Captions, LayoutGrid, PlaySquare, Plus } from "lucide-react";
 
 import { useElementWidth } from "../../../shared/lib/useElementWidth";
+import { isImeComposing } from "../../../shared/lib/isImeComposing";
 import { isSpecialSeries } from "../../model/workspaceControllerConstants";
 import {
   SERIES_TOOL_TILES,
@@ -199,7 +200,7 @@ export function WorkspacePanelToolBar({
   }
 
   function handleTabListKeyDown(event) {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (isImeComposing(event)) return;
     const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
     if (!keys.includes(event.key)) return;
     const enabledKeys = tabItems

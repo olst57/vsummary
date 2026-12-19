@@ -129,6 +129,8 @@ export function WorkspaceNativeSubtitleSettings({
   onFollowOverviewPlaybackChange,
   style,
   onStyleChange,
+  playerVisible = true,
+  anyModalOpen = false,
 }) {
   const [open, setOpen] = useState(false);
   const [panelPosition, setPanelPosition] = useState(null);
@@ -140,6 +142,13 @@ export function WorkspaceNativeSubtitleSettings({
     { id: "color", label: "文字颜色", value: style.color, icon: Type },
     { id: "backgroundColor", label: "背景颜色", value: style.backgroundColor, icon: Palette },
   ];
+
+  useEffect(() => {
+    if (!playerVisible || anyModalOpen) {
+      pointerStartedInsideRef.current = false;
+      setOpen(false);
+    }
+  }, [playerVisible, anyModalOpen]);
 
   useEffect(() => {
     if (!open) {
@@ -232,6 +241,7 @@ export function WorkspaceNativeSubtitleSettings({
         ref={triggerRef}
         type="button"
         aria-label="字幕设置"
+        aria-haspopup="dialog"
         aria-expanded={open}
         title="字幕设置"
         onClick={() => setOpen((current) => !current)}
@@ -250,7 +260,7 @@ export function WorkspaceNativeSubtitleSettings({
               initial={{ opacity: 0, y: panelPosition.bottom != null ? 6 : -6, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1, transition: MOTION_TRANSITIONS.popoverEnter }}
               exit={{ opacity: 0, y: panelPosition.bottom != null ? 4 : -4, scale: 0.97, transition: MOTION_TRANSITIONS.popoverExit }}
-              className={`workspace-elevated-panel fixed z-[70] ${panelPosition.bottom != null ? "origin-bottom-right" : "origin-top-right"} overflow-y-auto rounded-2xl border p-3 text-strong shadow-2xl`}
+              className={`workspace-elevated-panel fixed z-[55] ${panelPosition.bottom != null ? "origin-bottom-right" : "origin-top-right"} overflow-y-auto rounded-2xl border p-3 text-strong shadow-2xl`}
               style={{
                 left: panelPosition.left,
                 width: panelPosition.width,

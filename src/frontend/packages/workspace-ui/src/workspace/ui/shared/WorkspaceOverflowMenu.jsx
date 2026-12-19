@@ -1,10 +1,25 @@
 import { createPortal } from "react-dom";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { MoreHorizontal } from "lucide-react";
 
 import { useOutsidePointerUp } from "../../../shared/lib/useOutsidePointerUp";
 import { MOTION_TRANSITIONS } from "./motionTokens";
+
+const POPOVER_GAP = 8;
+const POPOVER_VIEWPORT_MARGIN = 12;
+const POPOVER_MIN_HEIGHT = 120;
+const HORIZONTAL_MARGIN = 16;
+const FIRST_FOCUSABLE_SELECTOR = [
+  '[role="menuitem"]:not([disabled]):not([aria-disabled="true"])',
+  '[role="option"]:not([disabled]):not([aria-disabled="true"])',
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "a[href]",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
 
 /** A shared overflow menu that escapes scroll containers through a portal. */
 export function WorkspaceOverflowMenu({
@@ -13,6 +28,9 @@ export function WorkspaceOverflowMenu({
   disabled = false,
   label = "更多操作",
   placement = "top",
+  hasPopup = "menu",
+  menuRole,
+  menuLabel,
   menuClassName = "min-w-[148px]",
   triggerContent = null,
   triggerClassName = "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-faint transition-colors hover:bg-soft hover:text-body disabled:cursor-not-allowed disabled:opacity-50",
@@ -21,21 +39,64 @@ export function WorkspaceOverflowMenu({
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
   const [position, setPosition] = useState(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  const skipRestoreFocusRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const didInitialFocusRef = useRef(false);
+  onOpenChangeRef.current = onOpenChange;
 
-  const updatePosition = () => {
+  const setOpen = useCallback((next) => {
+    onOpenChangeRef.current?.(next);
+  }, []);
+
+  const focusTrigger = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger || trigger.disabled) {
+      return;
+    }
+    if (typeof trigger.closest === "function" && trigger.closest("[inert]")) {
+      return;
+    }
+    trigger.focus?.({ preventScroll: true });
+  }, []);
+
+  const updatePosition = useCallback(() => {
     const bounds = triggerRef.current?.getBoundingClientRect();
     const menuBounds = menuRef.current?.getBoundingClientRect();
     if (!bounds || !menuBounds) {
       return;
     }
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const left = Math.max(
+      HORIZONTAL_MARGIN,
+      Math.min(
+        bounds.right - menuBounds.width,
+        viewportWidth - menuBounds.width - HORIZONTAL_MARGIN,
+      ),
+    );
+    if (placement === "top") {
+      setPosition({
+        left,
+        flipped: true,
+        vertical: { bottom: viewportHeight - bounds.top + POPOVER_GAP },
+      });
+      return;
+    }
+    const spaceBelow = viewportHeight - bounds.bottom - POPOVER_GAP - POPOVER_VIEWPORT_MARGIN;
+    const spaceAbove = bounds.top - POPOVER_GAP - POPOVER_VIEWPORT_MARGIN;
+    const neededHeight = menuBounds.height || 0;
+    const openUpward = spaceBelow < neededHeight && spaceAbove > spaceBelow;
+    const available = openUpward ? spaceAbove : spaceBelow;
     setPosition({
-      left: Math.max(16, Math.min(bounds.right - menuBounds.width,
-        window.innerWidth - menuBounds.width - 16)),
-      vertical: placement === "top"
-        ? { bottom: window.innerHeight - bounds.top + 8 }
-        : { top: bounds.bottom + 8 },
+      left,
+      flipped: openUpward,
+      vertical: openUpward
+        ? { bottom: viewportHeight - bounds.top + POPOVER_GAP }
+        : { top: bounds.bottom + POPOVER_GAP },
+      maxHeight: Math.max(POPOVER_MIN_HEIGHT, available),
     });
-  };
+  }, [placement]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -48,9 +109,59 @@ export function WorkspaceOverflowMenu({
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [open, placement]);
+  }, [open, updatePosition]);
 
-  useOutsidePointerUp(open, [triggerRef, menuRef], () => onOpenChange(false));
+  const outsideRefs = useMemo(() => [triggerRef, menuRef], []);
+  const handleOutsidePointerUp = useCallback(() => {
+    skipRestoreFocusRef.current = true;
+    setOpen(false);
+  }, [setOpen]);
+  useOutsidePointerUp(open, outsideRefs, handleOutsidePointerUp);
+
+  // Restore focus to the trigger when the menu closes after a keyboard/selection
+  // interaction; an outside pointer gesture deliberately keeps focus where the
+  // user clicked.
+  useLayoutEffect(() => {
+    if (open) {
+      if (!wasOpenRef.current) {
+        skipRestoreFocusRef.current = false;
+        didInitialFocusRef.current = false;
+      }
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      return;
+    }
+    wasOpenRef.current = false;
+    didInitialFocusRef.current = false;
+    const shouldSkipRestore = skipRestoreFocusRef.current;
+    skipRestoreFocusRef.current = false;
+    if (shouldSkipRestore || typeof document === "undefined") {
+      return;
+    }
+    const activeElement = document.activeElement;
+    const menuNode = menuRef.current;
+    const focusIsInMenu = Boolean(menuNode && activeElement && menuNode.contains(activeElement));
+    if (focusIsInMenu || !activeElement || activeElement === document.body) {
+      focusTrigger();
+    }
+  }, [open, focusTrigger]);
+
+  // Move focus into the menu once it is visible so keyboard users can use its
+  // arrow-key navigation (e.g. handleLayoutMenuKeyDown on the toolbar menu).
+  useLayoutEffect(() => {
+    if (!open || !position || didInitialFocusRef.current) {
+      return;
+    }
+    const menuNode = menuRef.current;
+    if (!menuNode) {
+      return;
+    }
+    didInitialFocusRef.current = true;
+    const firstFocusable = menuNode.querySelector(FIRST_FOCUSABLE_SELECTOR);
+    (firstFocusable ?? menuNode).focus?.({ preventScroll: true });
+  }, [open, position]);
 
   useEffect(() => {
     if (!open) {
@@ -65,15 +176,16 @@ export function WorkspaceOverflowMenu({
       // focus to the button that opened the menu.
       event.preventDefault();
       event.stopPropagation();
-      onOpenChange(false);
-      triggerRef.current?.focus?.();
+      setOpen(false);
+      focusTrigger();
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [open, onOpenChange]);
+  }, [open, setOpen, focusTrigger]);
 
-  const yOffset = placement === "top" ? 6 : -6;
-  const originClass = placement === "top" ? "origin-bottom-right" : "origin-top-right";
+  const opensUpward = position ? position.flipped : placement === "top";
+  const yOffset = opensUpward ? 6 : -6;
+  const originClass = opensUpward ? "origin-bottom-right" : "origin-top-right";
 
   return (
     <>
@@ -81,11 +193,11 @@ export function WorkspaceOverflowMenu({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        onClick={() => onOpenChange(!open)}
+        onClick={() => setOpen(!open)}
         className={triggerClassName}
         title={label}
         aria-label={label}
-        aria-haspopup="menu"
+        aria-haspopup={hasPopup}
         aria-expanded={open}
       >
         {triggerContent ?? <MoreHorizontal size={18} />}
@@ -96,15 +208,19 @@ export function WorkspaceOverflowMenu({
             <motion.div
               key="workspace-overflow-menu"
               ref={menuRef}
+              role={menuRole}
+              aria-label={menuLabel}
+              tabIndex={-1}
               initial={{ opacity: 0, y: yOffset, scale: 0.96 }}
               animate={position
                 ? { opacity: 1, y: 0, scale: 1, transition: MOTION_TRANSITIONS.popoverEnter }
                 : { opacity: 0, y: yOffset, scale: 0.96 }}
-              exit={{ opacity: 0, y: placement === "top" ? 4 : -4, scale: 0.97, transition: MOTION_TRANSITIONS.popoverExit }}
-              className={`fixed z-[70] ${originClass} ${menuClassName} rounded-2xl border border-line bg-surface p-1 shadow-xl`}
+              exit={{ opacity: 0, y: opensUpward ? 4 : -4, scale: 0.97, transition: MOTION_TRANSITIONS.popoverExit }}
+              className={`fixed z-[55] ${originClass} ${position?.maxHeight != null ? "overflow-y-auto" : ""} ${menuClassName} rounded-2xl border border-line bg-surface p-1 shadow-xl`}
               style={{
                 left: position?.left,
                 ...position?.vertical,
+                ...(position?.maxHeight != null ? { maxHeight: position.maxHeight } : {}),
                 maxWidth: "calc(100vw - 32px)",
                 visibility: position ? "visible" : "hidden",
               }}

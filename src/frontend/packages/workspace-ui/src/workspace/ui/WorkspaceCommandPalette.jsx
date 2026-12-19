@@ -22,6 +22,7 @@ import {
 
 import { useWorkspaceRuntime } from "../../runtime/WorkspaceProvider";
 import { formatTimestamp } from "../../shared/lib/time";
+import { isImeComposing } from "../../shared/lib/isImeComposing";
 import { useFocusTrap } from "../../shared/lib/useFocusTrap";
 import { isSpecialSeries } from "../model/workspaceControllerConstants";
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
@@ -368,7 +369,7 @@ export function WorkspaceCommandPalette({
   }
 
   function handleKeyDown(event) {
-    if (event.isComposing || event.keyCode === 229) {
+    if (isImeComposing(event)) {
       return;
     }
     if (event.key === "Escape") {

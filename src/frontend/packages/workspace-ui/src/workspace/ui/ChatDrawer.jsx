@@ -1,15 +1,22 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Sparkles, X } from "lucide-react";
 
+import { isImeComposing } from "../../shared/lib/isImeComposing";
+import { clampChatDrawerWidth, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
 import { WorkspaceChatPanel, WorkspaceChatSessionManager } from "./WorkspaceChatPanel";
 
 export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = false, escapeDisabled = false, ...chatPanelProps }) {
+  const resizeCleanupRef = useRef(null);
+
   useEffect(() => {
     if (!isOpen) {
       return undefined;
     }
     function handleKey(event) {
+      if (isImeComposing(event)) {
+        return;
+      }
       if (event.key !== "Escape" || event.defaultPrevented || escapeDisabled) {
         return;
       }
@@ -23,9 +30,24 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
     return () => window.removeEventListener("keydown", handleKey);
   }, [isOpen, onClose, escapeDisabled]);
 
+  useEffect(() => {
+    if (!isOpen) {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    }
+  }, [isOpen]);
+
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
+  }, []);
+
   function beginResize(startEvent) {
     startEvent.preventDefault();
     startEvent.stopPropagation();
+    // Starting a new drag must not leak the previous drag's listeners or body styles.
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
     const startX = startEvent.clientX;
     const startWidth = width;
 
@@ -33,28 +55,67 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
       onWidthChange(startWidth + startX - event.clientX);
     }
 
-    function handlePointerUp() {
+    function cleanupResize() {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("blur", handlePointerUp);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+      if (resizeCleanupRef.current === cleanupResize) {
+        resizeCleanupRef.current = null;
+      }
     }
 
+    function handlePointerUp() {
+      cleanupResize();
+    }
+
+    resizeCleanupRef.current = cleanupResize;
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
     window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp, { once: true });
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    window.addEventListener("blur", handlePointerUp);
   }
 
   function handleResizeKeyDown(event) {
+    if (isImeComposing(event)) {
+      return;
+    }
     if (event.key === "ArrowLeft") {
       event.preventDefault();
       onWidthChange(width + 32);
     } else if (event.key === "ArrowRight") {
       event.preventDefault();
       onWidthChange(width - 32);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      onWidthChange(WORKSPACE_LAYOUT_LIMITS.chatDrawerMinWidth);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      const viewportWidth = typeof window !== "undefined"
+        ? window.innerWidth
+        : WORKSPACE_LAYOUT_LIMITS.chatDrawerMaxWidth;
+      const maxWidth = Math.floor(clampChatDrawerWidth({
+        proposedWidth: WORKSPACE_LAYOUT_LIMITS.chatDrawerMaxWidth,
+        viewportWidth,
+      }));
+      onWidthChange(maxWidth);
     }
   }
+
+  const viewportWidth = typeof window !== "undefined"
+    ? window.innerWidth
+    : WORKSPACE_LAYOUT_LIMITS.chatDrawerMaxWidth;
+  const minDrawerWidth = WORKSPACE_LAYOUT_LIMITS.chatDrawerMinWidth;
+  const maxDrawerWidth = Math.floor(clampChatDrawerWidth({
+    proposedWidth: WORKSPACE_LAYOUT_LIMITS.chatDrawerMaxWidth,
+    viewportWidth,
+  }));
+  const numericWidth = Number.isFinite(width) ? width : WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth;
+  const ariaDrawerWidth = Math.min(Math.max(numericWidth, minDrawerWidth), maxDrawerWidth);
 
   const contextLabel = chatPanelProps.selectedContextType === "series"
     ? chatPanelProps.activeSeries?.title
@@ -89,6 +150,9 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
                 tabIndex={0}
                 aria-orientation="vertical"
                 aria-label="调整分析助手宽度"
+                aria-valuenow={ariaDrawerWidth}
+                aria-valuemin={minDrawerWidth}
+                aria-valuemax={maxDrawerWidth}
                 onPointerDown={beginResize}
                 onKeyDown={handleResizeKeyDown}
                 className="group absolute -left-2 top-0 z-10 flex h-full w-4 cursor-col-resize touch-none items-center justify-center outline-none"

@@ -245,4 +245,123 @@ describe("WorkspaceVideoPlayer", () => {
       playSpy.mockRestore();
     }
   });
+
+  it("clears the handled seek key before applying the same request to a new video source", () => {
+    const playMock = vi.fn(() => Promise.resolve());
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(playMock);
+
+    try {
+      const seekRequest = {
+        seconds: 27,
+        endSeconds: 33,
+        query: "",
+        matchedText: "",
+        chapterTitle: "Chapter 2",
+        requestId: "repeat-request-1",
+      };
+      const { rerender, container } = render(
+        <WorkspaceVideoPlayer videoSource="/api/videos/s1/v1/preview" playerSeekRequest={null} />,
+      );
+      const firstVideo = container.querySelector("video");
+      Object.defineProperty(firstVideo, "readyState", { value: 1, configurable: true });
+      Object.defineProperty(firstVideo, "duration", { value: 60, configurable: true });
+
+      rerender(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v1/preview"
+          playerSeekRequest={seekRequest}
+        />,
+      );
+      expect(firstVideo.currentTime).toBe(27);
+
+      // A new request object with the same id on the same source is still deduplicated.
+      firstVideo.currentTime = 5;
+      rerender(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v1/preview"
+          playerSeekRequest={{ ...seekRequest }}
+        />,
+      );
+      expect(firstVideo.currentTime).toBe(5);
+
+      // The same request id arriving on a new source must be applied again. The source-reset
+      // effect has to clear the handled key before the seek effect runs.
+      rerender(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v2/preview"
+          playerSeekRequest={seekRequest}
+        />,
+      );
+      const secondVideo = container.querySelector("video");
+      expect(secondVideo).not.toBe(firstVideo);
+      Object.defineProperty(secondVideo, "readyState", { value: 1, configurable: true });
+      Object.defineProperty(secondVideo, "duration", { value: 60, configurable: true });
+      fireEvent.loadedMetadata(secondVideo);
+
+      expect(secondVideo.currentTime).toBe(27);
+      expect(playMock).toHaveBeenCalled();
+    } finally {
+      playSpy.mockRestore();
+    }
+  });
+
+  it("snaps non-standard playbackRate props onto discrete stops", () => {
+    const { container, rerender } = render(
+      <WorkspaceVideoPlayer videoSource="/api/videos/s1/v1/preview" playbackRate={1.75} />,
+    );
+    const video = container.querySelector("video");
+    expect(video.defaultPlaybackRate).toBeCloseTo(1.5);
+    expect(video.playbackRate).toBeCloseTo(1.5);
+
+    rerender(
+      <WorkspaceVideoPlayer videoSource="/api/videos/s1/v1/preview" playbackRate={0.25} />,
+    );
+    expect(video.defaultPlaybackRate).toBeCloseTo(0.5);
+    expect(video.playbackRate).toBeCloseTo(0.5);
+  });
+
+  it("snaps native rate changes and reports the snapped rate only when it differs from the prop", () => {
+    const onPlaybackRateChange = vi.fn();
+    const { container, rerender } = render(
+      <WorkspaceVideoPlayer
+        videoSource="/api/videos/s1/v1/preview"
+        playbackRate={1}
+        onPlaybackRateChange={onPlaybackRateChange}
+      />,
+    );
+    const video = container.querySelector("video");
+    Object.defineProperty(video, "readyState", { value: 1, configurable: true });
+
+    video.playbackRate = 1.75;
+    fireEvent(video, new Event("ratechange"));
+    expect(video.playbackRate).toBeCloseTo(1.5);
+    expect(onPlaybackRateChange).toHaveBeenLastCalledWith(1.5);
+
+    onPlaybackRateChange.mockClear();
+    video.playbackRate = 0.25;
+    fireEvent(video, new Event("ratechange"));
+    expect(video.playbackRate).toBeCloseTo(0.5);
+    expect(onPlaybackRateChange).toHaveBeenLastCalledWith(0.5);
+
+    // Once the prop already matches the snapped native rate, no redundant callback is emitted.
+    rerender(
+      <WorkspaceVideoPlayer
+        videoSource="/api/videos/s1/v1/preview"
+        playbackRate={1.5}
+        onPlaybackRateChange={onPlaybackRateChange}
+      />,
+    );
+    onPlaybackRateChange.mockClear();
+    video.playbackRate = 1.75;
+    fireEvent(video, new Event("ratechange"));
+    expect(video.playbackRate).toBeCloseTo(1.5);
+    expect(onPlaybackRateChange).not.toHaveBeenCalled();
+
+    // Rate-change events fired before metadata is ready are ignored.
+    Object.defineProperty(video, "readyState", { value: 0, configurable: true });
+    video.playbackRate = 1.75;
+    fireEvent(video, new Event("ratechange"));
+    expect(video.playbackRate).toBeCloseTo(1.75);
+    expect(onPlaybackRateChange).not.toHaveBeenCalled();
+  });
 });

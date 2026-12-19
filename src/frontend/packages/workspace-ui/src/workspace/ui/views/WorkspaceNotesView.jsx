@@ -23,10 +23,20 @@ export function formatNoteTimestamp(value) {
 
 function NoteListItem({ note, onOpen }) {
   const pending = note.pending === true;
+  function handleKeyDown(event) {
+    if (pending) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onOpen(note);
+    }
+  }
   return (
     <article
+      role={pending ? undefined : "button"}
+      tabIndex={pending ? undefined : 0}
       onClick={pending ? undefined : () => onOpen(note)}
-      className={`group rounded-2xl border border-line/60 bg-surface p-5 transition-all ${
+      onKeyDown={pending ? undefined : handleKeyDown}
+      className={`group rounded-2xl border border-line/60 bg-surface p-5 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
         pending
           ? "cursor-default"
           : "cursor-pointer hover:border-accent/40 hover:shadow-md hover:shadow-accent/5 dark:hover:border-accent/40"
@@ -214,12 +224,14 @@ export function WorkspaceNotesView({
             {isEditing ? (
               <>
                 <button
+                  type="button"
                   onClick={handleCancelEdit}
                   className="rounded-full border border-line px-4 py-1.5 text-xs font-bold text-subtle transition hover:bg-muted"
                 >
                   取消
                 </button>
                 <button
+                  type="button"
                   onClick={handleSaveEdit}
                   disabled={savingNote || !editingTitle.trim() || !editingContent.trim()}
                   className="rounded-full bg-inverse px-4 py-1.5 text-xs font-bold text-on-accent transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
@@ -230,6 +242,7 @@ export function WorkspaceNotesView({
             ) : (
               <>
                 <button
+                  type="button"
                   onClick={handleStartEdit}
                   className="flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-soft hover:text-strong"
                   title="编辑"
@@ -237,6 +250,7 @@ export function WorkspaceNotesView({
                   <PencilLine size={15} />
                 </button>
                 <button
+                  type="button"
                   onClick={() => handleDeleteNote(selectedNote.id)}
                   disabled={savingNote}
                   aria-label="删除笔记"

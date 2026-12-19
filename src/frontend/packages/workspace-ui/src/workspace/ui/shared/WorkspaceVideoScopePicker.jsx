@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ListFilter, Search } from "lucide-react";
+import { isImeComposing } from "../../../shared/lib/isImeComposing";
 import { useOutsidePointerUp } from "../../../shared/lib/useOutsidePointerUp";
 
 const SEARCHABLE_THRESHOLD = 8;
@@ -66,6 +67,9 @@ function ScopePicker({ videos, value, onChange, searchable, allLabel }) {
   }
 
   function handleKeyDown(event) {
+    if (isImeComposing(event)) {
+      return;
+    }
     if (event.key === "Escape") {
       setOpen(false);
       return;

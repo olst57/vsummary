@@ -17,6 +17,7 @@ import {
   BarChart3,
 } from "lucide-react";
 
+import { isImeComposing } from "../../shared/lib/isImeComposing";
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { WorkspaceOverflowMenu } from "./shared/WorkspaceOverflowMenu";
 
@@ -61,7 +62,7 @@ function LayoutPresetThumbnail({ preset, active }) {
 }
 
 function handleLayoutMenuKeyDown(event) {
-  if (event.isComposing || event.keyCode === 229) {
+  if (isImeComposing(event)) {
     return;
   }
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
@@ -104,6 +105,7 @@ export function WorkspaceToolbar({
   chatDrawerOpen = false,
   onOpenCommandPalette = null,
   onOpenUsagePage,
+  anyModalOpen = false,
   playerVisible = true,
   onTogglePlayer = null,
   activeLayoutPreset = "custom",
@@ -125,6 +127,11 @@ export function WorkspaceToolbar({
       setLayoutMenuOpen(false);
     }
   }, [hasLayoutActions]);
+  useEffect(() => {
+    if (anyModalOpen) {
+      setLayoutMenuOpen(false);
+    }
+  }, [anyModalOpen]);
   const seriesVideos = activeSeries?.videos ?? [];
   const activeVideoIndex = activeVideo ? seriesVideos.findIndex((item) => item.id === activeVideo.id) : -1;
   const scopeTitle = activeVideo ? activeVideo.title : "整个系列";
@@ -199,7 +206,7 @@ export function WorkspaceToolbar({
             type="button"
             onClick={onTogglePlayer}
             aria-pressed={playerVisible}
-            aria-label={playerVisible ? "隐藏播放器" : "显示播放器"}
+            aria-label="显示播放器"
             title={playerVisible ? "隐藏播放器 (P)" : "显示播放器 (P)"}
             className={`inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 sm:h-7 sm:w-7 ${
               playerVisible

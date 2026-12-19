@@ -14,6 +14,7 @@ import {
   isB1DualPaneLayout,
   loadWorkspaceLayout,
   migrateLegacyWorkspaceLayout,
+  persistWorkspaceLayout,
   resolveEffectivePlayerWidth,
 } from "../../../packages/workspace-ui/src/workspace/ui/workspaceLayout.js";
 
@@ -369,4 +370,136 @@ test("orthogonal playerVisible and pure-content dual-pane presets preserve ancho
     tools: ["ai-summary", "notes"],
     splitPercentages: [55, 45],
   });
+});
+
+test("on-demand defaultPlayerVisible starts hidden while keeping the anchored preview layout", () => {
+  const loaded = loadWorkspaceLayout("video", createMemoryStorage(), { defaultPlayerVisible: false });
+  assert.equal(loaded.version, 3);
+  assert.equal(loaded.playerVisible, false);
+  assert.equal(isB1DualPaneLayout(loaded.studioLayout, loaded.panelTools, "video", true), true);
+  assert.deepEqual(loaded.studioLayout, {
+    type: "split",
+    direction: "row",
+    children: ["preview::default", "ai-summary::default"],
+  });
+
+  const corrupt = loadWorkspaceLayout(
+    "video",
+    createMemoryStorage({ [`${WORKSPACE_LAYOUT_STORAGE_KEY}:video`]: "{broken json" }),
+    { defaultPlayerVisible: false },
+  );
+  assert.equal(corrupt.playerVisible, false);
+  assert.deepEqual(corrupt.studioLayout.children, ["preview::default", "ai-summary::default"]);
+
+  const series = loadWorkspaceLayout("series", createMemoryStorage(), { defaultPlayerVisible: false });
+  assert.equal(series.playerVisible, true);
+});
+
+test("stored explicit playerVisible wins over defaultPlayerVisible while omitted inherits it", () => {
+  const base = {
+    version: 3,
+    sidebarWidth: 320,
+    playerWidth: 440,
+    playerWidthCustomized: true,
+    studioLayout: {
+      type: "split",
+      direction: "row",
+      children: ["preview::default", "ai-summary::default"],
+    },
+    panelTools: {},
+  };
+  const storeWith = (layout) => createMemoryStorage({
+    [`${WORKSPACE_LAYOUT_STORAGE_KEY}:video`]: JSON.stringify(layout),
+  });
+
+  const omittedUnderOnDemand = loadWorkspaceLayout("video", storeWith(base), { defaultPlayerVisible: false });
+  assert.equal(omittedUnderOnDemand.playerVisible, false);
+  const omittedByDefault = loadWorkspaceLayout("video", storeWith(base));
+  assert.equal(omittedByDefault.playerVisible, true);
+  const explicitTrue = loadWorkspaceLayout(
+    "video",
+    storeWith({ ...base, playerVisible: true, playerVisibleExplicit: true }),
+    { defaultPlayerVisible: false },
+  );
+  assert.equal(explicitTrue.playerVisible, true);
+  // Pre-marker layouts always stored the auto-persisted default `true`; on-demand
+  // hosts must keep them hidden unless the explicit marker is present.
+  const legacyTrueUnderOnDemand = loadWorkspaceLayout(
+    "video",
+    storeWith({ ...base, playerVisible: true }),
+    { defaultPlayerVisible: false },
+  );
+  assert.equal(legacyTrueUnderOnDemand.playerVisible, false);
+  const explicitFalse = loadWorkspaceLayout("video", storeWith({ ...base, playerVisible: false }));
+  assert.equal(explicitFalse.playerVisible, false);
+  const explicitFalseUnderOnDemand = loadWorkspaceLayout(
+    "video",
+    storeWith({ ...base, playerVisible: false }),
+    { defaultPlayerVisible: false },
+  );
+  assert.equal(explicitFalseUnderOnDemand.playerVisible, false);
+
+  const migratedLegacy = loadWorkspaceLayout(
+    "video",
+    storeWith({ version: 2, sidebarWidth: 310, studioLayout: "studio::default", panelTools: {} }),
+    { defaultPlayerVisible: false },
+  );
+  assert.equal(migratedLegacy.version, 3);
+  assert.equal(migratedLegacy.sidebarWidth, 310);
+  assert.equal(migratedLegacy.playerVisible, false);
+  assert.deepEqual(migratedLegacy.studioLayout.children, ["preview::default", "ai-summary::default"]);
+});
+
+test("upgrades a baseline auto-persisted default layout to hidden on-demand while honoring a later explicit show", () => {
+  const baselineDefault = {
+    version: 3,
+    sidebarWidth: 320,
+    playerWidth: 424,
+    playerWidthCustomized: false,
+    playerVisible: true,
+    rememberedContentDualPane: null,
+    studioLayout: {
+      type: "split",
+      direction: "row",
+      children: ["preview::default", "ai-summary::default"],
+    },
+    panelTools: {},
+    chatDrawerWidth: 480,
+  };
+  const storeWith = (layout) => createMemoryStorage({
+    [`${WORKSPACE_LAYOUT_STORAGE_KEY}:video`]: JSON.stringify(layout),
+  });
+
+  const upgraded = loadWorkspaceLayout("video", storeWith(baselineDefault), { defaultPlayerVisible: false });
+  assert.equal(upgraded.playerVisible, false);
+  assert.equal(upgraded.playerVisibleExplicit, false);
+  assert.equal(detectActiveLayoutPreset(upgraded, "video", true), "focus-single");
+  assert.deepEqual(upgraded.studioLayout.children, ["preview::default", "ai-summary::default"]);
+  // Without on-demand, the stored default stays visible for existing default hosts.
+  const standardHost = loadWorkspaceLayout("video", storeWith(baselineDefault));
+  assert.equal(standardHost.playerVisible, true);
+
+  // A post-fix explicit show (same v3 JSON plus the marker) is remembered on reload.
+  const shown = loadWorkspaceLayout(
+    "video",
+    storeWith({ ...baselineDefault, playerVisibleExplicit: true }),
+    { defaultPlayerVisible: false },
+  );
+  assert.equal(shown.playerVisible, true);
+  assert.equal(shown.playerVisibleExplicit, true);
+});
+
+test("persistWorkspaceLayout writes scoped JSON and swallows storage failures", () => {
+  const storage = createMemoryStorage();
+  const layout = { version: 3, sidebarWidth: 333 };
+  persistWorkspaceLayout(layout, "video", storage);
+  assert.deepEqual(JSON.parse(storage.getItem(`${WORKSPACE_LAYOUT_STORAGE_KEY}:video`)), layout);
+
+  const failingStorage = {
+    setItem() {
+      throw new Error("QuotaExceededError");
+    },
+  };
+  assert.doesNotThrow(() => persistWorkspaceLayout(layout, "video", failingStorage));
+  assert.doesNotThrow(() => persistWorkspaceLayout(layout, "video", null));
 });

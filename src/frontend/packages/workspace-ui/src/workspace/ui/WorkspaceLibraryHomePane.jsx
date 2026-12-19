@@ -31,6 +31,8 @@ function useActiveVideoJobs(enabled, onRefresh, library, liveJobs = null, liveJo
     }
     let cancelled = false;
     let timer = null;
+    let inFlight = false;
+    let rerunRequested = false;
     let previous = new Set();
     let refreshedUnknownJobIds = new Set();
     let refreshInFlight = false;
@@ -50,6 +52,12 @@ function useActiveVideoJobs(enabled, onRefresh, library, liveJobs = null, liveJo
         });
     };
     const tick = async () => {
+      if (cancelled) return;
+      if (inFlight) {
+        rerunRequested = true;
+        return;
+      }
+      inFlight = true;
       // Local hosts run next to the backend and use this list to notice another
       // window starting a job; remote hosts keep the cheaper idle cadence.
       let delay = host.features?.liveLibrarySync === true ? 5000 : 20000;
@@ -91,13 +99,45 @@ function useActiveVideoJobs(enabled, onRefresh, library, liveJobs = null, liveJo
         }
       } catch {
         delay = 30000;
+      } finally {
+        inFlight = false;
+        if (!cancelled) {
+          if (rerunRequested) {
+            rerunRequested = false;
+            void tick();
+          } else {
+            timer = setTimeout(tick, delay);
+          }
+        }
       }
-      if (!cancelled) timer = setTimeout(tick, delay);
     };
+    const refreshOnFocus = () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      if (timer != null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      void tick();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", refreshOnFocus);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", refreshOnFocus);
+    }
     tick();
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", refreshOnFocus);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", refreshOnFocus);
+      }
     };
   }, [api, enabled, host, liveJobsConnected]);
   if (liveJobsConnected) {

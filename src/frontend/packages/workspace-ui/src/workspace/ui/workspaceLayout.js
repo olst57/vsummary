@@ -35,8 +35,9 @@ export const STUDIO_PANEL_TYPES = new Set([
   "studio", "preview", "overview", "ai-summary", "mindmap", "knowledge-cards", "study-plan", "courseware", "notes", "ai-chat", "series-overview", "series-mindmap", "series-notes", "series-study-plan",
 ]);
 
-export function loadWorkspaceLayout(scope = "video", storage = typeof window !== "undefined" ? window.localStorage : null) {
-  const defaults = createDefaultWorkspaceLayout(scope);
+export function loadWorkspaceLayout(scope = "video", storage = typeof window !== "undefined" ? window.localStorage : null, options = {}) {
+  const defaultOptions = { defaultPlayerVisible: options?.defaultPlayerVisible !== false };
+  const defaults = createDefaultWorkspaceLayout(scope, defaultOptions);
   if (!storage) {
     return defaults;
   }
@@ -50,7 +51,7 @@ export function loadWorkspaceLayout(scope = "video", storage = typeof window !==
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return defaults;
     }
-    const migrated = migrateLegacyWorkspaceLayout(parsed, scope);
+    const migrated = migrateLegacyWorkspaceLayout(parsed, scope, defaultOptions);
     // A layout that is still exactly an old default was never customised, so swap it for the
     // current default (phones: one pane; series: the overview). Custom arrangements are kept.
     if ((matchesNarrowViewport() || scope === "series") && isLegacyDefaultLayout(migrated, scope)) {
@@ -60,7 +61,7 @@ export function loadWorkspaceLayout(scope = "video", storage = typeof window !==
         chatDrawerWidth: normalizeDimension(migrated?.chatDrawerWidth, defaults.chatDrawerWidth),
       };
     }
-    return normalizeWorkspaceLayout(migrated, scope);
+    return normalizeWorkspaceLayout(migrated, scope, defaultOptions);
   } catch {
     return defaults;
   }
@@ -70,7 +71,11 @@ export function persistWorkspaceLayout(layout, scope = "video", storage = typeof
   if (!storage) {
     return;
   }
-  storage.setItem(`${WORKSPACE_LAYOUT_STORAGE_KEY}:${scope}`, JSON.stringify(layout));
+  try {
+    storage.setItem(`${WORKSPACE_LAYOUT_STORAGE_KEY}:${scope}`, JSON.stringify(layout));
+  } catch {
+    // Persistence is best-effort: storage may be disabled, unavailable, or full.
+  }
 }
 
 export function clampSidebarWidth({ proposedWidth, containerWidth, hasRightPane }) {
@@ -149,6 +154,7 @@ export function createB1DefaultLayout(prevLayout = null) {
     playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
     playerWidthCustomized: false,
     playerVisible: true,
+    playerVisibleExplicit: false,
     rememberedContentDualPane: normalizeRememberedContentDualPane(prevLayout?.rememberedContentDualPane),
     studioLayout: createBalancedStudioLayout(DEFAULT_STUDIO_PANELS),
     panelTools: {},
@@ -178,6 +184,7 @@ export function createPureContentDualPaneLayout(prevLayout = null, options = {})
     playerWidth: normalizePlayerWidth(prevLayout?.playerWidth, WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth),
     playerWidthCustomized: Boolean(prevLayout?.playerWidthCustomized),
     playerVisible: false,
+    playerVisibleExplicit: false,
     rememberedContentDualPane: {
       tools: resolvedTools,
       ...(splitPercentages ? { splitPercentages } : {}),
@@ -218,6 +225,7 @@ export function createFocusSinglePaneLayout(prevLayout = null, options = {}) {
     playerWidth: normalizePlayerWidth(prevLayout?.playerWidth, WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth),
     playerWidthCustomized: Boolean(prevLayout?.playerWidthCustomized),
     playerVisible: false,
+    playerVisibleExplicit: false,
     rememberedContentDualPane: normalizeRememberedContentDualPane(prevLayout?.rememberedContentDualPane),
     studioLayout: createBalancedStudioLayout(["preview::default", contentPanelId]),
     panelTools: toolId === "ai-summary" ? {} : { [contentPanelId]: toolId },
@@ -272,7 +280,7 @@ export function detectActiveLayoutPreset(layout, scope = "video", mediaPreviewEn
   return "custom";
 }
 
-export function migrateLegacyWorkspaceLayout(raw, scope = "video") {
+export function migrateLegacyWorkspaceLayout(raw, scope = "video", options = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return raw;
   }
@@ -286,7 +294,7 @@ export function migrateLegacyWorkspaceLayout(raw, scope = "video") {
 
   if (isLegacyDefaultLayout({ ...raw, studioLayout: rawLayout, panelTools: basePanelTools }, scope)) {
     return {
-      ...createDefaultWorkspaceLayout(scope),
+      ...createDefaultWorkspaceLayout(scope, options),
       sidebarWidth: normalizeDimension(raw.sidebarWidth, WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth),
       chatDrawerWidth: normalizeDimension(raw.chatDrawerWidth, WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth),
     };
@@ -380,6 +388,9 @@ export function isPanelAllowedForScope(type, scope) {
 }
 
 function isLegacyDefaultLayout(value, scope) {
+  if (value?.playerVisible === false || value?.playerVisibleExplicit === true || value?.playerWidthCustomized === true || value?.rememberedContentDualPane != null) {
+    return false;
+  }
   if (value?.panelTools && Object.keys(value.panelTools).length) {
     return false;
   }
@@ -409,9 +420,12 @@ function isLegacyDefaultLayout(value, scope) {
     ids.length === legacy.length && ids.every((id, index) => id === legacy[index]));
 }
 
-function createDefaultWorkspaceLayout(scope) {
+function createDefaultWorkspaceLayout(scope, options = {}) {
   // One pane on phones: the split layouts were designed for a desktop-width editor.
-  const panels = matchesNarrowViewport()
+  // On-demand hosts are the exception: they keep the anchored preview + content
+  // layout so the hidden player column (and its Shift+P/N shortcuts) stays mounted.
+  const onDemandVideo = scope === "video" && options.defaultPlayerVisible === false;
+  const panels = matchesNarrowViewport() && !onDemandVideo
     ? (scope === "series" ? ["series-overview::default"] : ["ai-summary::default"])
     : (scope === "series" ? DEFAULT_SERIES_STUDIO_PANELS : DEFAULT_STUDIO_PANELS);
   return {
@@ -419,7 +433,8 @@ function createDefaultWorkspaceLayout(scope) {
     sidebarWidth: WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
     playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
     playerWidthCustomized: false,
-    playerVisible: true,
+    playerVisible: scope === "video" ? options.defaultPlayerVisible !== false : true,
+    playerVisibleExplicit: false,
     rememberedContentDualPane: null,
     studioLayout: createBalancedStudioLayout(panels),
     panelTools: {},
@@ -427,8 +442,8 @@ function createDefaultWorkspaceLayout(scope) {
   };
 }
 
-function normalizeWorkspaceLayout(value, scope) {
-  const defaults = createDefaultWorkspaceLayout(scope);
+function normalizeWorkspaceLayout(value, scope, options = {}) {
+  const defaults = createDefaultWorkspaceLayout(scope, options);
   const panelTools = normalizePanelTools(value?.panelTools);
   const legacyPanels = normalizeLegacyPanels(value?.studioPanels, scope, panelTools);
   const studioLayout = normalizeStudioLayout(
@@ -437,13 +452,25 @@ function normalizeWorkspaceLayout(value, scope) {
     panelTools,
   ) ?? defaults.studioLayout;
   const panelIds = new Set(getStudioPanelIds(studioLayout));
+  const playerVisibleExplicit = scope === "video" && value?.playerVisibleExplicit === true;
+  // Layouts persisted before explicit tracking existed always stored playerVisible:true
+  // from the default, so on-demand hosts must not treat a stored true (without the
+  // explicit marker) as a user request to show the player.
+  const playerVisible = scope !== "video"
+    ? true
+    : value?.playerVisible === false
+      ? false
+      : playerVisibleExplicit
+        ? true
+        : options.defaultPlayerVisible !== false;
 
   return {
     version: 3,
     sidebarWidth: normalizeDimension(value?.sidebarWidth, defaults.sidebarWidth),
     playerWidth: normalizePlayerWidth(value?.playerWidth, defaults.playerWidth),
     playerWidthCustomized: Boolean(value?.playerWidthCustomized),
-    playerVisible: scope === "video" ? value?.playerVisible !== false : true,
+    playerVisible,
+    playerVisibleExplicit,
     rememberedContentDualPane: scope === "video"
       ? normalizeRememberedContentDualPane(value?.rememberedContentDualPane)
       : null,

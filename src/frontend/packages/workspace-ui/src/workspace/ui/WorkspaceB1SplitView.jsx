@@ -35,15 +35,30 @@ export function WorkspaceB1SplitView({
   const activePane = controlledActivePane ?? uncontrolledActivePane;
   const setActivePane = onActivePaneChange ?? setUncontrolledActivePane;
   const adoptedRatioRef = useRef(null);
+  const resizeCleanupRef = useRef(null);
+  // Seed with the mount-time key so mounting with an existing reveal request does not switch
+  // panes unexpectedly; only a newly arriving reveal key may activate the player pane.
+  const lastHandledRevealKeyRef = useRef(revealSeekRequestKey);
 
   const mainWidth = measuredMainWidth ?? (typeof window !== "undefined" ? window.innerWidth : 1094);
   const isSinglePaneMode = narrow || mainWidth < WORKSPACE_LAYOUT_LIMITS.b1DualPaneMinMainWidth;
 
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
+  }, []);
+
   useEffect(() => {
-    if (revealSeekRequestKey) {
-      setActivePane("player");
+    if (!revealSeekRequestKey) {
+      lastHandledRevealKeyRef.current = null;
+      return;
     }
-  }, [revealSeekRequestKey, setActivePane]);
+    if (!playerVisible || lastHandledRevealKeyRef.current === revealSeekRequestKey) {
+      return;
+    }
+    lastHandledRevealKeyRef.current = revealSeekRequestKey;
+    setActivePane("player");
+  }, [revealSeekRequestKey, playerVisible, setActivePane]);
 
   useEffect(() => {
     if (
@@ -92,6 +107,10 @@ export function WorkspaceB1SplitView({
     startEvent.preventDefault();
     startEvent.stopPropagation();
 
+    // Starting a new drag must not leak the previous drag's listeners or body styles.
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
+
     const separatorEl = startEvent.currentTarget;
     const pointerId = startEvent.pointerId;
     try {
@@ -113,7 +132,7 @@ export function WorkspaceB1SplitView({
       onPlayerWidthChange?.(nextWidth, currentMainWidth);
     }
 
-    function finishResize() {
+    function cleanupResize() {
       try {
         if (separatorEl?.hasPointerCapture?.(pointerId)) {
           separatorEl.releasePointerCapture(pointerId);
@@ -122,20 +141,29 @@ export function WorkspaceB1SplitView({
         // Ignore release errors if element unmounted.
       }
       window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", finishResize);
-      window.removeEventListener("pointercancel", finishResize);
-      window.removeEventListener("blur", finishResize);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("blur", handlePointerUp);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+      if (resizeCleanupRef.current === cleanupResize) {
+        resizeCleanupRef.current = null;
+      }
+    }
+
+    function handlePointerUp() {
+      cleanupResize();
       setIsResizing(false);
     }
+
+    resizeCleanupRef.current = cleanupResize;
 
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
     window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", finishResize);
-    window.addEventListener("pointercancel", finishResize);
-    window.addEventListener("blur", finishResize);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    window.addEventListener("blur", handlePointerUp);
   }
 
   function handlePlayerResizeKeyDown(event) {
@@ -178,6 +206,16 @@ export function WorkspaceB1SplitView({
   const showPlayerPane = isSinglePaneMode ? (playerVisible && activePane === "player") : playerVisible;
   const showContentPane = isSinglePaneMode ? !showPlayerPane : true;
   const singlePaneActiveTab = showPlayerPane ? "player" : "content";
+
+  // If the player pane disappears mid-drag (e.g. the user hides it or the layout switches),
+  // finish the resize so the overlay and window listeners cannot stick around.
+  useEffect(() => {
+    if (showPlayerPane || !isResizing) {
+      return;
+    }
+    resizeCleanupRef.current?.();
+    setIsResizing(false);
+  }, [showPlayerPane, isResizing]);
 
   return (
     <div

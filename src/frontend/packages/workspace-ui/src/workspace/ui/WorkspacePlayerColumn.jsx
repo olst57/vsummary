@@ -3,6 +3,7 @@ import { LayoutGroup, motion } from "framer-motion";
 import { Film, ListVideo, SkipBack, SkipForward, Sparkles, Unlink } from "lucide-react";
 
 import { formatTimestamp } from "../../shared/lib/time";
+import { isImeComposing } from "../../shared/lib/isImeComposing";
 import { DEFAULT_SUBTITLE_STYLE, WorkspaceNativeSubtitleSettings } from "./WorkspaceNativeSubtitleSettings";
 import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
@@ -80,6 +81,7 @@ export function WorkspacePlayerColumn({
   noteCount = 0,
   shortcutsEnabled = true,
   playerVisible = true,
+  anyModalOpen = false,
   preferenceStorage = null,
 }) {
   const [mediaDuration, setMediaDuration] = useState(null);
@@ -102,6 +104,12 @@ export function WorkspacePlayerColumn({
   useEffect(() => {
     setMediaDuration(null);
   }, [selectedVideo?.id, videoSource]);
+
+  useEffect(() => {
+    if (!playerVisible || anyModalOpen) {
+      setSpeedMenuOpen(false);
+    }
+  }, [playerVisible, anyModalOpen]);
 
   const lastChapterEnd = chapters.length
     ? chapters[chapters.length - 1]?.end_seconds
@@ -146,11 +154,11 @@ export function WorkspacePlayerColumn({
   }, [activeChapterId]);
 
   useEffect(() => {
-    if (!shortcutsEnabled || !playerVisible || typeof window === "undefined") {
+    if (!shortcutsEnabled || typeof window === "undefined") {
       return undefined;
     }
     const handleKeyDown = (event) => {
-      if (event.isComposing || event.keyCode === 229) {
+      if (event.defaultPrevented || isImeComposing(event)) {
         return;
       }
       if (event.ctrlKey || event.metaKey) {
@@ -198,7 +206,13 @@ export function WorkspacePlayerColumn({
         }
       }
 
-      if (event.key === " " || event.code === "Space") {
+      // Everything below controls the visible player. Prev/next video shortcuts
+      // above stay available while the player pane is hidden.
+      if (!playerVisible) {
+        return;
+      }
+
+      if (!event.shiftKey && (event.key === " " || event.code === "Space")) {
         const videoEl = stageRef.current?.querySelector("video");
         if (!videoEl) {
           return;
@@ -213,6 +227,13 @@ export function WorkspacePlayerColumn({
       }
 
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        // The courseware big-slide view is a higher layer that navigates slides with arrows.
+        if (
+          typeof document !== "undefined"
+          && document.querySelector("[data-courseware-active-slide='true']")
+        ) {
+          return;
+        }
         const delta = event.key === "ArrowLeft" ? -5 : 5;
         const videoEl = stageRef.current?.querySelector("video");
         if (videoEl) {
@@ -276,7 +297,7 @@ export function WorkspacePlayerColumn({
       : (noteCount > 0 ? `${noteCount} 条` : null);
 
   function handleSubTabKeyDown(event) {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (isImeComposing(event)) return;
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     if (!availableSubTabs.length) return;
     const currentIndex = Math.max(0, availableSubTabs.findIndex((tab) => tab.id === effectiveSubTab));
@@ -425,6 +446,7 @@ export function WorkspacePlayerColumn({
                 onOpenChange={setSpeedMenuOpen}
                 label="播放倍速"
                 placement="bottom"
+                hasPopup="dialog"
                 menuClassName="w-[280px]"
                 triggerContent={(
                   <span className="font-mono text-[11px] font-semibold tabular-nums">
@@ -510,6 +532,8 @@ export function WorkspacePlayerColumn({
                 onFollowOverviewPlaybackChange={onFollowOverviewPlaybackChange}
                 style={subtitleStyle}
                 onStyleChange={onSubtitleStyleChange}
+                playerVisible={playerVisible}
+                anyModalOpen={anyModalOpen}
               />
             ) : null}
             {exportActions.length > 0 ? (

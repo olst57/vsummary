@@ -169,6 +169,54 @@ describe("WorkspaceLibraryHomePane active job polling", () => {
     view.unmount();
   });
 
+  it("refreshes active jobs immediately when the window regains focus", async () => {
+    vi.useFakeTimers();
+    const loadJobs = vi.fn()
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValue({
+        items: [{
+          job_id: "job-1",
+          resource: { type: "video", id: "video-1" },
+          status: "running",
+        }],
+      });
+    const host = makeHost({ liveLibrarySync: true, loadJobs });
+    const view = render(
+      <WorkspaceProvider host={host}>
+        <WorkspaceLibraryHomePane
+          library={libraryWithVideo("示例视频")}
+          onSelectSeries={vi.fn()}
+          onAddSeries={vi.fn()}
+          onRefreshLibrary={vi.fn()}
+        />
+      </WorkspaceProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(loadJobs).toHaveBeenCalledTimes(1);
+    expect(view.queryByText("处理中 1")).not.toBeInTheDocument();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(loadJobs).toHaveBeenCalledTimes(2);
+    expect(view.getByText("处理中 1")).toBeInTheDocument();
+
+    // The 5s poll was rescheduled after the focus refresh instead of firing twice.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4999);
+    });
+    expect(loadJobs).toHaveBeenCalledTimes(2);
+
+    view.unmount();
+  });
+
   it("does not poll jobs on an empty library for non-local hosts without liveLibrarySync", async () => {
     vi.useFakeTimers();
     const loadJobs = vi.fn().mockResolvedValue({ items: [] });
