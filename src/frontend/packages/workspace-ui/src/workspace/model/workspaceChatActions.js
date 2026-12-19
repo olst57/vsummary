@@ -78,7 +78,6 @@ export function createWorkspaceChatActions({
       dispatch({
         type: "context_usage_loaded",
         chatScopeKey: sessionId,
-        currentScopeKey: state.chatScopeKey,
         usage,
       });
     } catch (error) {

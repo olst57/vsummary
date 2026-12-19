@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  isImeComposing,
   WorkspaceSegmentedControl,
   WorkspaceSelect,
   WorkspaceSettingRow,
@@ -400,6 +401,7 @@ export function AsrSection({
                   onChange={(nextValue) => onChangeSetting("asrBaseUrl", nextValue)}
                   onBlur={() => void handleSaveAsr(false)}
                   onKeyDown={(event) => {
+                    if (isImeComposing(event)) return;
                     if (event.key === "Enter") {
                       event.preventDefault();
                       void handleSaveAsr(false);
@@ -428,6 +430,7 @@ export function AsrSection({
                     value={ui.asrApiKey}
                     onChange={(nextValue) => onChangeSetting("asrApiKey", nextValue)}
                     onKeyDown={(event) => {
+                      if (isImeComposing(event)) return;
                       if (event.key === "Enter") {
                         event.preventDefault();
                         void handleSaveAsr(true);

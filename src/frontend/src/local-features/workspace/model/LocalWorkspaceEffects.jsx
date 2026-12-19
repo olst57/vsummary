@@ -55,12 +55,31 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
     loadWorkspaceSettings,
   } = api;
 
+  /**
+   * Increments only when the settings panel transitions closed -> open, so the
+   * refresh effects run on open without refetching when the panel closes.
+   */
+  function useOpenTransitionVersion(open) {
+    const [version, setVersion] = useState(0);
+    const wasOpenRef = useRef(open);
+    useEffect(() => {
+      if (open && !wasOpenRef.current) {
+        setVersion((current) => current + 1);
+      }
+      wasOpenRef.current = open;
+    }, [open]);
+    return version;
+  }
+
   return function LocalWorkspaceEffects({ state, dispatch }) {
     const [workspaceSettingsLoaded, setWorkspaceSettingsLoaded] = useState(false);
     const librarySignatureRef = useRef(null);
     if (librarySignatureRef.current === null) {
       librarySignatureRef.current = workspaceLibrarySignature(state.library);
     }
+    const settingsOpenedVersion = useOpenTransitionVersion(state.settingsPanelOpen);
+    const settingsPanelOpenRef = useRef(state.settingsPanelOpen);
+    settingsPanelOpenRef.current = state.settingsPanelOpen;
 
     useEffect(() => {
       librarySignatureRef.current = workspaceLibrarySignature(state.library);
@@ -302,7 +321,7 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
           window.clearTimeout(timeoutId);
         }
       };
-    }, [dispatch, state.backendReady, state.settingsPanelOpen, state.downloadingRagModelKey]);
+    }, [dispatch, state.backendReady, settingsOpenedVersion, state.downloadingRagModelKey]);
 
     const fasterWhisperAvailable = state.ui.runtimeCapabilities?.fasterWhisperAvailable;
 
@@ -395,7 +414,7 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
           }
         })
         .catch((error) => {
-          if (!cancelled && state.settingsPanelOpen) {
+          if (!cancelled && settingsPanelOpenRef.current) {
             dispatch({
               type: "load_failed",
               message: error instanceof Error ? error.message : "供应商设置加载失败",
@@ -406,7 +425,7 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
       return () => {
         cancelled = true;
       };
-    }, [dispatch, state.backendReady, state.settingsPanelOpen]);
+    }, [dispatch, state.backendReady, settingsOpenedVersion]);
 
     useEffect(() => {
       if (!state.backendReady || (!state.settingsPanelOpen && !state.usagePageOpen)) {

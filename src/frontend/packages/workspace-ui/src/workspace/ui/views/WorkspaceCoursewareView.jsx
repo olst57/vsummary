@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 
 import { useWorkspaceRuntime } from "../../../runtime/WorkspaceProvider";
+import { isImeComposing } from "../../../shared/lib/isImeComposing";
 import { WorkspaceGenerationStatus } from "../shared/WorkspaceGenerationStatus";
 import { WorkspaceStateBlock } from "../shared/WorkspaceStateBlock";
 
@@ -38,6 +39,7 @@ export function WorkspaceCoursewareView({
   const [progress, setProgress] = useState(null);
   const [activeSlideIndex, setActiveSlideIndex] = useState(null);
   const unsubscribeRef = useRef(null);
+  const scopeTokenRef = useRef(0);
 
   const toolState = tools?.courseware ?? null;
   const coursewareUrl =
@@ -51,19 +53,29 @@ export function WorkspaceCoursewareView({
         )
       : null;
 
-  const loadCourseware = useCallback(async () => {
+  const loadCourseware = useCallback(async (scopeToken = scopeTokenRef.current) => {
     if (!coursewareUrl) {
-      setDeck(null);
+      if (scopeTokenRef.current === scopeToken) {
+        setDeck(null);
+      }
       return;
     }
     const payload = await api.fetchJson(coursewareUrl, undefined, {
       notFoundValue: null,
     });
-    setDeck(payload ?? null);
+    if (scopeTokenRef.current === scopeToken) {
+      setDeck(payload ?? null);
+    }
   }, [api, coursewareUrl]);
 
   useEffect(() => {
     let cancelled = false;
+    const scopeToken = scopeTokenRef.current + 1;
+    scopeTokenRef.current = scopeToken;
+    // Switching video invalidates any job stream or deck read from the previous one.
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+    setProgress(null);
     setLoading(true);
     setError(null);
     setDeck(null);
@@ -75,19 +87,19 @@ export function WorkspaceCoursewareView({
     api
       .fetchJson(coursewareUrl, undefined, { notFoundValue: null })
       .then((payload) => {
-        if (!cancelled) {
+        if (!cancelled && scopeTokenRef.current === scopeToken) {
           setDeck(payload ?? null);
         }
       })
       .catch((reason) => {
-        if (!cancelled) {
+        if (!cancelled && scopeTokenRef.current === scopeToken) {
           setError(
             reason instanceof Error ? reason.message : "视频课件读取失败",
           );
         }
       })
       .finally(() => {
-        if (!cancelled) {
+        if (!cancelled && scopeTokenRef.current === scopeToken) {
           setLoading(false);
         }
       });
@@ -96,36 +108,72 @@ export function WorkspaceCoursewareView({
     };
   }, [api, coursewareUrl]);
 
-  useEffect(() => () => unsubscribeRef.current?.(), []);
+  useEffect(() => () => {
+    scopeTokenRef.current += 1;
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+  }, []);
 
   const slides = Array.isArray(deck?.slides) ? deck.slides : [];
 
   useEffect(() => {
     if (activeSlideIndex === null) return undefined;
     function handleKeyDown(event) {
+      if (event.defaultPrevented || isImeComposing(event)) return;
+      const target = event.target;
+      if (
+        target instanceof Element
+        && (
+          target.isContentEditable
+          || target.closest(
+            "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], [role='dialog'], [role='menu'], [role='separator'], [role='tablist'], [role='listbox'], [role='slider']",
+          )
+        )
+      ) {
+        return;
+      }
+      // A higher layer (modal, drawer, menu, popover) owns the keyboard while it is open.
+      if (typeof document !== "undefined" && document.querySelector("[role='dialog'], [role='menu']")) {
+        return;
+      }
       if (event.key === "ArrowLeft") {
+        // Big-slide reading owns the arrow keys over global player seeking;
+        // consume them before the player's bubble-phase shortcut handler can.
+        event.preventDefault();
+        event.stopPropagation();
         setActiveSlideIndex((prev) =>
           prev === null ? null : Math.max(0, prev - 1),
         );
       } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        event.stopPropagation();
         setActiveSlideIndex((prev) =>
           prev === null ? null : Math.min(slides.length - 1, prev + 1),
         );
       } else if (event.key === "Escape") {
+        // Consume Escape so lower layers (e.g. the workspace chat drawer) stay open.
+        event.preventDefault();
+        event.stopPropagation();
         setActiveSlideIndex(null);
       }
     }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [activeSlideIndex, slides.length]);
 
   async function handleGenerate() {
+    const scopeToken = scopeTokenRef.current;
     setError(null);
     let submitted;
     try {
       submitted = await onGenerate?.();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "视频课件提取失败");
+      if (scopeTokenRef.current === scopeToken) {
+        setError(reason instanceof Error ? reason.message : "视频课件提取失败");
+      }
+      return;
+    }
+    if (scopeTokenRef.current !== scopeToken) {
       return;
     }
     if (!submitted?.jobId) {
@@ -133,30 +181,57 @@ export function WorkspaceCoursewareView({
     }
     setProgress({ status: "queued", startedAt: Date.now() / 1000 });
     unsubscribeRef.current?.();
-    unsubscribeRef.current = api.subscribeDurableJobProgress(
+    unsubscribeRef.current = null;
+    let unsubscribe = null;
+    let finished = false;
+    const stopSubscription = () => {
+      finished = true;
+      if (unsubscribeRef.current === unsubscribe) {
+        unsubscribeRef.current = null;
+      }
+      unsubscribe?.();
+    };
+    unsubscribe = api.subscribeDurableJobProgress(
       submitted.jobId,
       async (snapshot) => {
+        if (scopeTokenRef.current !== scopeToken) {
+          return;
+        }
+        if (finished || unsubscribeRef.current !== unsubscribe) {
+          return;
+        }
         setProgress(snapshot);
         if (snapshot.status === "completed") {
-          unsubscribeRef.current?.();
+          stopSubscription();
           try {
-            await loadCourseware();
+            await loadCourseware(scopeToken);
           } catch (reason) {
-            setError(
-              reason instanceof Error ? reason.message : "视频课件读取失败",
-            );
+            if (scopeTokenRef.current === scopeToken) {
+              setError(
+                reason instanceof Error ? reason.message : "视频课件读取失败",
+              );
+            }
           }
-          setProgress(null);
+          if (scopeTokenRef.current === scopeToken) {
+            setProgress(null);
+          }
         } else if (
           snapshot.status === "failed" ||
           snapshot.status === "cancelled"
         ) {
-          unsubscribeRef.current?.();
+          stopSubscription();
           setProgress(null);
           setError(snapshot.error || snapshot.detail || "视频课件提取失败");
         }
       },
     );
+    if (finished) {
+      unsubscribe?.();
+    } else if (scopeTokenRef.current === scopeToken) {
+      unsubscribeRef.current = unsubscribe;
+    } else {
+      unsubscribe?.();
+    }
   }
 
   function jumpToSlide(slide) {
@@ -333,7 +408,10 @@ export function WorkspaceCoursewareView({
       </div>
 
       {activeSlide ? (
-        <div className="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-3 sm:p-4">
+        <div
+          data-courseware-active-slide="true"
+          className="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-3 sm:p-4"
+        >
           <div className="relative overflow-hidden rounded-xl bg-black/95">
             <img
               src={api.resourceUrl(activeSlide.image_url)}

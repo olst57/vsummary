@@ -424,36 +424,98 @@ async function streamAgentChat(sessionId, message, context, listener, { signal }
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  let aborted = false;
+  let cancelPromise = null;
+
+  const cancelReader = (reason) => {
+    if (cancelPromise) {
+      return cancelPromise;
+    }
+    if (typeof reader.cancel !== "function") {
+      cancelPromise = Promise.resolve();
+      return cancelPromise;
+    }
+    try {
+      cancelPromise = Promise.resolve(reader.cancel(reason)).catch(() => {});
+    } catch {
+      cancelPromise = Promise.resolve();
+    }
+    return cancelPromise;
+  };
+
+  const dispatchRawFrame = (rawEvent) => {
+    const event = parseSseEvent(rawEvent);
+    if (event == null) {
+      return;
+    }
+    if (event.type === "error") {
+      listener(event);
+      const error = new Error(typeof event.payload?.message === "string" ? event.payload.message : "AI 对话失败");
+      error.streamErrorDispatched = true;
+      throw error;
+    }
+    listener(event);
+  };
+
+  const drainBufferedFrames = () => {
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary !== -1) {
+      const rawEvent = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      dispatchRawFrame(rawEvent);
+      boundary = buffer.indexOf("\n\n");
+    }
+  };
+
+  const handleAbort = () => {
+    aborted = true;
+    void cancelReader(createAbortError());
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      handleAbort();
+    } else {
+      signal.addEventListener("abort", handleAbort, { once: true });
+    }
+  }
 
   try {
+    if (aborted || signal?.aborted) {
+      throw createAbortError();
+    }
     while (true) {
       const { done, value } = await reader.read();
-      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
-
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary !== -1) {
-        const rawEvent = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        const event = parseSseEvent(rawEvent);
-        if (event != null) {
-          if (event.type === "error") {
-            listener(event);
-            const error = new Error(typeof event.payload?.message === "string" ? event.payload.message : "AI 对话失败");
-            error.streamErrorDispatched = true;
-            throw error;
-          }
-          listener(event);
-        }
-        boundary = buffer.indexOf("\n\n");
+      if (aborted || signal?.aborted) {
+        throw createAbortError();
       }
-
+      // Normalize CRLF frames, including one split across two chunks.
+      buffer = `${buffer}${decoder.decode(value ?? new Uint8Array(), { stream: !done })}`.replace(/\r\n/g, "\n");
+      drainBufferedFrames();
       if (done) {
         break;
       }
     }
+    // Flush a trailing frame that arrived without its blank-line terminator.
+    const tail = buffer.trim();
+    buffer = "";
+    if (tail && /(^|\n)\s*data:/.test(tail)) {
+      dispatchRawFrame(tail);
+    }
   } finally {
-    reader.releaseLock();
+    signal?.removeEventListener?.("abort", handleAbort);
+    void cancelReader();
+    reader.releaseLock?.();
   }
+}
+
+function createAbortError() {
+  if (typeof DOMException === "function") {
+    return new DOMException("The operation was aborted.", "AbortError");
+  }
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
 }
 
 async function uploadSrtAndGenerateVideoSummary(seriesId, videoId, file) {
@@ -896,10 +958,15 @@ function parseSseEvent(rawValue) {
   }
 
   const rawData = dataLines.join("\n");
-  return {
-    type,
-    payload: rawData ? JSON.parse(rawData) : {},
-  };
+  if (!rawData) {
+    return { type, payload: {} };
+  }
+  try {
+    return { type, payload: JSON.parse(rawData) };
+  } catch {
+    // A malformed frame must not abort the rest of the stream.
+    return null;
+  }
 }
 
 function buildRecoveredMeta(role, createdAt) {

@@ -1,7 +1,9 @@
 import { WorkspaceImportModal } from "@src/local-features/workspace/ui/WorkspaceImportModal";
 import { render } from "@src/testing/renderWorkspace";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render as renderRaw, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+
+import { WorkspaceProvider } from "@workspace/runtime/WorkspaceProvider";
 
 describe("WorkspaceImportModal", () => {
   it("does not import multiple files until selection is confirmed and imports only checked paths", async () => {
@@ -72,5 +74,96 @@ describe("WorkspaceImportModal", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "导入" })));
 
     await waitFor(() => expect(onImportLocalSeries).toHaveBeenCalledWith("课程", ["C:\\videos\\lesson.mp4"], "hardlink"));
+  });
+
+  it("encodes the preview token when cancelling a linked series preview", async () => {
+    const token = "tok/en+1 2";
+    const fetchJson = vi
+      .fn()
+      .mockResolvedValueOnce({
+        token,
+        items: [
+          { id: "v1", title: "第一集" },
+          { id: "v2", title: "第二集" },
+        ],
+      })
+      .mockResolvedValueOnce({ ok: true });
+    const host = {
+      api: { fetchJson, dispose: vi.fn(), resourceUrl: (path) => path },
+      storage: window.localStorage,
+    };
+    const onResolveSeries = vi.fn();
+    renderRaw(
+      <WorkspaceProvider host={host}>
+        <WorkspaceImportModal onClose={vi.fn()} onResolveSeries={onResolveSeries} />
+      </WorkspaceProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /外部来源/ }));
+    fireEvent.change(screen.getByPlaceholderText("https://www.bilibili.com/video/BV... 或合集链接"), {
+      target: { value: "https://www.bilibili.com/video/BV1test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "解析" }));
+
+    const selectionDialog = await screen.findByRole("dialog", { name: "确认导入" });
+    fireEvent.click(within(selectionDialog).getByRole("button", { name: "取消" }));
+
+    await waitFor(() => {
+      expect(fetchJson).toHaveBeenLastCalledWith(
+        `/api/import/previews/${encodeURIComponent(token)}`,
+        { method: "DELETE" },
+      );
+    });
+    expect(onResolveSeries).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "解析" })).toBeEnabled());
+  });
+
+  it("cleans up a preview created after unmount without updating state", async () => {
+    let resolvePreview;
+    const fetchJson = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePreview = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ok: true });
+    const host = {
+      api: { fetchJson, dispose: vi.fn(), resourceUrl: (path) => path },
+      storage: window.localStorage,
+    };
+    const onResolveSeries = vi.fn();
+    const view = renderRaw(
+      <WorkspaceProvider host={host}>
+        <WorkspaceImportModal onClose={vi.fn()} onResolveSeries={onResolveSeries} />
+      </WorkspaceProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /外部来源/ }));
+    fireEvent.change(screen.getByPlaceholderText("https://www.bilibili.com/video/BV... 或合集链接"), {
+      target: { value: "https://www.bilibili.com/video/BV1test" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "解析" }));
+    expect(fetchJson).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    await act(async () => {
+      resolvePreview({
+        token: "preview/token",
+        items: [
+          { id: "v1", title: "第一集" },
+          { id: "v2", title: "第二集" },
+        ],
+      });
+      for (let index = 0; index < 6; index += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    expect(fetchJson).toHaveBeenLastCalledWith("/api/import/previews/preview%2Ftoken", {
+      method: "DELETE",
+    });
+    expect(onResolveSeries).not.toHaveBeenCalled();
   });
 });

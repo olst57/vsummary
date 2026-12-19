@@ -369,12 +369,19 @@ export function WorkspaceImportModal({
             setStatus("idle");
             return;
           }
-          result = await onImportChaoxingCourse(selectedChaoxingCourseKey, setChaoxingImportProgress, {
+          result = await onImportChaoxingCourse(selectedChaoxingCourseKey, (progress) => {
+            if (mountedRef.current) {
+              setChaoxingImportProgress(progress);
+            }
+          }, {
             onTaskStarted: (task) => {
               chaoxingImportTaskRef.current = task;
             },
           });
           chaoxingImportTaskRef.current = null;
+          if (!mountedRef.current) {
+            return;
+          }
         } else {
           const trimmed = url.trim();
           if (!trimmed) {
@@ -384,8 +391,10 @@ export function WorkspaceImportModal({
           result = isSeriesCreation
             ? await (async()=>{
                 const plan=await api.fetchJson('/api/import/linked/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:externalProvider,url:trimmed,title:seriesTitle})});
+                const discardPreview=()=>api.fetchJson(`/api/import/previews/${encodeURIComponent(plan.token)}`,{method:'DELETE'});
+                if(!mountedRef.current){await discardPreview();return null;}
                 const ids=await chooseVideos(plan.items);
-                if(!ids){await api.fetchJson(`/api/import/previews/${plan.token}`,{method:'DELETE'});return null;}
+                if(!ids||!mountedRef.current){await discardPreview();return null;}
                 return onResolveSeries(externalProvider,trimmed,{token:plan.token,selectedVideoIds:ids});
               })()
             : await onResolveVideo(externalProvider, trimmed, isSeriesVideo ? targetSeriesId : null);
@@ -396,6 +405,7 @@ export function WorkspaceImportModal({
           return;
         }
         const paths=await chooseVideos(sourcePaths.map(path=>({id:path,title:path.split(/[\\/]/).pop()})));
+        if(!mountedRef.current)return;
         if(!paths){setStatus('idle');return;}
         result = isSeriesCreation
             ? await onImportLocalSeries(seriesTitle.trim(), paths, storageMode)
@@ -403,6 +413,7 @@ export function WorkspaceImportModal({
               ? await onImportSeriesVideos(targetSeriesId, paths)
               : await onImportLocalPlaygroundVideos(paths);
       }
+      if(!mountedRef.current)return;
       if(!result){setStatus('idle');return;}
       setPreview({
         title: isSeriesCreation ? result.title : (isSeriesVideo ? (targetSeriesTitle || "当前系列") : result.title ?? "Playground"),
@@ -411,6 +422,7 @@ export function WorkspaceImportModal({
       setStatus("success");
     } catch (error) {
       chaoxingImportTaskRef.current = null;
+      if (!mountedRef.current) return;
       setStatus("error");
       setErrorMsg(error instanceof Error ? error.message : "导入失败，请检查输入内容");
     }

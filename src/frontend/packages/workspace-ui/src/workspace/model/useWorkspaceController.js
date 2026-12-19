@@ -70,6 +70,12 @@ export function useWorkspaceController() {
     dispatch,
     selectedVideo,
   });
+  const contentActionsRef = useRef(null);
+  contentActionsRef.current = contentActions;
+  useEffect(() => () => {
+    // Close any durable job streams opened by content actions when the workspace unmounts.
+    contentActionsRef.current?.dispose?.();
+  }, []);
   const chatActions = createWorkspaceChatActions({
     api,
     state,
@@ -271,6 +277,7 @@ export function useWorkspaceController() {
     savingNote: state.savingNote,
     selectedContextType: state.selectedContextType,
     onRefreshLibrary,
+    disposeContentActions: contentActions.dispose,
     onSelectSeries,
     onEnterLibraryHome,
     onSelectVideo,

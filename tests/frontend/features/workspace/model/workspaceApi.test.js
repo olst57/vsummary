@@ -5,7 +5,8 @@ const transport = { fetch: vi.fn(), subscribe: vi.fn(), CLOSED: 2 };
 const { generateVideoSummary, processAgentVideo, cancelDurableJob,
   loadVideoGenerationStatus,
   generateSeriesSummaries, subscribeSeriesGenerationProgress, subscribeVideoGenerationProgress,
-  loadAgentSessionRecovery, loadAgentMemoryStatus, subscribeDurableJobProgress, loadProviderUsage } = createWorkspaceApi(transport);
+  loadAgentSessionRecovery, loadAgentMemoryStatus, subscribeDurableJobProgress, loadProviderUsage,
+  streamAgentChat } = createWorkspaceApi(transport);
 
 afterEach(() => {
   vi.resetAllMocks();
@@ -245,5 +246,140 @@ describe("loadProviderUsage", () => {
     expect(usage.total).toEqual({promptTokens:12,completionTokens:8,totalTokens:20});
     expect(usage.byCategory[0].totalTokens).toBe(20);
     expect(usage.timelineGranularity).toBe("hour");
+  });
+});
+
+function createStreamResponse(chunks) {
+  let index = 0;
+  const reader = {
+    read: vi.fn(async () => {
+      if (index < chunks.length) {
+        const value = new TextEncoder().encode(chunks[index]);
+        index += 1;
+        return { done: false, value };
+      }
+      return { done: true, value: undefined };
+    }),
+    cancel: vi.fn(async () => {}),
+    releaseLock: vi.fn(),
+  };
+  return {
+    reader,
+    response: { ok: true, body: { getReader: () => reader } },
+  };
+}
+
+describe("streamAgentChat", () => {
+  test("parses CRLF-delimited events and frames split across chunks", async () => {
+    const { reader, response } = createStreamResponse([
+      'event: token\r\ndata: {"text":"a"}\r\n\r',
+      '\nevent: token\r\ndata: {"text":"b"}\r\n\r\n',
+    ]);
+    transport.fetch.mockResolvedValue(response);
+    const listener = vi.fn();
+    const controller = new AbortController();
+
+    await streamAgentChat("video|s|v", "hello", null, listener, { signal: controller.signal });
+
+    expect(listener.mock.calls.map(([event]) => event)).toEqual([
+      { type: "token", payload: { text: "a" } },
+      { type: "token", payload: { text: "b" } },
+    ]);
+    expect(transport.fetch).toHaveBeenCalledWith("/api/agent/chat/stream", expect.objectContaining({
+      method: "POST",
+      signal: controller.signal,
+      body: JSON.stringify({ session_id: "video|s|v", message: "hello", context: null }),
+    }));
+    expect(reader.cancel).toHaveBeenCalledTimes(1);
+    expect(reader.releaseLock).toHaveBeenCalled();
+  });
+
+  test("flushes a trailing frame without a final blank line at EOF", async () => {
+    const { reader, response } = createStreamResponse([
+      'event: done\ndata: {"ok":true}',
+    ]);
+    transport.fetch.mockResolvedValue(response);
+    const listener = vi.fn();
+
+    await streamAgentChat("s", "m", null, listener);
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith({ type: "done", payload: { ok: true } });
+    expect(reader.cancel).toHaveBeenCalledTimes(1);
+    expect(reader.releaseLock).toHaveBeenCalled();
+  });
+
+  test("skips malformed SSE JSON frames instead of aborting the stream", async () => {
+    const { response } = createStreamResponse([
+      'event: token\ndata: {not valid json}\n\n',
+      'event: token\ndata: {"text":"survived"}\n\n',
+    ]);
+    transport.fetch.mockResolvedValue(response);
+    const listener = vi.fn();
+
+    await expect(streamAgentChat("s", "m", null, listener)).resolves.toBeUndefined();
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith({ type: "token", payload: { text: "survived" } });
+  });
+
+  test("ignores an incomplete trailing payload at EOF and a tail without data", async () => {
+    const { response } = createStreamResponse([
+      'event: token\ndata: {"text":',
+    ]);
+    transport.fetch.mockResolvedValue(response);
+    const listener = vi.fn();
+
+    await expect(streamAgentChat("s", "m", null, listener)).resolves.toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+
+    const second = createStreamResponse(['event: ping\n']);
+    transport.fetch.mockResolvedValue(second.response);
+    await expect(streamAgentChat("s", "m", null, listener)).resolves.toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  test("keeps error events failing the stream while cancelling and releasing the reader", async () => {
+    const { reader, response } = createStreamResponse([
+      'event: error\ndata: {"message":"boom"}\n\n',
+    ]);
+    transport.fetch.mockResolvedValue(response);
+    const listener = vi.fn();
+
+    await expect(streamAgentChat("s", "m", null, listener)).rejects.toMatchObject({
+      message: "boom",
+      streamErrorDispatched: true,
+    });
+    expect(listener).toHaveBeenCalledWith({ type: "error", payload: { message: "boom" } });
+    expect(reader.cancel).toHaveBeenCalledTimes(1);
+    expect(reader.releaseLock).toHaveBeenCalled();
+  });
+
+  test("aborting cancels the pending reader and rejects with AbortError", async () => {
+    let resolveRead;
+    const reader = {
+      read: vi.fn(() => new Promise((resolve) => {
+        resolveRead = resolve;
+      })),
+      cancel: vi.fn(() => {
+        resolveRead?.({ done: true, value: undefined });
+        return Promise.resolve();
+      }),
+      releaseLock: vi.fn(),
+    };
+    transport.fetch.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
+    const controller = new AbortController();
+    const listener = vi.fn();
+
+    const promise = streamAgentChat("s", "m", null, listener, { signal: controller.signal });
+    await vi.waitFor(() => expect(reader.read).toHaveBeenCalled());
+    expect(transport.fetch.mock.calls[0][1].signal).toBe(controller.signal);
+
+    controller.abort();
+
+    await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+    expect(listener).not.toHaveBeenCalled();
+    expect(reader.cancel).toHaveBeenCalledTimes(1);
+    expect(reader.releaseLock).toHaveBeenCalled();
   });
 });

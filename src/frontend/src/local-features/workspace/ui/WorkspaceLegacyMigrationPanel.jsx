@@ -54,18 +54,28 @@ export function WorkspaceLegacyMigrationPanel({ onSelectSource, onInspect, onCre
   useEffect(() => {
     if (!run?.id || run.status !== "running") return undefined;
     let active = true;
+    let timer = null;
     const poll = async () => {
+      let next;
+      let loaded = false;
       try {
         const loadRun = onLoadRunRef.current;
         if (typeof loadRun !== "function") return;
-        const next = await loadRun(run.id);
+        next = await loadRun(run.id);
+        loaded = true;
         if (active) setRun(next);
       } catch (caught) {
         if (active) setError(messageOf(caught));
       }
+      if (!active) return;
+      if (loaded && next?.status !== "running") return;
+      timer = window.setTimeout(() => void poll(), 800);
     };
-    const timer = window.setInterval(() => void poll(), 800);
-    return () => { active = false; window.clearInterval(timer); };
+    timer = window.setTimeout(() => void poll(), 800);
+    return () => {
+      active = false;
+      if (timer != null) window.clearTimeout(timer);
+    };
   }, [run?.id, run?.status]);
 
   async function inspect(selectedPath, convert = convertHardlinks, { preserveSelection = false } = {}) {

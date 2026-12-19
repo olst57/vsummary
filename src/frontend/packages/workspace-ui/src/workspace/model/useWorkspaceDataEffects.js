@@ -1,14 +1,40 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { buildAgentChatContextPayload } from "./workspaceChatRuntime";
 import { BACKEND_HEALTH_RETRY_DELAY_MS } from "./workspaceControllerConstants";
 import {
   buildSeriesGenerationTaskKey,
   buildVideoGenerationTaskKey,
+  findSeriesById,
   findVideoById,
   getGenerationTaskForSelection,
   hasRecoveredChatScope,
   isGenerationSnapshotActive,
 } from "./workspaceState";
+
+const SERIES_OVERVIEW_CONCURRENCY = 4;
+const MEMORY_STATUS_POLL_RUNNING_MS = 1000;
+const MEMORY_STATUS_POLL_IDLE_MS = 5000;
+const MEMORY_STATUS_POLL_MAX_BACKOFF_MS = 60000;
+
+async function loadSeriesOverviewSummaries(seriesId, videoIds, loadSummary, concurrency = SERIES_OVERVIEW_CONCURRENCY) {
+  const summaries = [];
+  const failures = [];
+  let cursor = 0;
+  const runWorker = async () => {
+    while (cursor < videoIds.length) {
+      const videoId = videoIds[cursor];
+      cursor += 1;
+      try {
+        summaries.push([videoId, await loadSummary(seriesId, videoId)]);
+      } catch (reason) {
+        failures.push({ videoId, reason });
+      }
+    }
+  };
+  const workerCount = Math.min(concurrency, videoIds.length);
+  await Promise.allSettled(Array.from({ length: workerCount }, () => runWorker()));
+  return { summaries, failures };
+}
 export function createWorkspaceDataEffects(api){
 const {checkBackendHealth,loadAgentContextUsage,loadAgentMemoryStatus,loadAgentSessionRecovery,loadSeriesGenerationStatus,loadSeriesMindmap,loadVideoKnowledgeCards,loadVideoAiSummary,loadVideoGenerationStatus,loadVideoMindmap,loadVideoNotes,loadVideoSummary,loadVideoTools,loadWorkspaceLibrary,subscribeSeriesGenerationProgress,subscribeDurableJobProgress}=api;
 const generationSubscriptions = new Map();
@@ -56,7 +82,7 @@ function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch 
       refreshCompletedVideoContent({ seriesId, videoId, dispatch }).catch(() => {});
     }
     if (snapshot.status === "failed" && snapshot.error) {
-      dispatch({ type: "load_failed", message: snapshot.error });
+      dispatch({ type: "load_failed", seriesId, videoId, message: snapshot.error });
     }
   });
   generationSubscriptions.set(taskKey, unsubscribe);
@@ -97,6 +123,37 @@ function ensureSeriesGenerationSubscription({ seriesId, runId, jobId, dispatch }
 }
 
 function useWorkspaceDataEffects(state, dispatch) {
+  const selectedSeries = findSeriesById(state.library, state.selectedSeriesId);
+  const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
+  const selectedVideoExists = Boolean(selectedVideo);
+  const selectedVideoProcessed = selectedVideo?.processed === true;
+  // Stable keys derived from the library facts each effect actually reads. Effects
+  // must rerun when those facts change, not on every unrelated library replacement
+  // (download status, progress updates, list refreshes, ...).
+  const chatContextKey = [
+    state.library ? "ready" : "empty",
+    state.selectedContextType ?? "",
+    state.selectedSeriesId ?? "",
+    selectedSeries?.title ?? "",
+    state.selectedVideoId ?? "",
+    selectedVideo?.title ?? "",
+  ].join("|");
+  const chatRecoveryLoaded = hasRecoveredChatScope(state.chatRecoveryByScope, state.chatScopeKey);
+  const processedVideoIdsKey = useMemo(
+    () => (state.selectedContextType === "series"
+      ? JSON.stringify(
+          (findSeriesById(state.library, state.selectedSeriesId)?.videos ?? [])
+            .filter((video) => video.processed)
+            .map((video) => video.id),
+        )
+      : ""),
+    [state.library, state.selectedSeriesId, state.selectedContextType],
+  );
+  const selectedGenerationTask = getGenerationTaskForSelection(state);
+  const selectedGenerationRunId = selectedGenerationTask?.mode === "series"
+    && state.seriesGenerationQueue?.seriesId === selectedGenerationTask.seriesId
+    ? state.seriesGenerationQueue.runId ?? null
+    : null;
   const completedContentJobs = [
     state.generationTasksByKey[buildVideoGenerationTaskKey(state.selectedSeriesId, state.selectedVideoId)],
     state.generationTasksByKey[buildSeriesGenerationTaskKey(state.selectedSeriesId)],
@@ -171,35 +228,83 @@ function useWorkspaceDataEffects(state, dispatch) {
 
     let cancelled = false;
     let timeoutId = null;
+    let consecutiveFailures = 0;
+    const seriesId = state.selectedSeriesId;
+    const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
-    const pollMemoryStatus = async () => {
+    function clearPollTimer() {
+      if (timeoutId != null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    }
+
+    function schedulePoll(delay) {
+      clearPollTimer();
+      if (cancelled || isHidden()) {
+        return;
+      }
+      timeoutId = window.setTimeout(() => {
+        timeoutId = null;
+        void pollMemoryStatus();
+      }, delay);
+    }
+
+    async function pollMemoryStatus() {
+      if (cancelled || isHidden()) {
+        return;
+      }
       try {
-        const snapshot = await loadAgentMemoryStatus(state.selectedSeriesId);
+        const snapshot = await loadAgentMemoryStatus(seriesId);
         if (cancelled) {
           return;
         }
+        consecutiveFailures = 0;
         dispatch({ type: "knowledge_memory_status_loaded", snapshot });
-        timeoutId = window.setTimeout(
-          pollMemoryStatus,
-          snapshot.status === "running" ? 1000 : 5000,
-        );
+        schedulePoll(snapshot.status === "running" ? MEMORY_STATUS_POLL_RUNNING_MS : MEMORY_STATUS_POLL_IDLE_MS);
       } catch (error) {
-        if (!cancelled) {
-          dispatch({ type: "knowledge_memory_status_loaded", snapshot: {
-            status: "failed", indexState: "unknown", videoStates: {},
-            error: error instanceof Error ? error.message : "无法检查检索索引状态，请确认服务连接。",
-          } });
-          timeoutId = window.setTimeout(pollMemoryStatus, 5000);
+        if (cancelled) {
+          return;
         }
+        consecutiveFailures += 1;
+        dispatch({ type: "knowledge_memory_status_loaded", snapshot: {
+          status: "failed", indexState: "unknown", videoStates: {},
+          error: error instanceof Error ? error.message : "无法检查检索索引状态，请确认服务连接。",
+        } });
+        const backoffDelay = Math.min(
+          MEMORY_STATUS_POLL_IDLE_MS * (2 ** (consecutiveFailures - 1)),
+          MEMORY_STATUS_POLL_MAX_BACKOFF_MS,
+        );
+        schedulePoll(backoffDelay);
       }
-    };
+    }
 
-    pollMemoryStatus();
+    function handleVisibilityChange() {
+      if (cancelled) {
+        return;
+      }
+      if (isHidden()) {
+        clearPollTimer();
+        return;
+      }
+      // Resume immediately when the page becomes visible again.
+      clearPollTimer();
+      consecutiveFailures = 0;
+      void pollMemoryStatus();
+    }
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    if (!isHidden()) {
+      void pollMemoryStatus();
+    }
 
     return () => {
       cancelled = true;
-      if (timeoutId != null) {
-        window.clearTimeout(timeoutId);
+      clearPollTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
     };
   }, [dispatch, state.backendReady, state.selectedSeriesId]);
@@ -256,7 +361,7 @@ function useWorkspaceDataEffects(state, dispatch) {
       const { selectedSeriesId: seriesId, selectedVideoId: videoId } = state;
       // Right after an import the series batch has not created this video's job yet. An unprocessed
       // video with no job is checked again for a minute, so its progress shows once the job exists.
-      const waitForJob = !findVideoById(state.library, seriesId, videoId)?.processed;
+      const waitForJob = !selectedVideoProcessed;
       const check = (attempt) => loadVideoGenerationStatus(seriesId, videoId)
         .then(({ snapshot, jobId }) => {
           if (cancelled) {
@@ -315,15 +420,16 @@ function useWorkspaceDataEffects(state, dispatch) {
   }, [
     dispatch,
     state.backendReady,
-    state.library,
     state.selectedContextType,
     state.selectedSeriesId,
     state.selectedVideoId,
     activeSelectedVideoJobId,
+    selectedVideoExists,
+    selectedVideoProcessed,
   ]);
 
   useEffect(() => {
-    const currentTask = getGenerationTaskForSelection(state);
+    const currentTask = selectedGenerationTask;
     if (!currentTask) {
       return;
     }
@@ -347,23 +453,21 @@ function useWorkspaceDataEffects(state, dispatch) {
         ensureSeriesGenerationSubscription({
           seriesId: currentTask.seriesId,
           jobId: currentTask.jobId,
-          runId: state.seriesGenerationQueue?.seriesId === currentTask.seriesId
-            ? state.seriesGenerationQueue.runId
-            : null,
+          runId: selectedGenerationRunId,
           dispatch,
         });
       } else {
         clearGenerationSubscription(`${currentTask.taskKey}:${currentTask.jobId}`);
       }
     }
-  }, [dispatch, state]);
+  }, [dispatch, selectedGenerationTask, selectedGenerationRunId]);
 
   useEffect(() => {
     if (!state.library || !state.chatScopeKey || !state.chatBaseScopeKey) {
       return;
     }
     const sessionId = state.chatScopeKey;
-    if (hasRecoveredChatScope(state.chatRecoveryByScope, sessionId)) {
+    if (chatRecoveryLoaded) {
       return;
     }
     const context = buildAgentChatContextPayload(
@@ -400,13 +504,10 @@ function useWorkspaceDataEffects(state, dispatch) {
     };
   }, [
     dispatch,
-    state.library,
     state.chatScopeKey,
     state.chatBaseScopeKey,
-    state.selectedContextType,
-    state.selectedSeriesId,
-    state.selectedVideoId,
-    state.chatRecoveryByScope,
+    chatContextKey,
+    chatRecoveryLoaded,
   ]);
 
   useEffect(() => {
@@ -429,7 +530,6 @@ function useWorkspaceDataEffects(state, dispatch) {
           dispatch({
             type: "context_usage_loaded",
             chatScopeKey: sessionId,
-            currentScopeKey: state.chatScopeKey,
             usage,
           });
         }
@@ -448,32 +548,32 @@ function useWorkspaceDataEffects(state, dispatch) {
     };
   }, [
     dispatch,
-    state.library,
     state.chatScopeKey,
     state.chatBaseScopeKey,
-    state.selectedContextType,
-    state.selectedSeriesId,
-    state.selectedVideoId,
+    chatContextKey,
   ]);
 
   useEffect(() => {
-    const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
-    if (!selectedVideo || state.selectedContextType !== "video") {
-      dispatch({ type: "tools_loaded", tools: null });
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
+    if (!selectedVideoExists || state.selectedContextType !== "video") {
+      dispatch({ type: "tools_loaded", tools: null, seriesId, videoId });
       return;
     }
     let cancelled = false;
     dispatch({ type: "tools_loading_started" });
-    loadVideoTools(state.selectedSeriesId, state.selectedVideoId)
+    loadVideoTools(seriesId, videoId)
       .then((tools) => {
         if (!cancelled) {
-          dispatch({ type: "tools_loaded", tools });
+          dispatch({ type: "tools_loaded", tools, seriesId, videoId });
         }
       })
       .catch((error) => {
         if (!cancelled) {
           dispatch({
             type: "load_failed",
+            seriesId,
+            videoId,
             message: error instanceof Error ? error.message : "加载失败",
           });
         }
@@ -482,11 +582,10 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, state.library, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, completedContentJobs]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, completedContentJobs]);
 
   useEffect(() => {
-    const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
-    if (!selectedVideo || state.selectedContextType !== "video") {
+    if (!selectedVideoExists || state.selectedContextType !== "video") {
       dispatch({ type: "summary_cleared" });
       return;
     }
@@ -494,19 +593,23 @@ function useWorkspaceDataEffects(state, dispatch) {
       dispatch({ type: "summary_cleared" });
       return;
     }
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
 
     let cancelled = false;
     dispatch({ type: "summary_loading_started" });
-    loadVideoSummary(state.selectedSeriesId, state.selectedVideoId)
+    loadVideoSummary(seriesId, videoId)
       .then((summary) => {
         if (!cancelled) {
-          dispatch({ type: "summary_loaded", summary });
+          dispatch({ type: "summary_loaded", summary, seriesId, videoId });
         }
       })
       .catch((error) => {
         if (!cancelled) {
           dispatch({
             type: "load_failed",
+            seriesId,
+            videoId,
             message: error instanceof Error ? error.message : "加载失败",
           });
         }
@@ -515,31 +618,34 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, state.library, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.overview.generated]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.overview.generated]);
 
   useEffect(() => {
-    const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
     if (
-      !selectedVideo ||
+      !selectedVideoExists ||
       state.selectedContextType !== "video" ||
       !state.tools?.mindmap.generated
     ) {
       dispatch({ type: "mindmap_cleared" });
       return;
     }
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
 
     let cancelled = false;
     dispatch({ type: "mindmap_loading_started" });
-    loadVideoMindmap(state.selectedSeriesId, state.selectedVideoId)
+    loadVideoMindmap(seriesId, videoId)
       .then((mindmap) => {
         if (!cancelled) {
-          dispatch({ type: "mindmap_loaded", mindmap });
+          dispatch({ type: "mindmap_loaded", mindmap, seriesId, videoId });
         }
       })
       .catch((error) => {
         if (!cancelled) {
           dispatch({
             type: "load_failed",
+            seriesId,
+            videoId,
             message: error instanceof Error ? error.message : "加载失败",
           });
         }
@@ -548,7 +654,7 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, state.library, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.mindmap.generated]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.mindmap.generated]);
 
   useEffect(() => {
     if (state.selectedContextType !== "series") {
@@ -556,14 +662,22 @@ function useWorkspaceDataEffects(state, dispatch) {
       return;
     }
 
+    const seriesId = state.selectedSeriesId;
     let cancelled = false;
     dispatch({ type: "series_mindmap_loading_started" });
-    loadSeriesMindmap(state.selectedSeriesId)
+    loadSeriesMindmap(seriesId)
       .then((mindmap) => {
-        if (!cancelled) dispatch({ type: "series_mindmap_loaded", mindmap });
+        if (!cancelled) dispatch({ type: "series_mindmap_loaded", mindmap, seriesId, seriesScope: true });
       })
       .catch((error) => {
-        if (!cancelled) dispatch({ type: "load_failed", message: error instanceof Error ? error.message : "加载系列导图失败" });
+        if (!cancelled) {
+          dispatch({
+            type: "load_failed",
+            seriesId,
+            seriesScope: true,
+            message: error instanceof Error ? error.message : "加载系列导图失败",
+          });
+        }
       });
 
     return () => { cancelled = true; };
@@ -575,61 +689,76 @@ function useWorkspaceDataEffects(state, dispatch) {
       return;
     }
 
-    const activeSeries = state.library?.series?.find((series) => series.id === state.selectedSeriesId);
-    const processedVideos = activeSeries?.videos?.filter((video) => video.processed) ?? [];
-    if (!processedVideos.length) {
-      dispatch({ type: "series_overview_loaded", summariesByVideoId: {} });
+    const seriesId = state.selectedSeriesId;
+    const videoIds = processedVideoIdsKey ? JSON.parse(processedVideoIdsKey) : [];
+    if (!videoIds.length) {
+      dispatch({ type: "series_overview_loaded", summariesByVideoId: {}, seriesId, seriesScope: true });
       return;
     }
 
     let cancelled = false;
     dispatch({ type: "series_overview_loading_started" });
-    Promise.all(
-      processedVideos.map(async (video) => [
-        video.id,
-        await loadVideoSummary(state.selectedSeriesId, video.id),
-      ]),
-    )
-      .then((entries) => {
-        if (!cancelled) {
-          dispatch({
-            type: "series_overview_loaded",
-            summariesByVideoId: Object.fromEntries(entries),
-          });
+    loadSeriesOverviewSummaries(seriesId, videoIds, loadVideoSummary)
+      .then(({ summaries, failures }) => {
+        if (cancelled) {
+          return;
         }
+        if (!summaries.length && failures.length > 0) {
+          dispatch({
+            type: "load_failed",
+            seriesId,
+            seriesScope: true,
+            message: failures[0].reason instanceof Error ? failures[0].reason.message : "加载系列概览失败",
+          });
+          return;
+        }
+        dispatch({
+          type: "series_overview_loaded",
+          seriesId,
+          seriesScope: true,
+          summariesByVideoId: Object.fromEntries(summaries),
+        });
       })
       .catch((error) => {
         if (!cancelled) {
-          dispatch({ type: "load_failed", message: error instanceof Error ? error.message : "加载系列概览失败" });
+          dispatch({
+            type: "load_failed",
+            seriesId,
+            seriesScope: true,
+            message: error instanceof Error ? error.message : "加载系列概览失败",
+          });
         }
       });
 
     return () => { cancelled = true; };
-  }, [dispatch, state.library, state.selectedSeriesId, state.selectedContextType]);
+  }, [dispatch, state.selectedSeriesId, state.selectedContextType, processedVideoIdsKey]);
 
   useEffect(() => {
-    const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
     if (
-      !selectedVideo ||
+      !selectedVideoExists ||
       state.selectedContextType !== "video" ||
       !state.tools?.knowledgeCards.generated
     ) {
       dispatch({ type: "knowledge_cards_cleared" });
       return;
     }
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
 
     let cancelled = false;
     dispatch({ type: "knowledge_cards_loading_started" });
-    loadVideoKnowledgeCards(state.selectedSeriesId, state.selectedVideoId)
+    loadVideoKnowledgeCards(seriesId, videoId)
       .then((cards) => {
         if (!cancelled) {
-          dispatch({ type: "knowledge_cards_loaded", cards });
+          dispatch({ type: "knowledge_cards_loaded", cards, seriesId, videoId });
         }
       })
       .catch((error) => {
         if (!cancelled) {
           dispatch({
             type: "load_failed",
+            seriesId,
+            videoId,
             message: error instanceof Error ? error.message : "知识卡片加载失败",
           });
         }
@@ -638,11 +767,10 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, state.library, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.knowledgeCards.generated]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.knowledgeCards.generated]);
 
   useEffect(() => {
-    const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
-    if (!selectedVideo || state.selectedContextType !== "video") {
+    if (!selectedVideoExists || state.selectedContextType !== "video") {
       dispatch({ type: "ai_summary_cleared" });
       return;
     }
@@ -655,13 +783,24 @@ function useWorkspaceDataEffects(state, dispatch) {
       dispatch({ type: "ai_summary_cleared" });
       return;
     }
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
     let cancelled = false;
     dispatch({ type: "ai_summary_loading_started" });
-    loadVideoAiSummary(state.selectedSeriesId, state.selectedVideoId)
-      .then((summary) => { if (!cancelled) dispatch({ type: "ai_summary_loaded", summary }); })
-      .catch((error) => { if (!cancelled) dispatch({ type: "load_failed", message: error instanceof Error ? error.message : "AI 概括加载失败" }); });
+    loadVideoAiSummary(seriesId, videoId)
+      .then((summary) => { if (!cancelled) dispatch({ type: "ai_summary_loaded", summary, seriesId, videoId }); })
+      .catch((error) => {
+        if (!cancelled) {
+          dispatch({
+            type: "load_failed",
+            seriesId,
+            videoId,
+            message: error instanceof Error ? error.message : "AI 概括加载失败",
+          });
+        }
+      });
     return () => { cancelled = true; };
-  }, [dispatch, state.library, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools == null, state.tools?.aiSummary.generated, completedContentJobs]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools == null, state.tools?.aiSummary.generated, completedContentJobs]);
 
   useEffect(() => {
     if (
@@ -672,10 +811,12 @@ function useWorkspaceDataEffects(state, dispatch) {
     ) {
       return undefined;
     }
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
     let cancelled = false;
     const refresh = () => {
-      loadVideoTools(state.selectedSeriesId, state.selectedVideoId)
-        .then((tools) => { if (!cancelled) dispatch({ type: "tools_loaded", tools }); })
+      loadVideoTools(seriesId, videoId)
+        .then((tools) => { if (!cancelled) dispatch({ type: "tools_loaded", tools, seriesId, videoId }); })
         .catch(() => {});
     };
     const intervalId = window.setInterval(refresh, 2500);
@@ -686,26 +827,29 @@ function useWorkspaceDataEffects(state, dispatch) {
   }, [dispatch, state.selectedContextType, state.selectedSeriesId, state.selectedVideoId, state.tools?.aiSummary?.status]);
 
   useEffect(() => {
-    const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
     if (
-      !selectedVideo ||
+      !selectedVideoExists ||
       state.selectedContextType !== "video"
     ) {
       dispatch({ type: "notes_cleared" });
       return;
     }
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
     let cancelled = false;
     dispatch({ type: "notes_loading_started" });
-    loadVideoNotes(state.selectedSeriesId, state.selectedVideoId)
+    loadVideoNotes(seriesId, videoId)
       .then((notes) => {
         if (!cancelled) {
-          dispatch({ type: "notes_loaded", notes });
+          dispatch({ type: "notes_loaded", notes, seriesId, videoId });
         }
       })
       .catch((error) => {
         if (!cancelled) {
           dispatch({
             type: "load_failed",
+            seriesId,
+            videoId,
             message: error instanceof Error ? error.message : "笔记加载失败",
           });
         }
@@ -714,7 +858,7 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, state.library, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType]);
 }
 return useWorkspaceDataEffects;
 }

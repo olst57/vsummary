@@ -65,37 +65,57 @@ export function WorkspaceStudyPlanView({ scope, seriesId, videoId, available, se
   // 默认只展开“今天”那一课；这里记的是用户手动切换过展开状态的课。
   const [toggledSessions, setToggledSessions] = useState(() => new Set());
   const unsubscribeRef = useRef(null);
+  const scopeTokenRef = useRef(0);
 
   // 视频页读的也是课程计划，只显示包含这个视频的那几天。
   const planUrl = `/api/series/${encodeURIComponent(seriesId)}/study-plan`;
 
-  const loadPlan = useCallback(async () => {
+  const loadPlan = useCallback(async (scopeToken = scopeTokenRef.current) => {
     const payload = await api.fetchJson(planUrl, undefined, { notFoundValue: null });
-    setPlan(payload ?? null);
+    if (scopeTokenRef.current === scopeToken) {
+      setPlan(payload ?? null);
+    }
   }, [api, planUrl]);
 
   useEffect(() => {
     let cancelled = false;
+    const scopeToken = scopeTokenRef.current + 1;
+    scopeTokenRef.current = scopeToken;
+    // Switching video or series invalidates any job stream or save from the previous scope.
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+    setProgress(null);
+    setSavingIndex(null);
     setLoading(true);
     setError(null);
     setPlan(null);
     api.fetchJson(planUrl, undefined, { notFoundValue: null })
-      .then((payload) => { if (!cancelled) setPlan(payload ?? null); })
-      .catch((reason) => { if (!cancelled) setError(reason instanceof Error ? reason.message : "学习计划读取失败"); })
-      .finally(() => { if (!cancelled) setLoading(false); });
+      .then((payload) => { if (!cancelled && scopeTokenRef.current === scopeToken) setPlan(payload ?? null); })
+      .catch((reason) => { if (!cancelled && scopeTokenRef.current === scopeToken) setError(reason instanceof Error ? reason.message : "学习计划读取失败"); })
+      .finally(() => { if (!cancelled && scopeTokenRef.current === scopeToken) setLoading(false); });
     return () => { cancelled = true; };
-  }, [api, planUrl]);
+  }, [api, planUrl, scope, videoId]);
 
-  useEffect(() => () => unsubscribeRef.current?.(), []);
+  useEffect(() => () => {
+    scopeTokenRef.current += 1;
+    unsubscribeRef.current?.();
+    unsubscribeRef.current = null;
+  }, []);
 
   async function generate(dailyMinutes) {
+    const scopeToken = scopeTokenRef.current;
     setDialogOpen(false);
     setError(null);
     let submitted;
     try {
       submitted = await onGenerate?.(dailyMinutes);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "学习计划生成失败");
+      if (scopeTokenRef.current === scopeToken) {
+        setError(reason instanceof Error ? reason.message : "学习计划生成失败");
+      }
+      return;
+    }
+    if (scopeTokenRef.current !== scopeToken) {
       return;
     }
     if (!submitted?.jobId) {
@@ -103,25 +123,53 @@ export function WorkspaceStudyPlanView({ scope, seriesId, videoId, available, se
     }
     setProgress({ status: "queued", startedAt: Date.now() / 1000 });
     unsubscribeRef.current?.();
-    unsubscribeRef.current = api.subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
+    unsubscribeRef.current = null;
+    let unsubscribe = null;
+    let finished = false;
+    const stopSubscription = () => {
+      finished = true;
+      if (unsubscribeRef.current === unsubscribe) {
+        unsubscribeRef.current = null;
+      }
+      unsubscribe?.();
+    };
+    unsubscribe = api.subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
+      if (scopeTokenRef.current !== scopeToken) {
+        return;
+      }
+      if (finished || unsubscribeRef.current !== unsubscribe) {
+        return;
+      }
       setProgress(snapshot);
       if (snapshot.status === "completed") {
-        unsubscribeRef.current?.();
+        stopSubscription();
         try {
-          await loadPlan();
+          await loadPlan(scopeToken);
         } catch (reason) {
-          setError(reason instanceof Error ? reason.message : "学习计划读取失败");
+          if (scopeTokenRef.current === scopeToken) {
+            setError(reason instanceof Error ? reason.message : "学习计划读取失败");
+          }
         }
-        setProgress(null);
+        if (scopeTokenRef.current === scopeToken) {
+          setProgress(null);
+        }
       } else if (snapshot.status === "failed" || snapshot.status === "cancelled") {
-        unsubscribeRef.current?.();
+        stopSubscription();
         setProgress(null);
         setError(snapshot.error || snapshot.detail || "学习计划生成失败");
       }
     });
+    if (finished) {
+      unsubscribe?.();
+    } else if (scopeTokenRef.current === scopeToken) {
+      unsubscribeRef.current = unsubscribe;
+    } else {
+      unsubscribe?.();
+    }
   }
 
   async function toggleDone(session) {
+    const scopeToken = scopeTokenRef.current;
     setSavingIndex(session.index);
     setError(null);
     try {
@@ -130,11 +178,17 @@ export function WorkspaceStudyPlanView({ scope, seriesId, videoId, available, se
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ plan_id: plan.id ?? null, index: session.index, completed_on: session.completedOn ? null : localIsoDate(new Date()) }),
       });
-      setPlan(updated);
+      if (scopeTokenRef.current === scopeToken) {
+        setPlan(updated);
+      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "进度保存失败");
+      if (scopeTokenRef.current === scopeToken) {
+        setError(reason instanceof Error ? reason.message : "进度保存失败");
+      }
     } finally {
-      setSavingIndex(null);
+      if (scopeTokenRef.current === scopeToken) {
+        setSavingIndex(null);
+      }
     }
   }
 

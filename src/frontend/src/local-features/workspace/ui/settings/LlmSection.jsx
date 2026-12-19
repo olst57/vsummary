@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  isImeComposing,
   WorkspaceProviderSelect,
   WorkspaceSegmentedControl,
   WorkspaceSettingRow,
@@ -194,6 +195,7 @@ export function LlmSection({
             onChange={(nextValue) => onChangeSetting("openaiBaseUrl", nextValue)}
             onBlur={() => void commitProviderFields()}
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 void commitProviderFields();
@@ -246,6 +248,7 @@ export function LlmSection({
                 onChange={(nextValue) => onChangeSetting("openaiModel", nextValue)}
                 onBlur={() => void commitProviderFields()}
                 onKeyDown={(event) => {
+                  if (isImeComposing(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                     void commitProviderFields();
@@ -320,6 +323,7 @@ export function LlmSection({
               aria-label="API Key"
               onChange={(nextValue) => onChangeSetting("openaiApiKey", nextValue)}
               onKeyDown={(event) => {
+                if (isImeComposing(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   void handleSaveKey();

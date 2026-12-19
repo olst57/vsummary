@@ -36,6 +36,47 @@ import { applyChatStreamEvent, appendChatThreadMessage } from "./workspaceChatSt
 import { PLAYGROUND_SERIES_ID } from "./workspaceControllerConstants";
 import { buildVideoKey, updateVideoCardInLibrary } from "./workspaceControllerUtils";
 
+let nextSeekRequestSequence = 0;
+
+function buildPlayerSeekRequest(seek, videoId) {
+  if (!Number.isFinite(seek?.seconds)) {
+    return null;
+  }
+  nextSeekRequestSequence += 1;
+  const explicitRequestId = typeof seek?.requestId === "string" ? seek.requestId.trim() : "";
+  return {
+    seconds: seek.seconds,
+    endSeconds: seek.endSeconds ?? null,
+    query: typeof seek.query === "string" ? seek.query : "",
+    matchedText: typeof seek.matchedText === "string" ? seek.matchedText : "",
+    chapterTitle: seek.chapterTitle ?? "",
+    // A nonce keeps rapid seeks on the same video distinct even within one millisecond;
+    // the player dedupes on requestId.
+    requestId: explicitRequestId || `${Date.now()}-${videoId ?? ""}-${nextSeekRequestSequence}`,
+    reveal: true,
+  };
+}
+
+function hasLoadScope(action) {
+  return Object.prototype.hasOwnProperty.call(action, "seriesId")
+    || Object.prototype.hasOwnProperty.call(action, "videoId")
+    || Object.prototype.hasOwnProperty.call(action, "seriesScope");
+}
+
+function matchesLoadScope(state, action) {
+  if (!hasLoadScope(action)) {
+    // Legacy unscoped dispatches keep working; every in-package dispatch site
+    // now sends its scope so late cross-video responses can be ignored.
+    return true;
+  }
+  const seriesId = action.seriesId ?? null;
+  if (action.seriesScope === true) {
+    return state.selectedContextType === "series" && (state.selectedSeriesId ?? null) === seriesId;
+  }
+  const videoId = action.videoId ?? null;
+  return (state.selectedSeriesId ?? null) === seriesId && (state.selectedVideoId ?? null) === videoId;
+}
+
 function resolveNextSessionTitle(chatSessionListsByScope, chatBaseScopeKey, sessionId, message) {
   const currentMeta = getChatSessionMetaForScope(chatSessionListsByScope, chatBaseScopeKey, sessionId);
   const currentTitle = currentMeta?.title ?? "";
@@ -762,6 +803,9 @@ export function workspaceReducer(state, action) {
       };
       }
     case "load_failed":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         loading: false,
@@ -874,7 +918,18 @@ export function workspaceReducer(state, action) {
         state.selectedSeriesId === action.seriesId &&
         state.selectedVideoId === action.videoId
       ) {
-        return state;
+        const seekRequest = buildPlayerSeekRequest(action.seek, action.videoId);
+        const seekChapterId = action.seek?.chapterId ?? action.seek?.chapter_id ?? action.chapterId;
+        if (!seekRequest && seekChapterId == null) {
+          return state;
+        }
+        // Re-selecting the current video for a timestamp (e.g. a study-plan or
+        // courseware jump) only moves the seek request; loaded content stays.
+        return {
+          ...state,
+          ...(seekRequest ? { playerSeekRequest: seekRequest } : {}),
+          ...(seekChapterId != null ? { selectedChapterId: seekChapterId } : {}),
+        };
       }
       const chatBaseScopeKey = buildChatScopeKey("video", action.seriesId, action.videoId);
       const chatSessionScope = resolveChatSessionsForScope(
@@ -897,23 +952,18 @@ export function workspaceReducer(state, action) {
         knowledgeCards: null,
         knowledgeCardsFeedback: null,
         notes: null,
-        selectedChapterId: null,
+        selectedChapterId: action.seek?.chapterId ?? action.seek?.chapter_id ?? action.chapterId ?? null,
         selectedNodeId: null,
-        playerSeekRequest: Number.isFinite(action.seek?.seconds) ? {
-          seconds: action.seek.seconds,
-          endSeconds: action.seek.endSeconds ?? null,
-          query: "",
-          matchedText: "",
-          chapterTitle: action.seek.chapterTitle ?? "",
-          requestId: `${Date.now()}-${action.videoId}`,
-          reveal: true,
-        } : null,
+        playerSeekRequest: buildPlayerSeekRequest(action.seek, action.videoId),
         // A transcript jump belongs to the scope it was requested in, not the next one opened.
         citationFocus: null,
         generationProgress: null,
         generationSnapshot: null,
         generatingSeriesId: null,
         generationMode: null,
+        mindmapGenerationProgress: null,
+        generatingMindmapKey: null,
+        savingNote: false,
         downloadingVideoKey: null,
         videoDownloadProgress: null,
         chatBaseScopeKey,
@@ -966,6 +1016,9 @@ export function workspaceReducer(state, action) {
         citationFocus: null,
         generationProgress: null,
         generationSnapshot: null,
+        mindmapGenerationProgress: null,
+        generatingMindmapKey: null,
+        savingNote: false,
         downloadingVideoKey: null,
         videoDownloadProgress: null,
         chatBaseScopeKey,
@@ -985,6 +1038,9 @@ export function workspaceReducer(state, action) {
         error: "",
       };
     case "tools_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         tools: action.tools,
@@ -1015,6 +1071,9 @@ export function workspaceReducer(state, action) {
         error: "",
       };
     case "summary_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return createSummaryLoadedState(action.summary, {
         ...state,
         error: "",
@@ -1034,6 +1093,9 @@ export function workspaceReducer(state, action) {
         error: "",
       };
     case "series_overview_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         seriesOverviewSummariesByVideoId: action.summariesByVideoId,
@@ -1053,6 +1115,9 @@ export function workspaceReducer(state, action) {
         error: "",
       };
     case "mindmap_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return createMindmapLoadedState(action.mindmap, {
         ...state,
         error: "",
@@ -1085,6 +1150,9 @@ export function workspaceReducer(state, action) {
         error: "",
       };
     case "knowledge_cards_generation_progress_updated":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
@@ -1094,6 +1162,9 @@ export function workspaceReducer(state, action) {
         },
       };
     case "knowledge_cards_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         knowledgeCards: action.cards,
@@ -1140,6 +1211,9 @@ export function workspaceReducer(state, action) {
         error: "",
       };
     case "notes_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         notes: action.notes,
@@ -1161,14 +1235,23 @@ export function workspaceReducer(state, action) {
     case "ai_summary_loading_started":
       return { ...state, aiSummaryLoading: true, error: "" };
     case "ai_summary_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return { ...state, aiSummary: action.summary, aiSummaryLoading: false, generatingAiSummary: false, error: "" };
     case "ai_summary_cleared":
       return { ...state, aiSummary: null, aiSummaryLoading: false, generatingAiSummary: false };
     case "ai_summary_generation_started":
       return { ...state, generatingAiSummary: true, error: "" };
     case "ai_summary_generation_failed":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return { ...state, generatingAiSummary: false, error: action.message };
     case "note_created":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         savingNote: false,
@@ -1185,6 +1268,9 @@ export function workspaceReducer(state, action) {
           },
       };
     case "note_updated":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         savingNote: false,
@@ -1196,6 +1282,9 @@ export function workspaceReducer(state, action) {
           },
       };
     case "note_deleted":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         savingNote: false,
@@ -1835,6 +1924,9 @@ export function workspaceReducer(state, action) {
         error: "",
       };
     case "mindmap_generation_succeeded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return createMindmapLoadedState(action.mindmap, {
         ...state,
         tools: state.tools == null
@@ -1955,16 +2047,18 @@ export function workspaceReducer(state, action) {
         ...state,
         contextUsageLoading: state.chatScopeKey != null,
       };
-    case "context_usage_loaded":
+    case "context_usage_loaded": {
+      const matchesLiveScope = state.chatScopeKey === action.chatScopeKey;
+      const clearLoading = matchesLiveScope || state.chatScopeKey == null;
       return {
         ...state,
-        contextUsageLoading: false,
-        contextUsage:
-          action.currentScopeKey === action.chatScopeKey
-            ? action.usage
-            : state.contextUsage,
+        // A late response for a scope that is no longer open must not clear the
+        // loading flag or usage of the scope that is open now.
+        contextUsageLoading: clearLoading ? false : state.contextUsageLoading,
+        contextUsage: matchesLiveScope ? action.usage : state.contextUsage,
         contextUsageByScope: setContextUsageForScope(state.contextUsageByScope, action.chatScopeKey, action.usage),
       };
+    }
     case "knowledge_memory_status_loaded":
       return {
         ...state,
@@ -1974,6 +2068,9 @@ export function workspaceReducer(state, action) {
       return { ...state, seriesMindmapLoading: true, error: "" };
 
     case "series_mindmap_loaded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         seriesMindmap: action.mindmap,
@@ -1998,6 +2095,9 @@ export function workspaceReducer(state, action) {
       };
 
     case "series_mindmap_generation_succeeded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         seriesMindmap: action.mindmap,
@@ -2005,6 +2105,9 @@ export function workspaceReducer(state, action) {
         seriesSelectedNodeId: action.mindmap?.children?.[0]?.id ?? action.mindmap?.id ?? null,
       };
     case "mindmap_generation_progress_updated":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
@@ -2015,8 +2118,14 @@ export function workspaceReducer(state, action) {
       };
 
     case "mindmap_generation_progress_cleared":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return { ...state, mindmapGenerationProgress: null };
     case "generation_notice_recorded":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
       return {
         ...state,
         generationNotice: resolveNextGenerationNotice(

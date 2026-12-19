@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { WorkspaceSettingRow, WorkspaceTextInput } from "@alpha03123/vsummary-workspace-ui";
+import { isImeComposing, WorkspaceSettingRow, WorkspaceTextInput } from "@alpha03123/vsummary-workspace-ui";
 import { ChevronDown, Download, LoaderCircle, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { RUNTIME_EXTENSION_PACKAGES } from "./settingsConfig";
 import { Callout, JumpLink, SectionLabel, StatusPill, UnsavedBadge } from "./settingsUi";
@@ -574,6 +574,7 @@ export function RuntimeTab({
           onChange={(nextValue) => onChangeSetting("hfEndpoint", nextValue)}
           onBlur={() => void commitHfEndpoint()}
           onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               void commitHfEndpoint();
