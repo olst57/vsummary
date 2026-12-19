@@ -6,6 +6,10 @@ import {
   WORKSPACE_LAYOUT_STORAGE_KEY,
   clampPlayerWidth,
   createB1DefaultLayout,
+  createFocusSinglePaneLayout,
+  createPureContentDualPaneLayout,
+  detectActiveLayoutPreset,
+  extractContentDualPaneSnapshot,
   getB1AnchoredParts,
   isB1DualPaneLayout,
   loadWorkspaceLayout,
@@ -312,5 +316,57 @@ test("createB1DefaultLayout resets to B1 defaults while preserving sidebar and c
     type: "split",
     direction: "row",
     children: ["preview::default", "ai-summary::default"],
+  });
+  assert.equal(reset.playerVisible, true);
+});
+
+test("orthogonal playerVisible and pure-content dual-pane presets preserve anchored preview and remembered pair", () => {
+  const initial = createB1DefaultLayout({ sidebarWidth: 300, chatDrawerWidth: 480 });
+  assert.equal(detectActiveLayoutPreset(initial, "video", true), "media-dual");
+
+  const pureDual = createPureContentDualPaneLayout(initial, { tools: ["ai-summary", "notes"], splitPercentages: [55, 45] });
+  assert.equal(pureDual.playerVisible, false);
+  assert.equal(detectActiveLayoutPreset(pureDual, "video", true), "content-dual");
+  assert.equal(getB1AnchoredParts(pureDual.studioLayout, pureDual.panelTools, "video", true)?.leftPanelId, "preview::default");
+  assert.deepEqual(extractContentDualPaneSnapshot(pureDual.studioLayout, pureDual.panelTools, "video", true), {
+    tools: ["ai-summary", "notes"],
+    splitPercentages: [55, 45],
+  });
+
+  // Losslessly toggling playerVisible ON turns pure-content dual-pane into 3-pane custom without changing right subtree
+  const tempThreePane = { ...pureDual, playerVisible: true };
+  assert.equal(detectActiveLayoutPreset(tempThreePane, "video", true), "custom");
+  const backToPureDual = { ...tempThreePane, playerVisible: false };
+  assert.equal(detectActiveLayoutPreset(backToPureDual, "video", true), "content-dual");
+  assert.deepEqual(extractContentDualPaneSnapshot(backToPureDual.studioLayout, backToPureDual.panelTools, "video", true), {
+    tools: ["ai-summary", "notes"],
+    splitPercentages: [55, 45],
+  });
+
+  const focusSingle = createFocusSinglePaneLayout(pureDual, { toolId: "mindmap" });
+  assert.equal(focusSingle.playerVisible, false);
+  assert.equal(detectActiveLayoutPreset(focusSingle, "video", true), "focus-single");
+  assert.deepEqual(focusSingle.rememberedContentDualPane, {
+    tools: ["ai-summary", "notes"],
+    splitPercentages: [55, 45],
+  });
+
+  // Switching back to pure-content dual-pane without explicit tools restores remembered pair & ratio
+  const restoredDual = createPureContentDualPaneLayout(focusSingle);
+  assert.deepEqual(extractContentDualPaneSnapshot(restoredDual.studioLayout, restoredDual.panelTools, "video", true), {
+    tools: ["ai-summary", "notes"],
+    splitPercentages: [55, 45],
+  });
+
+  // Persisting and reloading pure-content dual-pane keeps both content panels and playerVisible=false intact
+  const reloadStorage = createMemoryStorage({
+    [`${WORKSPACE_LAYOUT_STORAGE_KEY}:video`]: JSON.stringify(restoredDual),
+  });
+  const reloadedDual = loadWorkspaceLayout("video", reloadStorage);
+  assert.equal(reloadedDual.playerVisible, false);
+  assert.equal(detectActiveLayoutPreset(reloadedDual, "video", true), "content-dual");
+  assert.deepEqual(extractContentDualPaneSnapshot(reloadedDual.studioLayout, reloadedDual.panelTools, "video", true), {
+    tools: ["ai-summary", "notes"],
+    splitPercentages: [55, 45],
   });
 });

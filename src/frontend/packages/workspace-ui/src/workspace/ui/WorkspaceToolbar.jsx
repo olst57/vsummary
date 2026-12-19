@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BookOpenText,
+  Check,
   ChevronDown,
   LayoutPanelLeft,
   MessageSquare,
+  MonitorPlay,
   PanelBottom,
   PanelRight,
   RotateCcw,
@@ -17,6 +19,75 @@ import {
 
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { WorkspaceOverflowMenu } from "./shared/WorkspaceOverflowMenu";
+
+const CONTENT_DUAL_PAIRS = [
+  { id: "summary-overview", label: "概括 + 逐字稿", tools: ["ai-summary", "overview"] },
+  { id: "summary-notes", label: "概括 + 笔记", tools: ["ai-summary", "notes"] },
+  { id: "overview-notes", label: "逐字稿 + 笔记", tools: ["overview", "notes"] },
+  { id: "mindmap-notes", label: "导图 + 笔记", tools: ["mindmap", "notes"] },
+];
+
+function LayoutPresetThumbnail({ preset, active }) {
+  const frameClass = active
+    ? "border-accent/40 bg-accent/5"
+    : "border-line bg-muted/70";
+  const playerBlockClass = active ? "bg-accent/30 border-accent/40" : "bg-line/80 border-line-strong/60";
+  const contentBlockClass = active ? "bg-accent/15 border-accent/30" : "bg-surface border-line";
+
+  if (preset === "media-dual") {
+    return (
+      <span className={`flex h-7 w-11 shrink-0 gap-1 rounded-md border p-1 ${frameClass}`} aria-hidden="true">
+        <span className={`flex w-[44%] flex-col gap-0.5 rounded-[3px] border p-0.5 ${playerBlockClass}`}>
+          <span className="h-2 rounded-[1px] bg-current opacity-20" />
+          <span className="h-1 w-2/3 rounded-[1px] bg-current opacity-15" />
+        </span>
+        <span className={`flex-1 rounded-[3px] border ${contentBlockClass}`} />
+      </span>
+    );
+  }
+  if (preset === "content-dual") {
+    return (
+      <span className={`flex h-7 w-11 shrink-0 gap-1 rounded-md border p-1 ${frameClass}`} aria-hidden="true">
+        <span className={`flex-1 rounded-[3px] border ${contentBlockClass}`} />
+        <span className={`flex-1 rounded-[3px] border ${contentBlockClass}`} />
+      </span>
+    );
+  }
+  return (
+    <span className={`flex h-7 w-11 shrink-0 rounded-md border p-1 ${frameClass}`} aria-hidden="true">
+      <span className={`flex-1 rounded-[3px] border ${contentBlockClass}`} />
+    </span>
+  );
+}
+
+function handleLayoutMenuKeyDown(event) {
+  if (event.isComposing || event.keyCode === 229) {
+    return;
+  }
+  const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+  if (!keys.includes(event.key)) {
+    return;
+  }
+  const items = Array.from(
+    event.currentTarget.querySelectorAll('[role="menuitem"]:not(:disabled)'),
+  );
+  if (!items.length) {
+    return;
+  }
+  event.preventDefault();
+  const currentIndex = items.indexOf(document.activeElement);
+  let nextIndex = 0;
+  if (event.key === "ArrowDown") {
+    nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0;
+  } else if (event.key === "ArrowUp") {
+    nextIndex = currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1;
+  } else if (event.key === "Home") {
+    nextIndex = 0;
+  } else if (event.key === "End") {
+    nextIndex = items.length - 1;
+  }
+  items[nextIndex]?.focus?.();
+}
 
 
 
@@ -33,6 +104,12 @@ export function WorkspaceToolbar({
   chatDrawerOpen = false,
   onOpenCommandPalette = null,
   onOpenUsagePage,
+  playerVisible = true,
+  onTogglePlayer = null,
+  activeLayoutPreset = "custom",
+  activeContentDualTools = null,
+  onSelectLayoutPreset = null,
+  focusedPanelLabel = "",
   onSplitPanel = null,
   onResetLayout = null,
   canResetLayout = false,
@@ -42,7 +119,7 @@ export function WorkspaceToolbar({
   brand,
 }) {
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
-  const hasLayoutActions = Boolean(onSplitPanel || (onResetLayout && canResetLayout));
+  const hasLayoutActions = Boolean(onSelectLayoutPreset || onSplitPanel || onResetLayout);
   useEffect(() => {
     if (!hasLayoutActions) {
       setLayoutMenuOpen(false);
@@ -117,13 +194,29 @@ export function WorkspaceToolbar({
       </div>
 
       <div className="flex shrink-0 items-center gap-1 md:gap-2">
+        {onTogglePlayer ? (
+          <button
+            type="button"
+            onClick={onTogglePlayer}
+            aria-pressed={playerVisible}
+            aria-label={playerVisible ? "隐藏播放器" : "显示播放器"}
+            title={playerVisible ? "隐藏播放器 (P)" : "显示播放器 (P)"}
+            className={`inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 sm:h-7 sm:w-7 ${
+              playerVisible
+                ? "border-accent/30 bg-accent/10 text-accent hover:bg-accent/15"
+                : "border-line/80 bg-muted text-subtle hover:border-accent/40 hover:text-strong"
+            }`}
+          >
+            <MonitorPlay size={13} className="shrink-0" aria-hidden="true" />
+          </button>
+        ) : null}
         {hasLayoutActions ? (
           <WorkspaceOverflowMenu
             open={layoutMenuOpen}
             onOpenChange={setLayoutMenuOpen}
             label="面板布局"
             placement="bottom"
-            menuClassName="min-w-[180px]"
+            menuClassName={onSelectLayoutPreset ? "w-[272px]" : "min-w-[180px]"}
             triggerContent={(
               <>
                 <LayoutPanelLeft size={13} className="shrink-0" aria-hidden="true" />
@@ -141,10 +234,111 @@ export function WorkspaceToolbar({
                 : "border-line/80 bg-muted text-subtle hover:border-accent/40 hover:text-strong"
             }`}
           >
-            <div className="p-1" role="menu" aria-label="面板布局">
-              <p className="px-2.5 py-1 text-[11px] font-semibold text-faint">面板布局</p>
+            <div className="p-1" role="menu" aria-label="面板布局" onKeyDown={handleLayoutMenuKeyDown}>
+              {onSelectLayoutPreset ? (
+                <>
+                  <p className="px-2.5 py-1 text-[11px] font-semibold text-faint">快捷布局</p>
+                  <div className="space-y-1 px-1 pb-1">
+                    {[
+                      {
+                        id: "media-dual",
+                        title: "影音双栏",
+                        badge: "默认",
+                        description: "播放列 + 内容单栏",
+                      },
+                      {
+                        id: "content-dual",
+                        title: "纯内容双栏",
+                        badge: null,
+                        description: "隐藏播放器 · 双内容并排精读",
+                      },
+                      {
+                        id: "focus-single",
+                        title: "专注单栏",
+                        badge: null,
+                        description: "隐藏播放器 · 内容 100% 宽度",
+                      },
+                    ].map((preset) => {
+                      const active = activeLayoutPreset === preset.id;
+                      return (
+                        <div key={preset.id}>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onSelectLayoutPreset(preset.id);
+                              setLayoutMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center gap-2.5 rounded-xl border px-2 py-2 text-left transition-colors ${
+                              active
+                                ? "border-accent/30 bg-accent/10 text-strong"
+                                : "border-transparent text-body hover:bg-soft hover:text-strong"
+                            }`}
+                          >
+                            <LayoutPresetThumbnail preset={preset.id} active={active} />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1.5 text-xs font-semibold">
+                                <span className="truncate">{preset.title}</span>
+                                {preset.badge ? (
+                                  <span className="rounded bg-soft px-1 py-0.5 text-[10px] font-medium text-faint">
+                                    {preset.badge}
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span className="mt-0.5 block truncate text-[11px] text-faint">
+                                {preset.description}
+                              </span>
+                            </span>
+                            {active ? (
+                              <Check size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                            ) : null}
+                          </button>
+                          {preset.id === "content-dual" ? (
+                            <div className="mt-1 flex flex-wrap gap-1 px-1.5 pb-0.5">
+                              {CONTENT_DUAL_PAIRS.map((pair) => {
+                                const pairActive = activeLayoutPreset === "content-dual"
+                                  && Array.isArray(activeContentDualTools)
+                                  && activeContentDualTools[0] === pair.tools[0]
+                                  && activeContentDualTools[1] === pair.tools[1];
+                                return (
+                                  <button
+                                    key={pair.id}
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      onSelectLayoutPreset("content-dual", { tools: pair.tools });
+                                      setLayoutMenuOpen(false);
+                                    }}
+                                    className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                      pairActive
+                                        ? "border-accent/35 bg-accent/10 text-accent"
+                                        : "border-line/80 bg-muted text-subtle hover:border-accent/35 hover:text-strong"
+                                    }`}
+                                  >
+                                    {pair.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : null}
+
               {onSplitPanel ? (
                 <>
+                  {onSelectLayoutPreset ? <div className="my-1 border-t border-line-soft" /> : null}
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+                    <p className="text-[11px] font-semibold text-faint">
+                      {onSelectLayoutPreset ? "手动拆分" : "面板布局"}
+                    </p>
+                    {focusedPanelLabel ? (
+                      <span className="truncate text-[10px] text-faint">作用于：{focusedPanelLabel}</span>
+                    ) : null}
+                  </div>
                   <button
                     type="button"
                     role="menuitem"
@@ -171,22 +365,40 @@ export function WorkspaceToolbar({
                   </button>
                 </>
               ) : null}
-              {onResetLayout && canResetLayout ? (
+
+              {onResetLayout ? (
                 <>
-                  {onSplitPanel ? <div className="my-1 border-t border-line-soft" /> : null}
+                  {(onSelectLayoutPreset || onSplitPanel) ? <div className="my-1 border-t border-line-soft" /> : null}
                   <button
                     type="button"
                     role="menuitem"
+                    disabled={!canResetLayout}
                     onClick={() => {
+                      if (!canResetLayout) return;
                       onResetLayout();
                       setLayoutMenuOpen(false);
                     }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-body transition-colors hover:bg-soft hover:text-strong"
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                      canResetLayout
+                        ? "text-body hover:bg-soft hover:text-strong"
+                        : "cursor-not-allowed text-faint opacity-60"
+                    }`}
                   >
-                    <RotateCcw size={14} className="shrink-0 text-subtle" aria-hidden="true" />
-                    <span>重置双栏布局</span>
+                    <span className="inline-flex items-center gap-2">
+                      <RotateCcw size={14} className="shrink-0 text-subtle" aria-hidden="true" />
+                      <span>重置双栏布局</span>
+                    </span>
+                    {!canResetLayout ? (
+                      <span className="text-[10px] text-faint">当前为默认</span>
+                    ) : null}
                   </button>
                 </>
+              ) : null}
+
+              {onSelectLayoutPreset ? (
+                <p className="mt-1 border-t border-line-soft px-2.5 pt-1.5 pb-1 text-[10px] text-faint">
+                  P 开关播放器 · 拖分隔条调比例
+                </p>
               ) : null}
             </div>
           </WorkspaceOverflowMenu>

@@ -138,10 +138,26 @@ async function setupMockApi(page) {
         series_id: "series-bilibili-inbox",
         video_id: "video-1",
         title: "Git 常用命令 AI 概括",
-        content: "## 一、版本控制\n\n使用 `git init` 管理历史版本：\n\n```bash\ndocker pull nginx:alpine\n```\n\n## 二、三区模型\n\n工作区、暂存区与本地仓库：\n\n```bash\ndocker images nginx:alpine\ndocker ps\n```",
+        content: "## 一、版本控制\n\n使用 `git init` 管理历史版本：\n\n```bash\ndocker pull nginx:alpine\n```\n\n## 二、三区模型\n\n工作区、暂存区与本地仓库 [1]：\n\n```bash\ndocker images nginx:alpine\ndocker ps\n```",
         created_at: "2026-12-08T10:00:00Z",
         updated_at: "2026-12-08T10:00:00Z",
-        citations: [],
+        citations: [
+          {
+            id: "1",
+            label: "三区模型",
+            source_type: "transcript",
+            slots: [
+              {
+                target_type: "video",
+                video_id: "video-1",
+                chapter_id: "ch-2",
+                start_seconds: 120,
+                end_seconds: 135,
+                text: "工作区、暂存区与本地仓库",
+              },
+            ],
+          },
+        ],
       });
     }
     if (pathname === "/api/mock-subtitles.vtt") {
@@ -504,18 +520,46 @@ test("tool bar switching, D3 follow-playback sync, chapter seek, separator resiz
   const tokenAfterBottomSplit = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
   expect(tokenAfterBottomSplit).toBe("player-persisted");
 
-  // Top toolbar "面板布局" -> "重置双栏布局" restores dual-pane with default AI 概括 and hides the reset item
+  // Top toolbar "面板布局" -> "纯内容双栏" (hides player, keeps <video> mounted, shows 2 content panes)
+  await page.getByRole("button", { name: "面板布局" }).click();
+  await page.getByRole("menuitem", { name: /纯内容双栏/ }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+  await expect(page.locator('[data-b1-pane="player"]')).toBeHidden();
+  await expect(page.locator(".workspace-mosaic")).toBeVisible();
+  await expect(page.locator(".workspace-mosaic-window")).toHaveCount(2);
+  const tokenInPureDual = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
+  expect(tokenInPureDual).toBe("player-persisted");
+
+  // Press "P" to temporarily reveal player alongside the 2 content panes, then "P" again to collapse losslessly
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
+  await expect(page.locator('[data-b1-pane="player"]')).toBeVisible();
+  await expect(page.locator(".workspace-mosaic-window")).toHaveCount(2);
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+  await expect(page.locator('[data-b1-pane="player"]')).toBeHidden();
+  await expect(page.locator(".workspace-mosaic-window")).toHaveCount(2);
+
+  // Pair chip "概括 + 笔记" switches pure-content dual pane to AI 概括 + 我的笔记
+  await page.getByRole("button", { name: "面板布局" }).click();
+  await page.getByRole("menuitem", { name: "概括 + 笔记" }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+  await expect(page.locator(".workspace-mosaic-window")).toHaveCount(2);
+
+  // Top toolbar "面板布局" -> "重置双栏布局" restores dual-pane with default AI 概括 and disables the reset item
   await page.getByRole("button", { name: "面板布局" }).click();
   const layoutMenuBeforeReset = page.getByRole("menu", { name: "面板布局" });
-  await expect(layoutMenuBeforeReset.getByRole("menuitem", { name: "重置双栏布局" })).toBeVisible();
-  await layoutMenuBeforeReset.getByRole("menuitem", { name: "重置双栏布局" }).click();
+  await expect(layoutMenuBeforeReset.getByRole("menuitem", { name: /重置双栏布局/ })).toBeEnabled();
+  await layoutMenuBeforeReset.getByRole("menuitem", { name: /重置双栏布局/ }).click();
   await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-b1-mode", "dual-pane");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
   await expect(page.locator(".workspace-mosaic")).toHaveCount(0);
   await expect(contentTabs.getByRole("tab", { name: "AI 概括" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "面板布局" }).click();
   const layoutMenuAfterReset = page.getByRole("menu", { name: "面板布局" });
   await expect(layoutMenuAfterReset).toBeVisible();
-  await expect(layoutMenuAfterReset.getByRole("menuitem", { name: "重置双栏布局" })).toHaveCount(0);
+  await expect(layoutMenuAfterReset.getByRole("menuitem", { name: /重置双栏布局/ })).toBeDisabled();
   await page.keyboard.press("Escape");
   await expect(layoutMenuAfterReset).toHaveCount(0);
 });
@@ -562,19 +606,28 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await expect(cmdPaletteBtn).toBeVisible();
   await expect(cmdPaletteBtn).toHaveAttribute("title", "命令面板 (Ctrl+K)");
   await expect(cmdPaletteBtn).toHaveText("");
+  const playerToggleBtn = page.getByRole("button", { name: "隐藏播放器" });
+  await expect(playerToggleBtn).toBeVisible();
+  await expect(playerToggleBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(playerToggleBtn).toHaveAttribute("title", "隐藏播放器 (P)");
+  await expect(playerToggleBtn).toHaveText("");
   const badgeOrder = await page.evaluate(() => {
+    const playerBtn = document.querySelector('header button[aria-label="隐藏播放器"]');
     const layoutBtn = document.querySelector('header button[aria-label="面板布局"]');
     const healthBtn = Array.from(document.querySelectorAll("button")).find((node) => node.textContent?.includes("待配置 (3)"));
     const sourceBadge = Array.from(document.querySelectorAll("header *")).find((node) => node.textContent?.trim() === "Source");
     const cmdBtn = document.querySelector('header button[aria-label="打开命令面板"]');
     const chatBtn = document.querySelector('header button[aria-label="打开分析助手"]');
-    if (!layoutBtn || !healthBtn || !sourceBadge || !cmdBtn || !chatBtn) return null;
+    if (!playerBtn || !layoutBtn || !healthBtn || !sourceBadge || !cmdBtn || !chatBtn) return null;
+    const p = playerBtn.getBoundingClientRect();
     const l = layoutBtn.getBoundingClientRect();
     const h = healthBtn.getBoundingClientRect();
     const s = sourceBadge.getBoundingClientRect();
     const c = cmdBtn.getBoundingClientRect();
     const ch = chatBtn.getBoundingClientRect();
     return {
+      playerRight: Math.round(p.right),
+      layoutLeft: Math.round(l.left),
       layoutRight: Math.round(l.right),
       healthLeft: Math.round(h.left),
       healthRight: Math.round(h.right),
@@ -584,10 +637,11 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
       cmdRight: Math.round(c.right),
       chatLeft: Math.round(ch.left),
       cmdSameSizeAsChat: Math.abs(c.width - ch.width) <= 1 && Math.abs(c.height - ch.height) <= 1,
-      sameRow: Math.abs(l.top - h.top) <= 6 && Math.abs(h.top - s.top) <= 6 && Math.abs((c.top + c.height / 2) - (ch.top + ch.height / 2)) <= 2,
+      sameRow: Math.abs(p.top - l.top) <= 6 && Math.abs(l.top - h.top) <= 6 && Math.abs(h.top - s.top) <= 6 && Math.abs((c.top + c.height / 2) - (ch.top + ch.height / 2)) <= 2,
     };
   });
   expect(badgeOrder).not.toBeNull();
+  expect(badgeOrder.playerRight).toBeLessThanOrEqual(badgeOrder.layoutLeft);
   expect(badgeOrder.layoutRight).toBeLessThanOrEqual(badgeOrder.healthLeft);
   expect(badgeOrder.healthRight).toBeLessThanOrEqual(badgeOrder.sourceLeft);
   expect(badgeOrder.sourceRight).toBeLessThanOrEqual(badgeOrder.cmdLeft);
@@ -892,4 +946,193 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await expect(trayOpt).toHaveClass(/bg-surface/);
   expect(await page.evaluate(() => window.localStorage.getItem("video-include.desktop-close-behavior"))).toBe("tray");
   await page.keyboard.press("Escape");
+});
+
+test("orthogonal player toggle: auto-pause, hidden shortcuts, narrow keep-alive & recovery, citation toast, and menu arrow navigation", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setupMockApi(page);
+  await openSeries(page);
+
+  // Instrument <video> to observe pause/play calls, currentTime retention, and DOM identity across toggles & resize
+  const instrumented = await page.evaluate(() => {
+    const video = document.querySelector('[data-b1-pane="player"] video');
+    if (!video) return false;
+    video.__b1KeepAliveToken = "orthogonal-video-alive";
+    window.__videoStats = { playCalls: 0, pauseCalls: 0 };
+    let fakePaused = false;
+    let fakeTime = 42;
+    Object.defineProperty(video, "paused", {
+      configurable: true,
+      get: () => fakePaused,
+    });
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      get: () => 2,
+    });
+    Object.defineProperty(video, "duration", {
+      configurable: true,
+      get: () => 788,
+    });
+    Object.defineProperty(video, "currentTime", {
+      configurable: true,
+      get: () => fakeTime,
+      set: (val) => { fakeTime = Number(val); },
+    });
+    video.pause = () => {
+      window.__videoStats.pauseCalls += 1;
+      fakePaused = true;
+    };
+    video.play = () => {
+      window.__videoStats.playCalls += 1;
+      fakePaused = false;
+      return Promise.resolve();
+    };
+    return true;
+  });
+  expect(instrumented).toBe(true);
+
+  // 1. Hide player via "P": auto-pauses, preserves currentTime, sets hidden + inert + aria-hidden
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  const playerPane = page.locator('[data-b1-pane="player"]');
+  await expect(playerPane).toBeHidden();
+  await expect(playerPane).toHaveAttribute("aria-hidden", "true");
+  await expect(playerPane).toHaveAttribute("inert", "");
+  const afterHide = await page.evaluate(() => ({
+    ...window.__videoStats,
+    time: document.querySelector('[data-b1-pane="player"] video')?.currentTime,
+    token: document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken,
+  }));
+  expect(afterHide.pauseCalls).toBeGreaterThanOrEqual(1);
+  expect(afterHide.time).toBe(42);
+  expect(afterHide.token).toBe("orthogonal-video-alive");
+
+  // 2. While hidden, Space / ArrowRight / Shift+N / Shift+P must NOT trigger playback or switch videos
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Shift+N");
+  await page.keyboard.press("Shift+P");
+  const afterHiddenKeys = await page.evaluate(() => ({
+    ...window.__videoStats,
+    time: document.querySelector('[data-b1-pane="player"] video')?.currentTime,
+  }));
+  expect(afterHiddenKeys.playCalls).toBe(0);
+  expect(afterHiddenKeys.time).toBe(42);
+
+  // 3. Re-show via "P": stays paused at 42s and removes inert / aria-hidden
+  await page.keyboard.press("p");
+  await expect(playerPane).toBeVisible();
+  await expect(playerPane).not.toHaveAttribute("aria-hidden", "true");
+  await expect(playerPane).not.toHaveAttribute("inert", "");
+  const afterReshow = await page.evaluate(() => ({
+    ...window.__videoStats,
+    time: document.querySelector('[data-b1-pane="player"] video')?.currentTime,
+  }));
+  expect(afterReshow.playCalls).toBe(0);
+  expect(afterReshow.time).toBe(42);
+
+  // 4. Layout menu ArrowDown / Home / End keyboard navigation
+  await page.getByRole("button", { name: "面板布局" }).click();
+  const layoutMenu = page.getByRole("menu", { name: "面板布局" });
+  await expect(layoutMenu).toBeVisible();
+  const firstMenuItem = layoutMenu.locator('[role="menuitem"]:not(:disabled)').first();
+  await firstMenuItem.focus();
+  await page.keyboard.press("ArrowDown");
+  const focusedAfterDown = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+  expect(focusedAfterDown).toContain("纯内容双栏");
+  await page.keyboard.press("Home");
+  const focusedAfterHome = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+  expect(focusedAfterHome).toContain("影音双栏");
+  await page.keyboard.press("Escape");
+
+  // 5. Switch to pure-content dual-pane WITHOUT 逐字稿 ("概括 + 笔记"), click citation [1]:
+  //    must NOT pop open player, must NOT auto-play, and must show dual-action toast
+  await page.getByRole("button", { name: "面板布局" }).click();
+  await page.getByRole("menuitem", { name: "概括 + 笔记" }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+
+  await page.locator("a.citation-marker", { hasText: "1" }).first().click();
+  const locateToast = page.getByTestId("citation-locate-toast");
+  await expect(locateToast).toBeVisible();
+  await expect(locateToast).toContainText("引用 02:00 待定位");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+  expect(await page.evaluate(() => window.__videoStats.playCalls)).toBe(0);
+
+  // Clicking "切至逐字稿定位" switches right pane to 逐字稿 without popping open player
+  await locateToast.getByRole("button", { name: "切至逐字稿定位" }).click();
+  await expect(locateToast).toContainText("已定位至逐字稿 02:00");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+
+  // Pressing "P" after a hidden citation seek must reveal the player PAUSED (not replay the consumed seek)
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
+  expect(await page.evaluate(() => window.__videoStats.playCalls)).toBe(0);
+  expect(await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.currentTime)).toBe(120);
+
+  // Hide again -> click citation [1] (now with 逐字稿 open!) -> toast shows "已定位至逐字稿 02:00" -> click "展开看画面" plays
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+  await page.locator("a.citation-marker", { hasText: "1" }).first().click();
+  await expect(locateToast).toBeVisible();
+  await expect(locateToast).toContainText("已定位至逐字稿 02:00");
+  await locateToast.getByRole("button", { name: "展开看画面" }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
+  await expect(locateToast).toHaveCount(0);
+  expect(await page.evaluate(() => window.__videoStats.playCalls)).toBeGreaterThanOrEqual(1);
+
+  // Hide again -> Ctrl+K chapter jump must reveal & play the player without showing citationLocateToast
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+  const playCallsBeforePalette = await page.evaluate(() => window.__videoStats.playCalls);
+  await page.keyboard.press("Control+k");
+  const paletteDialog = page.getByRole("dialog", { name: "命令面板" });
+  await expect(paletteDialog).toBeVisible();
+  await paletteDialog.getByRole("combobox").fill("三区模型");
+  await page.keyboard.press("Enter");
+  await expect(paletteDialog).toHaveCount(0);
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
+  await expect(locateToast).toHaveCount(0);
+  expect(await page.evaluate(() => window.__videoStats.playCalls)).toBeGreaterThan(playCallsBeforePalette);
+
+  // 6. Desktop hidden -> Narrow single-pane -> 1-step toggle, citation reveal, & <video> keep-alive
+  await page.getByRole("button", { name: "面板布局" }).click();
+  await page.getByRole("menuitem", { name: /专注单栏/ }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+
+  await page.setViewportSize({ width: 700, height: 900 });
+  await expect(page.locator('[data-b1-single-pane="true"]')).toBeVisible();
+  expect(await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken)).toBe("orthogonal-video-alive");
+
+  // Top toolbar icon toggle is available on narrow viewport and recovers the player in 1 click
+  await page.getByRole("button", { name: "显示播放器" }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
+  await expect(playerPane).toBeVisible();
+  await expect(page.getByRole("button", { name: "隐藏播放器" })).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken)).toBe("orthogonal-video-alive");
+
+  // Single-pane "P" switches back to content in 1 press without clobbering persisted desktop playerVisible
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(playerPane).toBeHidden();
+  await expect(page.getByRole("button", { name: "显示播放器" })).toHaveAttribute("aria-pressed", "false");
+
+  // On narrow content view, switch to AI 概括 and click citation [1] -> pops locate toast, and "展开看画面" switches to player & plays
+  await page.locator('[role="tablist"][aria-label="内容工具切换"]').getByRole("tab", { name: "AI 概括" }).click();
+  const playCallsBeforeNarrowReveal = await page.evaluate(() => window.__videoStats.playCalls);
+  await page.locator("a.citation-marker", { hasText: "1" }).first().click();
+  await expect(locateToast).toBeVisible();
+  await locateToast.getByRole("button", { name: "展开看画面" }).click();
+  await expect(playerPane).toBeVisible();
+  await expect(locateToast).toHaveCount(0);
+  expect(await page.evaluate(() => window.__videoStats.playCalls)).toBeGreaterThan(playCallsBeforeNarrowReveal);
+
+  // Switch back to content pane via P, then widen to desktop 1440px: desktop player stays visible & mounted
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(playerPane).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(playerPane).toBeVisible();
+  expect(await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken)).toBe("orthogonal-video-alive");
 });

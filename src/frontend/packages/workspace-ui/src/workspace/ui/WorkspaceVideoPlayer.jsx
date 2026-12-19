@@ -23,11 +23,15 @@ export function WorkspaceVideoPlayer({
   playbackRate = 1,
   onPlaybackRateChange = null,
   compactStage = false,
+  active = true,
   preferenceStorage = null,
 }) {
   const videoRef = useRef(null);
   const subtitleTrackRef = useRef(null);
   const resumedVideoSourceRef = useRef(null);
+  const activeRef = useRef(active);
+  const lastHandledSeekKeyRef = useRef(null);
+  activeRef.current = active;
   const isAudioSource = videoSourceType === "audio";
   useVideoVolume(videoRef, isAudioSource ? null : videoSource, preferenceStorage);
   const nativeFullscreen = useNativeFullscreenSubtitles({
@@ -61,10 +65,24 @@ export function WorkspaceVideoPlayer({
   }, []);
 
   useEffect(() => {
+    if (!active && videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+    }
+  }, [active]);
+
+  useEffect(() => {
     if (isAudioSource || !playerSeekRequest || !videoRef.current) {
       return;
     }
 
+    const requestKey = playerSeekRequest.requestId
+      ?? `${videoSource ?? ""}::${playerSeekRequest.seconds}::${playerSeekRequest.reveal ? "reveal" : "silent"}`;
+    if (lastHandledSeekKeyRef.current === requestKey) {
+      return;
+    }
+    lastHandledSeekKeyRef.current = requestKey;
+
+    const shouldAutoPlay = Boolean(activeRef.current || playerSeekRequest.reveal === true);
     const video = videoRef.current;
     const seekTo = () => {
       if (!Number.isFinite(playerSeekRequest.seconds)) {
@@ -76,7 +94,9 @@ export function WorkspaceVideoPlayer({
           ? Math.max(0, playerSeekRequest.seconds)
           : Math.min(Math.max(0, playerSeekRequest.seconds), duration);
       video.currentTime = nextSeconds;
-      startVideoPlayback(video);
+      if (shouldAutoPlay) {
+        startVideoPlayback(video);
+      }
     };
 
     if (video.readyState >= 1) {
@@ -93,6 +113,7 @@ export function WorkspaceVideoPlayer({
   // Every switch to a source may resume it again, including one already resumed this session.
   useEffect(() => {
     resumedVideoSourceRef.current = null;
+    lastHandledSeekKeyRef.current = null;
   }, [videoSource]);
 
   useEffect(() => {

@@ -1,7 +1,9 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Captions, LoaderCircle, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, Captions, LoaderCircle, MonitorPlay, RefreshCw, X } from "lucide-react";
+import { formatTimestamp } from "../../shared/lib/time";
+import { SERIES_TOOL_TILES, TOOL_TILES } from "./workspaceToolMeta";
 import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
 import { WorkspaceVideoScopePane } from "./WorkspaceVideoScopePane";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
@@ -37,7 +39,7 @@ import {
   persistSubtitleStylePreference,
   useSubtitleEnabledPreference,
 } from "./WorkspaceNativeSubtitleSettings";
-import { clampChatDrawerWidth, clampPlayerWidth, clampSidebarWidth, createB1DefaultLayout, createPanelId, getB1AnchoredParts, getPanelType, getStudioPanelIds, isB1DualPaneLayout, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, resolveEffectivePlayerWidth, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
+import { clampChatDrawerWidth, clampPlayerWidth, clampSidebarWidth, createB1DefaultLayout, createFocusSinglePaneLayout, createPanelId, createPureContentDualPaneLayout, detectActiveLayoutPreset, extractContentDualPaneSnapshot, getB1AnchoredParts, getPanelType, getStudioPanelIds, isB1DualPaneLayout, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, resolveEffectivePlayerWidth, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
 import { isPlaygroundSeries } from "../model/workspaceControllerConstants";
 
@@ -242,6 +244,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     });
   };
   const [followOverviewPlayback, setFollowOverviewPlayback] = useState(false);
+  const [citationLocateToast, setCitationLocateToast] = useState(null);
   const [chatDraft, setChatDraft] = useState("");
   const containerRef = useRef(null);
   const mainAreaRef = useRef(null);
@@ -316,8 +319,46 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   )
     ? layout.studioLayout.splitPercentages[0] / 100
     : null;
+  const playerVisible = studioScope === "video" && mediaPreviewEnabled
+    ? layout.playerVisible !== false
+    : true;
+  const effectiveMainWidth = mainWidth ?? (typeof window !== "undefined" ? window.innerWidth : 1094);
+  const isSinglePaneViewport = isNarrow || effectiveMainWidth < WORKSPACE_LAYOUT_LIMITS.b1DualPaneMinMainWidth;
+  const studioPanelIds = getStudioPanelIds(layout.studioLayout);
+  const hasPreviewPanel = studioPanelIds.some(
+    (panelId) => (layout.panelTools[panelId] ?? getPanelType(panelId)) === "preview",
+  );
+  const isPlayerPaneShown = studioScope === "video" && mediaPreviewEnabled
+    ? (b1Anchored
+      ? (isSinglePaneViewport ? (playerVisible && b1ActivePane === "player") : playerVisible)
+      : hasPreviewPanel)
+    : false;
+  const activeLayoutPreset = detectActiveLayoutPreset(layout, studioScope, mediaPreviewEnabled);
+  const activeContentDualSnapshot = extractContentDualPaneSnapshot(
+    layout.studioLayout,
+    layout.panelTools,
+    studioScope,
+    mediaPreviewEnabled,
+  );
+  const activeContentDualTools = activeContentDualSnapshot?.tools ?? null;
+  const focusedTargetPanelId = (() => {
+    const rightIds = b1Anchored
+      ? getStudioPanelIds(b1Anchored.rightSubtree)
+      : getStudioPanelIds(layout.studioLayout);
+    if (focusedPanel && rightIds.includes(focusedPanel)) {
+      return focusedPanel;
+    }
+    return rightIds[rightIds.length - 1] ?? null;
+  })();
+  const focusedTargetToolId = focusedTargetPanelId
+    ? (layout.panelTools[focusedTargetPanelId] ?? getPanelType(focusedTargetPanelId))
+    : null;
+  const focusedPanelLabel = focusedTargetToolId
+    ? (TOOL_TILES[focusedTargetToolId]?.label ?? SERIES_TOOL_TILES[focusedTargetToolId]?.label ?? (focusedTargetToolId === "studio" ? "全部工具" : ""))
+    : "";
   const canResetB1Layout = studioScope === "video" && mediaPreviewEnabled && (
     !b1Active
+    || !playerVisible
     || layout.playerWidthCustomized
     || (b1RightToolId != null && b1RightToolId !== "ai-summary")
   );
@@ -389,25 +430,109 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     setPlaybackTime(null);
     setPreviewPlaying(false);
     setFollowOverviewPlayback(false);
+    setCitationLocateToast(null);
   }, [selectedVideoKey]);
 
-  // A seek that asks to be seen (a study-plan segment) opens the player when no preview panel is
-  // showing; hosts without media preview jump the AI summary to that time instead.
-  // Other seeks (timestamps, citations) jump the AI summary when no player is showing.
+  useEffect(() => {
+    if (isPlayerPaneShown) {
+      setCitationLocateToast(null);
+    }
+  }, [isPlayerPaneShown]);
+
+  useEffect(() => {
+    if (!citationLocateToast) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setCitationLocateToast(null);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [citationLocateToast]);
+
+  // A seek that asks to be seen (a study-plan segment, Ctrl+K chapter jump, or explicit "展开看画面")
+  // reveals the player. Normal citation/timestamp seeks while the player is not currently visible use
+  // smart non-disruptive locate: scroll/highlight an open 逐字稿 pane and surface a lightweight toast.
   useEffect(() => {
     if (!playerSeekRequest || studioScope !== "video") return;
     if (!mediaPreviewEnabled) {
       if (playerSeekRequest.reveal) actions.focusOverviewAtTime(playerSeekRequest.seconds);
       return;
     }
-    const panelIds = getStudioPanelIds(layout.studioLayout);
-    if (panelIds.some((panelId) => (layout.panelTools[panelId] ?? getPanelType(panelId)) === "preview")) return;
+    if (!isPlayerPaneShown) {
+      if (playerSeekRequest.reveal) {
+        setCitationLocateToast(null);
+        if (isSinglePaneViewport) {
+          setB1ActivePane("player");
+        }
+        setLayout((current) => ensurePreviewAnchoredLayout(current));
+        return;
+      }
+      if (Number.isFinite(playerSeekRequest.seconds)) {
+        const rightIds = b1Anchored
+          ? getStudioPanelIds(b1Anchored.rightSubtree)
+          : studioPanelIds;
+        const hasOverviewPane = rightIds.some((id) => (
+          (layout.panelTools[id] ?? getPanelType(id)) === "overview"
+        ));
+        if (hasOverviewPane && citationFocus?.seconds !== playerSeekRequest.seconds) {
+          actions.focusOverviewAtTime(playerSeekRequest.seconds);
+        }
+        setCitationLocateToast({
+          requestId: playerSeekRequest.requestId ?? `${Date.now()}-${playerSeekRequest.seconds}`,
+          seconds: playerSeekRequest.seconds,
+          endSeconds: Number.isFinite(playerSeekRequest.endSeconds) ? playerSeekRequest.endSeconds : playerSeekRequest.seconds,
+          chapterTitle: playerSeekRequest.chapterTitle ?? "",
+          hasOverviewPane,
+        });
+      }
+      return;
+    }
+    if (hasPreviewPanel) return;
     if (playerSeekRequest.reveal) {
-      openStudioPanel("preview", "row", panelIds[0] ?? null);
+      if (isSinglePaneViewport) {
+        setB1ActivePane("player");
+      }
+      setLayout((current) => ensurePreviewAnchoredLayout(current));
     } else if (Number.isFinite(playerSeekRequest.seconds)) {
       actions.focusOverviewAtTime(playerSeekRequest.seconds);
     }
   }, [playerSeekRequest, studioScope]);
+
+  // Bare "P" toggles the player column in video workspaces (Shift+P remains previous video).
+  useEffect(() => {
+    if (
+      typeof window === "undefined"
+      || anyModalOpen
+      || !activeSeries
+      || isPlaygroundHome
+      || studioScope !== "video"
+      || !mediaPreviewEnabled
+    ) {
+      return undefined;
+    }
+    const handlePlayerToggleKeyDown = (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "p") return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement
+        && (
+          target.tagName === "INPUT"
+          || target.tagName === "TEXTAREA"
+          || target.tagName === "SELECT"
+          || target.isContentEditable
+          || target.closest('[contenteditable="true"], [role="textbox"], [role="dialog"], [role="menu"], video')
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      togglePlayerVisible();
+    };
+    window.addEventListener("keydown", handlePlayerToggleKeyDown);
+    return () => window.removeEventListener("keydown", handlePlayerToggleKeyDown);
+  }, [anyModalOpen, activeSeries, isPlaygroundHome, studioScope, mediaPreviewEnabled, playerVisible, isPlayerPaneShown, isSinglePaneViewport, b1Anchored, isSidebarOpen]);
 
   function updatePreviewPlaybackRate(nextRate) {
     const numeric = Number(nextRate);
@@ -573,10 +698,15 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
 
   function setPanelTool(panelId, toolId) {
     if ((!mediaPreviewEnabled && toolId === 'preview') || !STUDIO_PANEL_TYPES.has(toolId) || !isPanelAllowedForScope(toolId, studioScope)) return;
-    setLayout((current) => ({
-      ...current,
-      panelTools: { ...current.panelTools, [panelId]: toolId },
-    }));
+    setLayout((current) => {
+      const nextPanelTools = { ...current.panelTools, [panelId]: toolId };
+      const dualSnapshot = extractContentDualPaneSnapshot(current.studioLayout, nextPanelTools, studioScope, mediaPreviewEnabled);
+      return {
+        ...current,
+        panelTools: nextPanelTools,
+        ...(dualSnapshot ? { rememberedContentDualPane: dualSnapshot } : {}),
+      };
+    });
     setFocusedPanel(panelId);
   }
 
@@ -644,15 +774,189 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       if (!anchored) {
         return current;
       }
+      const nextStudioLayout = {
+        type: "split",
+        direction: "row",
+        children: [anchored.leftPanelId, nextRightSubtree],
+      };
+      const dualSnapshot = extractContentDualPaneSnapshot(nextStudioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
       return {
         ...current,
-        studioLayout: {
-          type: "split",
-          direction: "row",
-          children: [anchored.leftPanelId, nextRightSubtree],
-        },
+        studioLayout: nextStudioLayout,
+        ...(dualSnapshot ? { rememberedContentDualPane: dualSnapshot } : {}),
       };
     });
+  }
+
+  function ensurePreviewAnchoredLayout(current) {
+    const anchored = getB1AnchoredParts(current.studioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
+    if (anchored) {
+      return current.playerVisible === true ? current : { ...current, playerVisible: true };
+    }
+    const currentIds = getStudioPanelIds(current.studioLayout);
+    const hasPreview = currentIds.some((id) => (current.panelTools[id] ?? getPanelType(id)) === "preview");
+    if (hasPreview) {
+      return current.playerVisible === true ? current : { ...current, playerVisible: true };
+    }
+    return {
+      ...current,
+      playerVisible: true,
+      studioLayout: current.studioLayout
+        ? { type: "split", direction: "row", children: ["preview::default", current.studioLayout] }
+        : createB1DefaultLayout(current).studioLayout,
+    };
+  }
+
+  function togglePlayerVisible() {
+    if (studioScope !== "video" || !mediaPreviewEnabled) {
+      return;
+    }
+    const nextShown = !isPlayerPaneShown;
+    setCitationLocateToast(null);
+    if (nextShown) {
+      if (isSinglePaneViewport) {
+        setB1ActivePane("player");
+      }
+      if (
+        b1Anchored
+        && !b1Anchored.isDualPane
+        && isSidebarOpen
+        && typeof window !== "undefined"
+        && window.innerWidth < 1220
+      ) {
+        setIsSidebarOpen(false);
+      }
+      setLayout((current) => ensurePreviewAnchoredLayout(current));
+      return;
+    }
+    if (b1Anchored && isSinglePaneViewport) {
+      // On single-pane viewports, switching back to content should not clobber persisted desktop playerVisible.
+      setB1ActivePane("content");
+      return;
+    }
+    setLayout((current) => {
+      const anchored = getB1AnchoredParts(current.studioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
+      if (anchored) {
+        return { ...current, playerVisible: false };
+      }
+      const previewIds = getStudioPanelIds(current.studioLayout).filter(
+        (id) => (current.panelTools[id] ?? getPanelType(id)) === "preview",
+      );
+      if (previewIds.length === 0) {
+        return { ...current, playerVisible: false };
+      }
+      let nextStudioLayout = current.studioLayout;
+      const nextPanelTools = { ...current.panelTools };
+      for (const id of previewIds) {
+        delete nextPanelTools[id];
+        nextStudioLayout = removeStudioPanel(nextStudioLayout, id, studioScope, nextPanelTools);
+      }
+      return {
+        ...current,
+        studioLayout: nextStudioLayout,
+        panelTools: nextPanelTools,
+        playerVisible: false,
+      };
+    });
+  }
+
+  function selectLayoutPreset(presetId, options = {}) {
+    if (studioScope !== "video" || !mediaPreviewEnabled) {
+      return;
+    }
+    setCitationLocateToast(null);
+    if (presetId === "media-dual") {
+      setLayout((current) => {
+        const anchored = getB1AnchoredParts(current.studioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
+        if (anchored?.isDualPane) {
+          return {
+            ...current,
+            playerVisible: true,
+          };
+        }
+        const preferredTool = (
+          focusedTargetToolId
+          && focusedTargetToolId !== "preview"
+          && isPanelAllowedForScope(focusedTargetToolId, "video")
+        )
+          ? focusedTargetToolId
+          : "ai-summary";
+        const contentPanelId = "ai-summary::default";
+        return {
+          ...current,
+          playerVisible: true,
+          studioLayout: {
+            type: "split",
+            direction: "row",
+            children: ["preview::default", contentPanelId],
+          },
+          panelTools: preferredTool === "ai-summary" ? {} : { [contentPanelId]: preferredTool },
+        };
+      });
+      setFocusedPanel("ai-summary::default");
+      return;
+    }
+    if (presetId === "content-dual") {
+      const nextDualLayout = createPureContentDualPaneLayout(layout, options);
+      const nextRightIds = getStudioPanelIds(nextDualLayout.studioLayout).filter((id) => id !== "preview::default");
+      setLayout((current) => createPureContentDualPaneLayout(current, options));
+      setFocusedPanel(nextRightIds[0] ?? null);
+      return;
+    }
+    if (presetId === "focus-single") {
+      const preferredTool = (
+        focusedTargetToolId
+        && focusedTargetToolId !== "preview"
+        && isPanelAllowedForScope(focusedTargetToolId, "video")
+      )
+        ? focusedTargetToolId
+        : (b1RightToolId && b1RightToolId !== "preview" ? b1RightToolId : "ai-summary");
+      setLayout((current) => createFocusSinglePaneLayout(current, { toolId: preferredTool }));
+      setFocusedPanel("ai-summary::default");
+    }
+  }
+
+  function switchToOverviewForCitation(toastInfo) {
+    if (!toastInfo) return;
+    const rightIds = b1Anchored
+      ? getStudioPanelIds(b1Anchored.rightSubtree)
+      : getStudioPanelIds(layout.studioLayout);
+    const targetPanelId = rightIds.length > 1 ? rightIds[rightIds.length - 1] : (rightIds[0] ?? null);
+    if (targetPanelId) {
+      setPanelTool(targetPanelId, "overview");
+    }
+    if (Number.isFinite(toastInfo.seconds)) {
+      actions.focusOverviewAtTime(toastInfo.seconds);
+    }
+    setCitationLocateToast((current) => (
+      current ? { ...current, hasOverviewPane: true } : null
+    ));
+  }
+
+  function revealPlayerForCitation(toastInfo) {
+    if (!toastInfo) return;
+    setCitationLocateToast(null);
+    if (isSinglePaneViewport) {
+      setB1ActivePane("player");
+    }
+    if (
+      b1Anchored
+      && !b1Anchored.isDualPane
+      && isSidebarOpen
+      && typeof window !== "undefined"
+      && window.innerWidth < 1220
+    ) {
+      setIsSidebarOpen(false);
+    }
+    setLayout((current) => ensurePreviewAnchoredLayout(current));
+    if (Number.isFinite(toastInfo.seconds)) {
+      shell.player.seekToTime({
+        seconds: toastInfo.seconds,
+        endSeconds: toastInfo.endSeconds,
+        chapterTitle: toastInfo.chapterTitle,
+        reveal: true,
+      });
+    }
   }
 
   function updatePlayerWidth(nextWidth, liveMainWidth = null) {
@@ -723,7 +1027,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     }));
   }
 
-  function renderB1PlayerPane(panelId, singlePaneExtra = null) {
+  function renderB1PlayerPane(panelId, singlePaneExtra = null, paneVisible = playerVisible) {
     const previewExportActions = selectedVideo
       ? buildWorkspaceToolExportActions({
         resourceUrl: api.resourceUrl,
@@ -829,7 +1133,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                 onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
               />
             )}
-            shortcutsEnabled={!anyModalOpen}
+            shortcutsEnabled={!anyModalOpen && paneVisible}
+            playerVisible={paneVisible}
           />
         </div>
       </div>
@@ -1208,10 +1513,22 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           onToggleChatDrawer={chatScopeActive ? chat.toggleDrawer : null}
           chatDrawerOpen={chatScopeActive && chat.drawerOpen}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          playerVisible={isPlayerPaneShown}
+          onTogglePlayer={activeSeries && !isPlaygroundHome && studioScope === "video" && mediaPreviewEnabled
+            ? togglePlayerVisible
+            : null}
+          activeLayoutPreset={activeLayoutPreset}
+          activeContentDualTools={activeContentDualTools}
+          onSelectLayoutPreset={activeSeries && !isPlaygroundHome && studioScope === "video" && mediaPreviewEnabled && !isNarrow
+            ? selectLayoutPreset
+            : null}
+          focusedPanelLabel={focusedPanelLabel}
           onSplitPanel={activeSeries && !isPlaygroundHome && !isNarrow
             ? (direction) => openStudioPanel("studio", direction, focusedPanel)
             : null}
-          onResetLayout={activeSeries && !isPlaygroundHome ? resetToB1Layout : null}
+          onResetLayout={activeSeries && !isPlaygroundHome && studioScope === "video" && mediaPreviewEnabled
+            ? resetToB1Layout
+            : null}
           canResetLayout={Boolean(activeSeries && !isPlaygroundHome && canResetB1Layout)}
         />
 
@@ -1270,6 +1587,10 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               rightToolId={b1RightToolId}
               playerWidth={layout.playerWidth}
               playerWidthCustomized={layout.playerWidthCustomized}
+              playerVisible={playerVisible}
+              onEnsurePlayerVisible={() => {
+                setLayout((current) => (current.playerVisible === false ? { ...current, playerVisible: true } : current));
+              }}
               initialSplitRatio={b1InitialSplitRatio}
               onPlayerWidthChange={updatePlayerWidth}
               onAdoptSplitRatio={adoptLegacySplitRatio}
@@ -1326,6 +1647,54 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               }}
             />
           ) : null}
+
+          <AnimatePresence>
+            {citationLocateToast && !isPlayerPaneShown ? (
+              <motion.div
+                key="citation-locate-toast"
+                role="status"
+                aria-live="polite"
+                data-testid="citation-locate-toast"
+                initial={{ opacity: 0, y: 12, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.97 }}
+                transition={{ duration: 0.18 }}
+                className="workspace-elevated-panel absolute bottom-4 left-1/2 z-40 flex max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-full border border-line bg-surface/95 px-3.5 py-2 text-xs text-body shadow-xl backdrop-blur-md"
+              >
+                <Captions size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                <span className="font-medium text-strong">
+                  {citationLocateToast.hasOverviewPane
+                    ? `已定位至逐字稿 ${formatTimestamp(citationLocateToast.seconds)}`
+                    : `引用 ${formatTimestamp(citationLocateToast.seconds)} 待定位`}
+                </span>
+                {!citationLocateToast.hasOverviewPane ? (
+                  <button
+                    type="button"
+                    onClick={() => switchToOverviewForCitation(citationLocateToast)}
+                    className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                  >
+                    切至逐字稿定位
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => revealPlayerForCitation(citationLocateToast)}
+                  className="inline-flex items-center gap-1 rounded-full border border-line bg-muted px-2.5 py-1 text-[11px] font-semibold text-subtle transition-colors hover:border-accent/40 hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  <MonitorPlay size={12} aria-hidden="true" />
+                  展开看画面
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCitationLocateToast(null)}
+                  aria-label="关闭定位提示"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-strong"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
 
           <AnimatePresence>
             {generation.notice && !generation.showOverlay ? (

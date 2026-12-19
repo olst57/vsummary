@@ -166,4 +166,83 @@ describe("WorkspaceVideoPlayer", () => {
     textTracks.dispatchEvent(new Event("change"));
     expect(onSubtitlesEnabledChange).toHaveBeenCalledWith(false);
   });
+
+  it("auto-pauses when hidden, silently seeks while hidden, and stays paused when shown again unless reveal=true", () => {
+    const playMock = vi.fn(() => Promise.resolve());
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(playMock);
+
+    try {
+      const { rerender, container } = render(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v1/preview"
+          active
+          playerSeekRequest={null}
+        />,
+      );
+      const video = container.querySelector("video");
+      Object.defineProperty(video, "readyState", { value: 1, configurable: true });
+      Object.defineProperty(video, "duration", { value: 300, configurable: true });
+      Object.defineProperty(video, "paused", { value: false, writable: true, configurable: true });
+      video.currentTime = 42;
+
+      // Hiding the player (active: true -> false) auto-pauses and preserves currentTime.
+      rerender(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v1/preview"
+          active={false}
+          playerSeekRequest={null}
+        />,
+      );
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
+      expect(video.currentTime).toBe(42);
+      video.paused = true;
+
+      // Normal citation seek while hidden updates currentTime silently without calling play().
+      const silentSeek = {
+        seconds: 120,
+        endSeconds: 135,
+        chapterTitle: "三区模型",
+        requestId: "hidden-citation-1",
+      };
+      rerender(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v1/preview"
+          active={false}
+          playerSeekRequest={silentSeek}
+        />,
+      );
+      expect(video.currentTime).toBe(120);
+      expect(playMock).not.toHaveBeenCalled();
+
+      // Re-showing the player (active: false -> true) with the same consumed seek must NOT auto-play.
+      rerender(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v1/preview"
+          active
+          playerSeekRequest={silentSeek}
+        />,
+      );
+      expect(video.currentTime).toBe(120);
+      expect(playMock).not.toHaveBeenCalled();
+
+      // An explicit reveal=true seek starts playback.
+      rerender(
+        <WorkspaceVideoPlayer
+          videoSource="/api/videos/s1/v1/preview"
+          active
+          playerSeekRequest={{
+            seconds: 120,
+            endSeconds: 135,
+            chapterTitle: "三区模型",
+            requestId: "explicit-reveal-1",
+            reveal: true,
+          }}
+        />,
+      );
+      expect(video.currentTime).toBe(120);
+      expect(playMock).toHaveBeenCalledTimes(1);
+    } finally {
+      playSpy.mockRestore();
+    }
+  });
 });

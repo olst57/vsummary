@@ -25,6 +25,7 @@ export const WORKSPACE_LAYOUT_LIMITS = {
 };
 
 export const DEFAULT_STUDIO_PANELS = ["preview::default", "ai-summary::default"];
+export const DEFAULT_CONTENT_DUAL_TOOLS = ["ai-summary", "overview"];
 // The series scope opens on the overview: after an import that is where the generated content is.
 // It used to open on an empty chat, so new users never saw their summaries.
 export const DEFAULT_SERIES_STUDIO_PANELS = ["series-overview::default"];
@@ -147,10 +148,128 @@ export function createB1DefaultLayout(prevLayout = null) {
     sidebarWidth: prevLayout?.sidebarWidth ?? WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
     playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
     playerWidthCustomized: false,
+    playerVisible: true,
+    rememberedContentDualPane: normalizeRememberedContentDualPane(prevLayout?.rememberedContentDualPane),
     studioLayout: createBalancedStudioLayout(DEFAULT_STUDIO_PANELS),
     panelTools: {},
     chatDrawerWidth: prevLayout?.chatDrawerWidth ?? WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth,
   };
+}
+
+export function createPureContentDualPaneLayout(prevLayout = null, options = {}) {
+  const remembered = normalizeRememberedContentDualPane(prevLayout?.rememberedContentDualPane);
+  const rawTools = Array.isArray(options.tools) && options.tools.length === 2
+    ? options.tools
+    : (remembered?.tools ?? DEFAULT_CONTENT_DUAL_TOOLS);
+  const resolvedTools = rawTools.map((tool, index) => (
+    typeof tool === "string" && tool !== "preview" && isPanelAllowedForScope(tool, "video")
+      ? tool
+      : DEFAULT_CONTENT_DUAL_TOOLS[index]
+  ));
+  const splitPercentages = normalizeSplitPercentages(
+    options.splitPercentages ?? (Array.isArray(options.tools) ? null : remembered?.splitPercentages),
+    2,
+  );
+  const leftContentId = `${resolvedTools[0]}::dual-left`;
+  const rightContentId = `${resolvedTools[1]}::dual-right`;
+  return {
+    version: 3,
+    sidebarWidth: prevLayout?.sidebarWidth ?? WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
+    playerWidth: normalizePlayerWidth(prevLayout?.playerWidth, WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth),
+    playerWidthCustomized: Boolean(prevLayout?.playerWidthCustomized),
+    playerVisible: false,
+    rememberedContentDualPane: {
+      tools: resolvedTools,
+      ...(splitPercentages ? { splitPercentages } : {}),
+    },
+    studioLayout: {
+      type: "split",
+      direction: "row",
+      children: [
+        "preview::default",
+        {
+          type: "split",
+          direction: "row",
+          children: [leftContentId, rightContentId],
+          ...(splitPercentages ? { splitPercentages } : {}),
+        },
+      ],
+    },
+    panelTools: {
+      [leftContentId]: resolvedTools[0],
+      [rightContentId]: resolvedTools[1],
+    },
+    chatDrawerWidth: prevLayout?.chatDrawerWidth ?? WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth,
+  };
+}
+
+export function createFocusSinglePaneLayout(prevLayout = null, options = {}) {
+  const toolId = (
+    typeof options.toolId === "string"
+    && options.toolId !== "preview"
+    && isPanelAllowedForScope(options.toolId, "video")
+  )
+    ? options.toolId
+    : "ai-summary";
+  const contentPanelId = "ai-summary::default";
+  return {
+    version: 3,
+    sidebarWidth: prevLayout?.sidebarWidth ?? WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
+    playerWidth: normalizePlayerWidth(prevLayout?.playerWidth, WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth),
+    playerWidthCustomized: Boolean(prevLayout?.playerWidthCustomized),
+    playerVisible: false,
+    rememberedContentDualPane: normalizeRememberedContentDualPane(prevLayout?.rememberedContentDualPane),
+    studioLayout: createBalancedStudioLayout(["preview::default", contentPanelId]),
+    panelTools: toolId === "ai-summary" ? {} : { [contentPanelId]: toolId },
+    chatDrawerWidth: prevLayout?.chatDrawerWidth ?? WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth,
+  };
+}
+
+export function extractContentDualPaneSnapshot(studioLayout, panelTools = {}, scope = "video", mediaPreviewEnabled = true) {
+  const anchored = getB1AnchoredParts(studioLayout, panelTools, scope, mediaPreviewEnabled);
+  if (!anchored || anchored.isDualPane) {
+    return null;
+  }
+  const right = anchored.rightSubtree;
+  if (
+    !right
+    || typeof right !== "object"
+    || right.type !== "split"
+    || right.direction !== "row"
+    || !Array.isArray(right.children)
+    || right.children.length !== 2
+    || typeof right.children[0] !== "string"
+    || typeof right.children[1] !== "string"
+  ) {
+    return null;
+  }
+  const tools = right.children.map((panelId) => panelTools?.[panelId] ?? getPanelType(panelId));
+  if (tools.some((tool) => tool === "preview" || !isPanelAllowedForScope(tool, "video"))) {
+    return null;
+  }
+  const splitPercentages = normalizeSplitPercentages(right.splitPercentages, 2);
+  return {
+    tools,
+    ...(splitPercentages ? { splitPercentages } : {}),
+  };
+}
+
+export function detectActiveLayoutPreset(layout, scope = "video", mediaPreviewEnabled = true) {
+  if (!layout || scope !== "video" || !mediaPreviewEnabled) {
+    return "custom";
+  }
+  const anchored = getB1AnchoredParts(layout.studioLayout, layout.panelTools, scope, mediaPreviewEnabled);
+  if (!anchored) {
+    return "custom";
+  }
+  const playerVisible = layout.playerVisible !== false;
+  if (anchored.isDualPane) {
+    return playerVisible ? "media-dual" : "focus-single";
+  }
+  if (!playerVisible && extractContentDualPaneSnapshot(layout.studioLayout, layout.panelTools, scope, mediaPreviewEnabled)) {
+    return "content-dual";
+  }
+  return "custom";
 }
 
 export function migrateLegacyWorkspaceLayout(raw, scope = "video") {
@@ -300,6 +419,8 @@ function createDefaultWorkspaceLayout(scope) {
     sidebarWidth: WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
     playerWidth: WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth,
     playerWidthCustomized: false,
+    playerVisible: true,
+    rememberedContentDualPane: null,
     studioLayout: createBalancedStudioLayout(panels),
     panelTools: {},
     chatDrawerWidth: WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth,
@@ -322,9 +443,33 @@ function normalizeWorkspaceLayout(value, scope) {
     sidebarWidth: normalizeDimension(value?.sidebarWidth, defaults.sidebarWidth),
     playerWidth: normalizePlayerWidth(value?.playerWidth, defaults.playerWidth),
     playerWidthCustomized: Boolean(value?.playerWidthCustomized),
+    playerVisible: scope === "video" ? value?.playerVisible !== false : true,
+    rememberedContentDualPane: scope === "video"
+      ? normalizeRememberedContentDualPane(value?.rememberedContentDualPane)
+      : null,
     studioLayout,
     panelTools: Object.fromEntries(Object.entries(panelTools).filter(([panelId]) => panelIds.has(panelId))),
     chatDrawerWidth: normalizeDimension(value?.chatDrawerWidth, defaults.chatDrawerWidth),
+  };
+}
+
+function normalizeRememberedContentDualPane(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  if (!Array.isArray(value.tools) || value.tools.length !== 2) {
+    return null;
+  }
+  const tools = value.tools.filter((tool) => (
+    typeof tool === "string" && tool !== "preview" && isPanelAllowedForScope(tool, "video")
+  ));
+  if (tools.length !== 2) {
+    return null;
+  }
+  const splitPercentages = normalizeSplitPercentages(value.splitPercentages, 2);
+  return {
+    tools,
+    ...(splitPercentages ? { splitPercentages } : {}),
   };
 }
 
@@ -495,7 +640,13 @@ function normalizeSplitPercentages(value, childCount) {
     return null;
   }
   const total = value.reduce((sum, item) => sum + item, 0);
-  return total > 0 ? value.map((item) => (item / total) * 100) : null;
+  if (total <= 0) {
+    return null;
+  }
+  if (Math.abs(total - 100) < 1e-9) {
+    return [...value];
+  }
+  return value.map((item) => (item / total) * 100);
 }
 
 function normalizeDimension(value, fallback) {

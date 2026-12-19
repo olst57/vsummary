@@ -159,7 +159,7 @@ export function useWorkspaceController() {
     dispatch({ type: "generation_notice_recorded", snapshot, jobId });
   }
 
-  function onSeekToTime({ seconds, endSeconds = null, chapterTitle = "" } = {}) {
+  function onSeekToTime({ seconds, endSeconds = null, chapterTitle = "", reveal = false } = {}) {
     if (!Number.isFinite(seconds)) {
       return;
     }
@@ -172,6 +172,7 @@ export function useWorkspaceController() {
       seconds,
       endSeconds,
       chapterTitle,
+      ...(reveal === true ? { reveal: true } : {}),
       requestId: `${Date.now()}-${seconds}`,
     });
   }

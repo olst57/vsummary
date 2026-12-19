@@ -79,6 +79,7 @@ export function WorkspacePlayerColumn({
   knowledgeCardCount = 0,
   noteCount = 0,
   shortcutsEnabled = true,
+  playerVisible = true,
   preferenceStorage = null,
 }) {
   const [mediaDuration, setMediaDuration] = useState(null);
@@ -145,7 +146,7 @@ export function WorkspacePlayerColumn({
   }, [activeChapterId]);
 
   useEffect(() => {
-    if (!shortcutsEnabled || typeof window === "undefined") {
+    if (!shortcutsEnabled || !playerVisible || typeof window === "undefined") {
       return undefined;
     }
     const handleKeyDown = (event) => {
@@ -254,7 +255,7 @@ export function WorkspacePlayerColumn({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [shortcutsEnabled, chapters, activeChapterId, activeSubTab, totalDuration, safeTime, onSeek, prevVideo, nextVideo, onSelectPrevVideo, onSelectNextVideo]);
+  }, [shortcutsEnabled, playerVisible, chapters, activeChapterId, activeSubTab, totalDuration, safeTime, onSeek, prevVideo, nextVideo, onSelectPrevVideo, onSelectNextVideo]);
 
   const availableSubTabs = useMemo(() => (
     PLAYER_SUB_TABS.filter((tab) => (
@@ -333,6 +334,7 @@ export function WorkspacePlayerColumn({
             followOverviewPlayback,
             onFollowOverviewPlaybackChange,
             openUsagePage,
+            playerVisible,
             preferenceStorage,
           })}
         </div>
@@ -341,6 +343,7 @@ export function WorkspacePlayerColumn({
     return (
       <WorkspaceVideoPlayer
         compactStage
+        active={playerVisible}
         videoSource={videoSource}
         subtitleSource={subtitleSource}
         playerSeekRequest={playerSeekRequest}

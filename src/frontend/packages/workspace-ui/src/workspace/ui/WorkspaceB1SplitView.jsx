@@ -14,6 +14,8 @@ export function WorkspaceB1SplitView({
   rightToolId,
   playerWidth,
   playerWidthCustomized = false,
+  playerVisible = true,
+  onEnsurePlayerVisible = null,
   initialSplitRatio = null,
   onPlayerWidthChange,
   onAdoptSplitRatio = null,
@@ -166,83 +168,110 @@ export function WorkspaceB1SplitView({
     );
   }
 
+  function handleSwitchPane(nextPane) {
+    if (nextPane === "player" && !playerVisible) {
+      onEnsurePlayerVisible?.();
+    }
+    setActivePane(nextPane);
+  }
+
+  const showPlayerPane = isSinglePaneMode ? (playerVisible && activePane === "player") : playerVisible;
+  const showContentPane = isSinglePaneMode ? !showPlayerPane : true;
+  const singlePaneActiveTab = showPlayerPane ? "player" : "content";
+
   return (
     <div
       ref={containerRef}
       data-b1-split="true"
       data-b1-mode={renderCustomContentPane ? "anchored-mosaic" : "dual-pane"}
+      data-b1-single-pane={isSinglePaneMode ? "true" : undefined}
+      data-player-visible={playerVisible ? "true" : "false"}
       className="flex h-full w-full min-w-0 bg-surface"
     >
-      {isSinglePaneMode ? (
-        <div data-b1-single-pane="true" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {activePane === "player"
-            ? renderPlayerPane(leftPanelId, {
+      <div
+        data-b1-pane="player"
+        tabIndex={-1}
+        inert={!showPlayerPane ? true : undefined}
+        aria-hidden={!showPlayerPane ? "true" : undefined}
+        style={!isSinglePaneMode && showPlayerPane ? { width: `${renderedPlayerWidth}px` } : undefined}
+        className={showPlayerPane
+          ? (isSinglePaneMode
+            ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface outline-none"
+            : "flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-line bg-surface outline-none")
+          : "hidden"}
+      >
+        {renderPlayerPane(
+          leftPanelId,
+          isSinglePaneMode
+            ? {
               compactSinglePane: true,
-              activePane,
-              onSwitchPane: setActivePane,
+              activePane: singlePaneActiveTab,
+              onSwitchPane: handleSwitchPane,
               rightPanelId,
               rightToolId,
-            })
-            : renderCustomContentPane
-              ? renderCustomContentPane()
-              : renderContentPane(rightPanelId, rightToolId, {
-                compactSinglePane: true,
-                activePane,
-                onSwitchPane: setActivePane,
-              })}
+            }
+            : null,
+          showPlayerPane,
+        )}
+      </div>
+      {!isSinglePaneMode && showPlayerPane ? (
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label="调整播放列宽度"
+          aria-valuenow={renderedPlayerWidth}
+          aria-valuemin={WORKSPACE_LAYOUT_LIMITS.playerMinWidth}
+          aria-valuemax={maxPlayerWidth}
+          title="拖拽调整播放列宽度（双击恢复居中）"
+          onPointerDown={beginPlayerResize}
+          onKeyDown={handlePlayerResizeKeyDown}
+          onDoubleClick={onResetPlayerWidth}
+          className="group relative z-30 flex w-0 shrink-0 cursor-col-resize touch-none select-none items-center justify-center outline-none"
+        >
+          <div className="absolute inset-y-0 -left-[7px] w-[14px] cursor-col-resize touch-none" />
+          <div
+            className={`pointer-events-none absolute inset-y-0 -left-[1px] w-[3px] transition-colors ${
+              isResizing
+                ? "bg-accent"
+                : "bg-transparent group-hover:bg-accent/80 group-focus-visible:bg-accent"
+            }`}
+          />
+          <div
+            className={`pointer-events-none absolute left-1/2 top-1/2 z-10 h-10 w-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full border shadow-sm transition-all ${
+              isResizing
+                ? "scale-y-110 border-accent bg-accent"
+                : "border-line-strong/80 bg-surface group-hover:border-accent group-hover:bg-accent group-focus-visible:border-accent group-focus-visible:bg-accent"
+            }`}
+          />
         </div>
-      ) : (
-        <>
-          <div
-            data-b1-pane="player"
-            tabIndex={-1}
-            style={{ width: `${renderedPlayerWidth}px` }}
-            className="flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-line bg-surface outline-none"
-          >
-            {renderPlayerPane(leftPanelId)}
-          </div>
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label="调整播放列宽度"
-            aria-valuenow={renderedPlayerWidth}
-            aria-valuemin={WORKSPACE_LAYOUT_LIMITS.playerMinWidth}
-            aria-valuemax={maxPlayerWidth}
-            title="拖拽调整播放列宽度（双击恢复居中）"
-            onPointerDown={beginPlayerResize}
-            onKeyDown={handlePlayerResizeKeyDown}
-            onDoubleClick={onResetPlayerWidth}
-            className="group relative z-30 flex w-0 shrink-0 cursor-col-resize touch-none select-none items-center justify-center outline-none"
-          >
-            <div className="absolute inset-y-0 -left-[7px] w-[14px] cursor-col-resize touch-none" />
-            <div
-              className={`pointer-events-none absolute inset-y-0 -left-[1px] w-[3px] transition-colors ${
-                isResizing
-                  ? "bg-accent"
-                  : "bg-transparent group-hover:bg-accent/80 group-focus-visible:bg-accent"
-              }`}
-            />
-            <div
-              className={`pointer-events-none absolute left-1/2 top-1/2 z-10 h-10 w-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full border shadow-sm transition-all ${
-                isResizing
-                  ? "scale-y-110 border-accent bg-accent"
-                  : "border-line-strong/80 bg-surface group-hover:border-accent group-hover:bg-accent group-focus-visible:border-accent group-focus-visible:bg-accent"
-              }`}
-            />
-          </div>
-          {isResizing ? (
-            <div className="fixed inset-0 z-[70] cursor-col-resize select-none" aria-hidden="true" />
-          ) : null}
-          <div
-            data-b1-pane="content"
-            tabIndex={-1}
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface outline-none"
-          >
-            {renderCustomContentPane ? renderCustomContentPane() : renderContentPane(rightPanelId, rightToolId)}
-          </div>
-        </>
-      )}
+      ) : null}
+      {isResizing ? (
+        <div className="fixed inset-0 z-[70] cursor-col-resize select-none" aria-hidden="true" />
+      ) : null}
+      <div
+        data-b1-pane="content"
+        tabIndex={-1}
+        inert={!showContentPane ? true : undefined}
+        aria-hidden={!showContentPane ? "true" : undefined}
+        className={showContentPane
+          ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface outline-none"
+          : "hidden"}
+      >
+        {renderCustomContentPane
+          ? renderCustomContentPane()
+          : renderContentPane(
+            rightPanelId,
+            rightToolId,
+            isSinglePaneMode
+              ? {
+                compactSinglePane: true,
+                activePane: singlePaneActiveTab,
+                onSwitchPane: handleSwitchPane,
+              }
+              : null,
+          )}
+      </div>
     </div>
   );
 }
