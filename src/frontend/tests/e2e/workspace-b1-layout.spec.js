@@ -735,13 +735,29 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await speedBtn.click();
   await expect(page.getByTestId("playback-rate-readout")).toHaveText("1x 正常");
   const speedSlider = page.getByRole("slider", { name: "播放倍速滑条" });
-  await expect(speedSlider).toHaveAttribute("min", "0.5");
-  await expect(speedSlider).toHaveAttribute("max", "3");
-  await expect(speedSlider).toHaveValue("1");
-  await speedSlider.fill("1.5");
+  await expect(speedSlider).toHaveAttribute("min", "0");
+  await expect(speedSlider).toHaveAttribute("max", "6");
+  await expect(speedSlider).toHaveAttribute("step", "1");
+  await expect(speedSlider).toHaveValue("2");
+  const speedDialog = page.getByRole("dialog", { name: "播放倍速" });
+  const tickLabels = await speedDialog.locator("button").evaluateAll((nodes) => (
+    nodes
+      .map((node) => ({ text: node.textContent?.trim() ?? "", rect: node.getBoundingClientRect() }))
+      .filter((item) => item.text.endsWith("x"))
+  ));
+  expect(tickLabels.map((item) => item.text)).toEqual(["0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x", "3x"]);
+  for (let i = 1; i < tickLabels.length; i += 1) {
+    expect(tickLabels[i].rect.left).toBeGreaterThanOrEqual(tickLabels[i - 1].rect.right - 0.5);
+    expect(Math.abs(tickLabels[i].rect.top - tickLabels[0].rect.top)).toBeLessThanOrEqual(2);
+  }
+  await speedDialog.getByRole("button", { name: "1.25x" }).click();
+  await expect(page.getByTestId("playback-rate-readout")).toHaveText("1.25x");
+  await expect(speedSlider).toHaveValue("3");
+  await speedSlider.fill("4");
   await expect(page.getByTestId("playback-rate-readout")).toHaveText("1.5x");
   await expect(speedBtn).toHaveText("1.5x");
   await page.keyboard.press("Escape");
+  await expect(speedBtn).toBeFocused();
   const rateBeforeSwitch = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.playbackRate);
   expect(rateBeforeSwitch).toBe(1.5);
 
@@ -790,6 +806,14 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await page.getByRole("button", { name: "字幕设置" }).click();
   await expect(page.getByRole("button", { name: "显示或隐藏字幕" })).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Escape");
+
+  // Legacy continuous playback rate (e.g. 0.85x) snaps to nearest discrete stop (0.75x) on load
+  await page.evaluate(() => {
+    window.localStorage.setItem("vsummary:local-installation:video-include.player-playback-rate", "0.85");
+  });
+  await page.reload();
+  await openSeries(page);
+  await expect(page.getByRole("button", { name: "播放倍速" })).toHaveText("0.75x");
 
   // Starting video playback auto-collapses the sidebar using GPU transform (not per-frame width transition)
   const asideTransitionProp = await page.evaluate(() => getComputedStyle(document.querySelector("aside")).transitionProperty);

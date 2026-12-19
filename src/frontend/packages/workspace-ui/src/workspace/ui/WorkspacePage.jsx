@@ -6,7 +6,7 @@ import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
 import { WorkspaceVideoScopePane } from "./WorkspaceVideoScopePane";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
 import { WorkspaceFinishedToast } from "./WorkspaceFinishedToast";
-import { useVideoProgress } from "./workspacePlaybackPreferences";
+import { snapPlaybackRate, useVideoProgress } from "./workspacePlaybackPreferences";
 import { buildVideoKey } from "../model/workspaceControllerUtils";
 import { WorkspacePlayerColumn } from "./WorkspacePlayerColumn";
 import { WorkspaceB1SplitView } from "./WorkspaceB1SplitView";
@@ -64,7 +64,7 @@ function writePreferenceValue(storage, key, value) {
 function loadSavedPlaybackRate(storage) {
   const raw = Number(readPreferenceValue(storage, PLAYER_PLAYBACK_RATE_KEY));
   if (Number.isFinite(raw) && raw >= 0.25 && raw <= 4) {
-    return raw;
+    return snapPlaybackRate(raw);
   }
   return 1;
 }

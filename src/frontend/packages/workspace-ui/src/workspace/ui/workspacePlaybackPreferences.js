@@ -3,6 +3,26 @@ import { useEffect, useLayoutEffect, useState } from "react";
 const AUDIO_STORAGE_KEY = "video-include.playback-audio";
 const PROGRESS_STORAGE_PREFIX = "video-include.playback-progress:";
 
+export const PLAYBACK_RATE_TICKS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+
+export function findNearestPlaybackRateIndex(rate) {
+  const safe = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  let bestIndex = 2; // 1x
+  let bestDiff = Infinity;
+  for (let index = 0; index < PLAYBACK_RATE_TICKS.length; index += 1) {
+    const diff = Math.abs(PLAYBACK_RATE_TICKS[index] - safe);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIndex = index;
+    }
+  }
+  return bestIndex;
+}
+
+export function snapPlaybackRate(rate) {
+  return PLAYBACK_RATE_TICKS[findNearestPlaybackRateIndex(rate)] ?? 1;
+}
+
 export function startVideoPlayback(video) {
   const result = video?.play?.();
   if (result && typeof result.catch === "function") {

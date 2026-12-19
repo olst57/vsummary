@@ -8,20 +8,11 @@ import { WorkspaceVideoPlayer } from "./WorkspaceVideoPlayer";
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
 import { WorkspaceOverflowMenu } from "./shared/WorkspaceOverflowMenu";
 import { WorkspaceExportMenu } from "./shared/WorkspaceToolHeader";
-
-const PLAYBACK_RATE_MIN = 0.5;
-const PLAYBACK_RATE_MAX = 3;
-const PLAYBACK_RATE_STEP = 0.05;
-const PLAYBACK_RATE_TICKS = [0.5, 1, 1.5, 2, 3];
+import { PLAYBACK_RATE_TICKS, findNearestPlaybackRateIndex } from "./workspacePlaybackPreferences";
 
 function formatPlaybackRate(rate) {
   const safe = Number.isFinite(rate) && rate > 0 ? rate : 1;
   return `${Number(safe.toFixed(2))}x`;
-}
-
-function clampPlaybackRate(rate) {
-  const safe = Number.isFinite(rate) ? rate : 1;
-  return Math.min(PLAYBACK_RATE_MAX, Math.max(PLAYBACK_RATE_MIN, safe));
 }
 
 function findActiveChapterId(chapters, playbackTime) {
@@ -431,7 +422,7 @@ export function WorkspacePlayerColumn({
                 onOpenChange={setSpeedMenuOpen}
                 label="播放倍速"
                 placement="bottom"
-                menuClassName="w-[240px]"
+                menuClassName="w-[280px]"
                 triggerContent={(
                   <span className="font-mono text-[11px] font-semibold tabular-nums">
                     {formatPlaybackRate(playbackRate)}
@@ -446,13 +437,6 @@ export function WorkspacePlayerColumn({
                 <div
                   role="dialog"
                   aria-label="播放倍速"
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setSpeedMenuOpen(false);
-                    }
-                  }}
                   className="flex flex-col gap-2.5 p-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -477,18 +461,23 @@ export function WorkspacePlayerColumn({
                       ) : null}
                     </div>
                   </div>
-                  <input
-                    type="range"
-                    aria-label="播放倍速滑条"
-                    aria-valuetext={Math.abs(playbackRate - 1) < 0.001 ? "1x 正常" : formatPlaybackRate(playbackRate)}
-                    min={PLAYBACK_RATE_MIN}
-                    max={PLAYBACK_RATE_MAX}
-                    step={PLAYBACK_RATE_STEP}
-                    value={clampPlaybackRate(playbackRate)}
-                    onChange={(event) => onPlaybackRateChange?.(Number(event.target.value))}
-                    className="block w-full cursor-pointer accent-accent"
-                  />
-                  <div className="flex items-center justify-between px-0.5">
+                  <div style={{ paddingInline: "calc(100% / 14 - 8px)" }}>
+                    <input
+                      type="range"
+                      aria-label="播放倍速滑条"
+                      aria-valuetext={Math.abs(playbackRate - 1) < 0.001 ? "1x 正常" : formatPlaybackRate(playbackRate)}
+                      min={0}
+                      max={PLAYBACK_RATE_TICKS.length - 1}
+                      step={1}
+                      value={findNearestPlaybackRateIndex(playbackRate)}
+                      onChange={(event) => {
+                        const nextRate = PLAYBACK_RATE_TICKS[Number(event.target.value)] ?? 1;
+                        onPlaybackRateChange?.(nextRate);
+                      }}
+                      className="block w-full cursor-pointer accent-accent"
+                    />
+                  </div>
+                  <div className="grid grid-cols-7 items-center">
                     {PLAYBACK_RATE_TICKS.map((tick) => {
                       const active = Math.abs(playbackRate - tick) < 0.001;
                       return (
@@ -496,7 +485,7 @@ export function WorkspacePlayerColumn({
                           key={tick}
                           type="button"
                           onClick={() => onPlaybackRateChange?.(tick)}
-                          className={`rounded px-1 py-0.5 font-mono text-[10px] tabular-nums transition-colors ${
+                          className={`mx-auto whitespace-nowrap rounded px-1 py-0.5 font-mono text-[10px] tabular-nums transition-colors ${
                             active
                               ? "bg-accent/10 font-semibold text-accent"
                               : "text-faint hover:bg-soft hover:text-strong"
