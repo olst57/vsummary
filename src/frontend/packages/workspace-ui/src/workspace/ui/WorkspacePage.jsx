@@ -1947,7 +1947,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                     />
                   )}
                 >
-                  <Suspense fallback={<WorkspaceModalLoadingState />}>
+                  <Suspense fallback={<WorkspaceModalLoadingState title="正在载入设置面板" />}>
                     <SettingsPanel page={page} />
                   </Suspense>
                 </WorkspaceErrorBoundary>
@@ -1988,7 +1988,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                     />
                   )}
                 >
-                  <Suspense fallback={<WorkspaceModalLoadingState />}>
+                  <Suspense fallback={<WorkspaceModalLoadingState title="正在载入用量统计" />}>
                     <UsagePanel page={page} />
                   </Suspense>
                 </WorkspaceErrorBoundary>
@@ -2045,7 +2045,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                 role="status"
                 className="fixed inset-0 z-[65] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
               >
-                <WorkspaceModalLoadingState />
+                <WorkspaceModalLoadingState title="正在载入导入面板" />
               </div>,
               document.body,
             )}
@@ -2194,14 +2194,15 @@ function WorkspacePanelErrorFallback({ label, error, reset, onClose, overlay = f
               >
                 刷新页面
               </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => reset?.()}
-              className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-strong transition-colors hover:bg-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              重试
-            </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => reset?.()}
+                className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-strong transition-colors hover:bg-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                重试
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onClose?.()}
@@ -2344,11 +2345,11 @@ function WorkspaceSidePaneLoadingState({ title }) {
   );
 }
 
-function WorkspaceModalLoadingState() {
+function WorkspaceModalLoadingState({ title = "正在载入面板" }) {
   return (
     <div className="workspace-panel flex w-full max-w-xl items-center justify-center rounded-4xl border p-10">
       <WorkspaceStateBlock
-        title="正在载入设置面板"
+        title={title}
         loading
       />
     </div>

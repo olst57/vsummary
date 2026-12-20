@@ -72,9 +72,13 @@ export function useWorkspaceController() {
   });
   const contentActionsRef = useRef(null);
   contentActionsRef.current = contentActions;
+  const currentChatScopeKeyRef = useRef(state.chatScopeKey);
+  currentChatScopeKeyRef.current = state.chatScopeKey;
   useEffect(() => () => {
-    // Close any durable job streams opened by content actions when the workspace unmounts.
+    // Close any durable job streams and active chat streams when the workspace unmounts.
     contentActionsRef.current?.dispose?.();
+    chatAbortControllerRef.current?.controller?.abort?.();
+    chatAbortControllerRef.current = null;
   }, []);
   const chatActions = createWorkspaceChatActions({
     api,
@@ -82,6 +86,7 @@ export function useWorkspaceController() {
     dispatch,
     contentActions,
     chatAbortControllerRef,
+    currentChatScopeKeyRef,
   });
   const settingsActions={
     onToggleSettingsPanel:()=>dispatch({type:'settings_panel_toggled'}),

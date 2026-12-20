@@ -40,9 +40,9 @@ const {checkBackendHealth,loadAgentContextUsage,loadAgentMemoryStatus,loadAgentS
 const generationSubscriptions = new Map();
 
 function clearGenerationSubscription(taskKey) {
-  const unsubscribe = generationSubscriptions.get(taskKey);
-  if (typeof unsubscribe === "function") {
-    unsubscribe();
+  const entry = generationSubscriptions.get(taskKey);
+  if (typeof entry?.unsubscribe === "function") {
+    entry.unsubscribe();
   }
   generationSubscriptions.delete(taskKey);
 }
@@ -52,16 +52,24 @@ async function refreshCompletedVideoContent({ seriesId, videoId, dispatch }) {
     loadWorkspaceLibrary(),
     loadVideoTools(seriesId, videoId),
   ]);
-  const aiSummary = tools.aiSummary?.generated
-    ? await loadVideoAiSummary(seriesId, videoId)
-    : null;
-  dispatch({ type: "video_generation_content_refreshed", seriesId, videoId, library, tools, aiSummary });
+  const [summary, aiSummary] = await Promise.all([
+    tools?.overview?.generated ? loadVideoSummary(seriesId, videoId) : Promise.resolve(null),
+    tools?.aiSummary?.generated ? loadVideoAiSummary(seriesId, videoId) : Promise.resolve(null),
+  ]);
+  dispatch({ type: "video_generation_content_refreshed", seriesId, videoId, library, tools, summary, aiSummary });
 }
 
 function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch }) {
   const taskKey = buildVideoGenerationTaskKey(seriesId, videoId);
-  if (!taskKey || !jobId || generationSubscriptions.has(taskKey)) {
+  if (!taskKey || !jobId) {
     return;
+  }
+  const existing = generationSubscriptions.get(taskKey);
+  if (existing?.jobId === jobId) {
+    return;
+  }
+  if (existing) {
+    clearGenerationSubscription(taskKey);
   }
   const unsubscribe = subscribeDurableJobProgress(jobId, (snapshot) => {
     dispatch({
@@ -85,7 +93,7 @@ function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch 
       dispatch({ type: "load_failed", seriesId, videoId, message: snapshot.error });
     }
   });
-  generationSubscriptions.set(taskKey, unsubscribe);
+  generationSubscriptions.set(taskKey, { jobId, unsubscribe });
 }
 
 function ensureSeriesGenerationSubscription({ seriesId, runId, jobId, dispatch }) {
@@ -119,7 +127,7 @@ function ensureSeriesGenerationSubscription({ seriesId, runId, jobId, dispatch }
       dispatch({ type: "load_failed", message: snapshot.error });
     }
   });
-  generationSubscriptions.set(subscriptionKey, unsubscribe);
+  generationSubscriptions.set(subscriptionKey, { jobId, unsubscribe });
 }
 
 function useWorkspaceDataEffects(state, dispatch) {
@@ -618,7 +626,7 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.overview.generated]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.overview.generated, completedContentJobs]);
 
   useEffect(() => {
     if (

@@ -10,10 +10,11 @@ import {
 } from "./workspaceState";
 
 function applyChatThreadUpdate(state, chatScopeKey, nextMessages, chatPending) {
+  const isCurrentScope = state.chatScopeKey === chatScopeKey;
   return {
     ...state,
-    chatPending,
-    chatMessages: state.chatScopeKey === chatScopeKey ? nextMessages : state.chatMessages,
+    chatPending: isCurrentScope ? chatPending : state.chatPending,
+    chatMessages: isCurrentScope ? nextMessages : state.chatMessages,
     chatThreads: setChatMessagesForScope(state.chatThreads, chatScopeKey, nextMessages),
     error: "",
   };

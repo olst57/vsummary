@@ -136,7 +136,8 @@ export function WorkspaceCoursewareView({
       if (typeof document !== "undefined" && document.querySelector("[role='dialog'], [role='menu']")) {
         return;
       }
-      if (event.key === "ArrowLeft") {
+      const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
+      if (!hasModifier && event.key === "ArrowLeft") {
         // Big-slide reading owns the arrow keys over global player seeking;
         // consume them before the player's bubble-phase shortcut handler can.
         event.preventDefault();
@@ -144,7 +145,7 @@ export function WorkspaceCoursewareView({
         setActiveSlideIndex((prev) =>
           prev === null ? null : Math.max(0, prev - 1),
         );
-      } else if (event.key === "ArrowRight") {
+      } else if (!hasModifier && event.key === "ArrowRight") {
         event.preventDefault();
         event.stopPropagation();
         setActiveSlideIndex((prev) =>

@@ -775,8 +775,21 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       const started = await downloadFasterWhisperModel(currentAsrProvider(), modelId);
       await waitForJob(started.jobId);
       if (!cancelled && state.ui.asrModelQuality === modelId) {
+        // Re-read the latest persisted settings before saving so edits made
+        // during a long download are never overwritten by this stale closure.
+        let baseSettings = state.ui;
+        if (typeof loadWorkspaceSettings === "function") {
+          try {
+            const freshSettings = await loadWorkspaceSettings();
+            if (freshSettings && typeof freshSettings === "object") {
+              baseSettings = { ...state.ui, ...freshSettings };
+            }
+          } catch {
+            // Fall back to the closure snapshot if fresh settings cannot be loaded.
+          }
+        }
         const savedSettings = await updateWorkspaceSettings({
-          ...state.ui,
+          ...baseSettings,
           asrModelQuality: modelId,
         });
         dispatch({
@@ -784,7 +797,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           // The download-completion save does not carry either key.
           preserveDrafts: true,
           settings: {
-            ...state.ui,
+            ...baseSettings,
             ...savedSettings,
           },
         });

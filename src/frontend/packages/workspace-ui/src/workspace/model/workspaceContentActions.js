@@ -182,17 +182,26 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
         dispatch({ type: "knowledge_cards_generation_progress_updated", snapshot, seriesId, videoId });
         if (snapshot.status === "completed") {
           unsubscribe();
-          const cards = await loadVideoKnowledgeCards(seriesId, videoId);
-          dispatch({
-            type: "knowledge_cards_loaded",
-            cards,
-            seriesId,
-            videoId,
-            feedbackTone: "success",
-            feedbackMessage: Array.isArray(cards?.cards) && cards.cards.length
-              ? `已生成 ${cards.cards.length} 张知识卡片`
-              : "知识卡片已生成，但这次没有抽取出稳定卡片",
-          });
+          try {
+            const cards = await loadVideoKnowledgeCards(seriesId, videoId);
+            dispatch({
+              type: "knowledge_cards_loaded",
+              cards,
+              seriesId,
+              videoId,
+              feedbackTone: "success",
+              feedbackMessage: Array.isArray(cards?.cards) && cards.cards.length
+                ? `已生成 ${cards.cards.length} 张知识卡片`
+                : "知识卡片已生成，但这次没有抽取出稳定卡片",
+            });
+          } catch (error) {
+            dispatch({
+              type: "load_failed",
+              seriesId,
+              videoId,
+              message: error instanceof Error ? error.message : "知识卡片加载失败",
+            });
+          }
         }
         if (snapshot.status === "failed" || snapshot.status === "cancelled") {
           unsubscribe();
@@ -401,21 +410,32 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
         });
         if (snapshot.status === "completed") {
           unsubscribe();
-          const [library, summary, aiSummary, tools] = await Promise.all([
-            loadWorkspaceLibrary(),
-            loadVideoSummary(seriesId, videoId),
-            loadVideoAiSummary(seriesId, videoId),
-            loadVideoTools(seriesId, videoId),
-          ]);
-          dispatch({
-            type: "video_generation_content_refreshed",
-            seriesId,
-            videoId,
-            library,
-            summary,
-            aiSummary,
-            tools,
-          });
+          try {
+            const [library, tools] = await Promise.all([
+              loadWorkspaceLibrary(),
+              loadVideoTools(seriesId, videoId),
+            ]);
+            const [summary, aiSummary] = await Promise.all([
+              tools?.overview?.generated ? loadVideoSummary(seriesId, videoId) : Promise.resolve(null),
+              tools?.aiSummary?.generated ? loadVideoAiSummary(seriesId, videoId) : Promise.resolve(null),
+            ]);
+            dispatch({
+              type: "video_generation_content_refreshed",
+              seriesId,
+              videoId,
+              library,
+              summary,
+              aiSummary,
+              tools,
+            });
+          } catch (error) {
+            dispatch({
+              type: "load_failed",
+              seriesId,
+              videoId,
+              message: error instanceof Error ? error.message : "视频内容刷新失败",
+            });
+          }
         }
         if (snapshot.status === "failed" || snapshot.status === "cancelled") {
           unsubscribe();
@@ -511,10 +531,21 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
         });
         if (snapshot.status === "completed") {
           unsubscribe();
-          const library = await reloadWorkspaceLibrary();
-          dispatch({ type: "series_generation_succeeded", taskKey: buildSeriesGenerationTaskKey(seriesId), seriesId, runId, jobId: submitted.jobId, library });
-          dispatch({ type: "series_generation_queue_finished", seriesId, runId, status: "completed", detail: "视频子任务已进入队列" });
-          if (activeSeriesCancellationRef.current === cancellation) activeSeriesCancellationRef.current = null;
+          try {
+            const library = await reloadWorkspaceLibrary();
+            dispatch({ type: "series_generation_succeeded", taskKey: buildSeriesGenerationTaskKey(seriesId), seriesId, runId, jobId: submitted.jobId, library });
+            dispatch({ type: "series_generation_queue_finished", seriesId, runId, status: "completed", detail: "视频子任务已进入队列" });
+          } catch (error) {
+            dispatch({ type: "series_generation_queue_finished", seriesId, runId, status: "failed" });
+            dispatch({
+              type: "load_failed",
+              seriesId,
+              seriesScope: true,
+              message: error instanceof Error ? error.message : "刷新系列视频库失败",
+            });
+          } finally {
+            if (activeSeriesCancellationRef.current === cancellation) activeSeriesCancellationRef.current = null;
+          }
         }
         if (snapshot.status === "failed" || snapshot.status === "cancelled") {
           unsubscribe();
@@ -750,9 +781,19 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
         dispatch({ type: "mindmap_generation_progress_updated", snapshot, seriesId, videoId });
         if (snapshot.status === "completed") {
           unsubscribe();
-          const mindmap = await loadVideoMindmap(seriesId, videoId);
-          dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
-          dispatch({ type: "mindmap_generation_succeeded", mindmap, seriesId, videoId });
+          try {
+            const mindmap = await loadVideoMindmap(seriesId, videoId);
+            dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
+            dispatch({ type: "mindmap_generation_succeeded", mindmap, seriesId, videoId });
+          } catch (error) {
+            dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
+            dispatch({
+              type: "load_failed",
+              seriesId,
+              videoId,
+              message: error instanceof Error ? error.message : "思维导图加载失败",
+            });
+          }
         }
         if (snapshot.status === "failed" || snapshot.status === "cancelled") {
           unsubscribe();
@@ -791,9 +832,18 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
         dispatch({ type: "mindmap_generation_progress_updated", snapshot, ...seriesScopeAction });
         if (snapshot.status === "completed") {
           unsubscribe();
-          const mindmap = await loadSeriesMindmap(seriesId);
-          dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
-          dispatch({ type: "series_mindmap_generation_succeeded", mindmap, ...seriesScopeAction });
+          try {
+            const mindmap = await loadSeriesMindmap(seriesId);
+            dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
+            dispatch({ type: "series_mindmap_generation_succeeded", mindmap, ...seriesScopeAction });
+          } catch (error) {
+            dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
+            dispatch({
+              type: "load_failed",
+              ...seriesScopeAction,
+              message: error instanceof Error ? error.message : "系列导图加载失败",
+            });
+          }
         }
         if (snapshot.status === "failed" || snapshot.status === "cancelled") {
           unsubscribe();

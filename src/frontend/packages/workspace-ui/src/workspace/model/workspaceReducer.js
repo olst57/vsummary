@@ -853,12 +853,16 @@ export function workspaceReducer(state, action) {
       return {
         ...state,
         tools: null,
+        aiSummary: null,
+        generatingAiSummary: false,
         selectedSeriesId: action.seriesId,
         selectedVideoId: null,
         selectedContextType: "series",
         summary: null,
         mindmap: null,
         knowledgeCards: null,
+        knowledgeCardsGenerating: false,
+        knowledgeCardsGenerationProgress: null,
         knowledgeCardsFeedback: null,
         notes: null,
         selectedChapterId: null,
@@ -870,6 +874,10 @@ export function workspaceReducer(state, action) {
         generationSnapshot: null,
         generatingSeriesId: null,
         generationMode: null,
+        generatingSeriesMindmap: false,
+        mindmapGenerationProgress: null,
+        generatingMindmapKey: null,
+        savingNote: false,
         chatBaseScopeKey,
         chatScopeKey,
         chatSessionIdsByScope: chatSessionScope.chatSessionIdsByScope,
@@ -888,9 +896,13 @@ export function workspaceReducer(state, action) {
         selectedVideoId: null,
         selectedContextType: "playground",
         tools: null,
+        aiSummary: null,
+        generatingAiSummary: false,
         summary: null,
         mindmap: null,
         knowledgeCards: null,
+        knowledgeCardsGenerating: false,
+        knowledgeCardsGenerationProgress: null,
         knowledgeCardsFeedback: null,
         notes: null,
         selectedChapterId: null,
@@ -902,6 +914,10 @@ export function workspaceReducer(state, action) {
         generationSnapshot: null,
         generatingSeriesId: null,
         generationMode: null,
+        generatingSeriesMindmap: false,
+        mindmapGenerationProgress: null,
+        generatingMindmapKey: null,
+        savingNote: false,
         downloadingVideoKey: null,
         videoDownloadProgress: null,
         chatBaseScopeKey: null,
@@ -961,6 +977,7 @@ export function workspaceReducer(state, action) {
         generationSnapshot: null,
         generatingSeriesId: null,
         generationMode: null,
+        generatingSeriesMindmap: false,
         mindmapGenerationProgress: null,
         generatingMindmapKey: null,
         savingNote: false,
@@ -1016,6 +1033,7 @@ export function workspaceReducer(state, action) {
         citationFocus: null,
         generationProgress: null,
         generationSnapshot: null,
+        generatingSeriesMindmap: false,
         mindmapGenerationProgress: null,
         generatingMindmapKey: null,
         savingNote: false,
@@ -1057,9 +1075,9 @@ export function workspaceReducer(state, action) {
         library: action.library,
         tools: isCurrentVideo ? action.tools : state.tools,
         toolsLoading: isCurrentVideo ? false : state.toolsLoading,
-        summary: isCurrentVideo ? action.summary : state.summary,
+        summary: isCurrentVideo && action.summary !== undefined ? action.summary : state.summary,
         summaryLoading: isCurrentVideo ? false : state.summaryLoading,
-        aiSummary: isCurrentVideo ? action.aiSummary : state.aiSummary,
+        aiSummary: isCurrentVideo && action.aiSummary !== undefined ? action.aiSummary : state.aiSummary,
         aiSummaryLoading: isCurrentVideo ? false : state.aiSummaryLoading,
         generatingAiSummary: isCurrentVideo ? false : state.generatingAiSummary,
       };
@@ -1247,7 +1265,7 @@ export function workspaceReducer(state, action) {
       if (!matchesLoadScope(state, action)) {
         return state;
       }
-      return { ...state, generatingAiSummary: false, error: action.message };
+      return { ...state, aiSummaryLoading: false, generatingAiSummary: false, error: action.message };
     case "note_created":
       if (!matchesLoadScope(state, action)) {
         return state;
@@ -2083,6 +2101,7 @@ export function workspaceReducer(state, action) {
         ...state,
         seriesMindmap: null,
         seriesMindmapLoading: false,
+        generatingSeriesMindmap: false,
         seriesSelectedNodeId: null,
       };
 

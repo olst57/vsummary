@@ -226,7 +226,7 @@ export function WorkspacePlayerColumn({
         return;
       }
 
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      if (!event.shiftKey && !event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         // The courseware big-slide view is a higher layer that navigates slides with arrows.
         if (
           typeof document !== "undefined"
@@ -253,7 +253,7 @@ export function WorkspacePlayerColumn({
         return;
       }
 
-      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      if (!event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
         if (!chapters.length || (!isAltChapterKey && activeSubTab !== "chapters")) {
           return;
         }

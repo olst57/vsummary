@@ -8,6 +8,7 @@ export function createWorkspaceChatActions({
   dispatch,
   contentActions,
   chatAbortControllerRef,
+  currentChatScopeKeyRef = null,
 }) {
   const {streamAgentChat,loadAgentContextUsage,clearAgentSession}=api;
   async function onSubmitChat(message) {
@@ -69,17 +70,21 @@ export function createWorkspaceChatActions({
           event,
         });
 
-        await applyAgentStreamSideEffects(event);
+        await applyAgentStreamSideEffects(event, sessionId, requestId);
       }, { signal: abortController.signal });
       if (chatAbortControllerRef.current?.requestId !== requestId) {
         return;
       }
-      const usage = await loadAgentContextUsage(sessionId, context);
-      dispatch({
-        type: "context_usage_loaded",
-        chatScopeKey: sessionId,
-        usage,
-      });
+      try {
+        const usage = await loadAgentContextUsage(sessionId, context);
+        dispatch({
+          type: "context_usage_loaded",
+          chatScopeKey: sessionId,
+          usage,
+        });
+      } catch {
+        // Context-usage refresh is best-effort and must never mark a completed reply as failed.
+      }
     } catch (error) {
       if (isChatRequestAborted(error)) {
         return;
@@ -233,8 +238,14 @@ export function createWorkspaceChatActions({
     });
   }
 
-  async function applyAgentStreamSideEffects(event) {
+  async function applyAgentStreamSideEffects(event, sessionId, requestId) {
     if (event?.type !== "tool_completed") {
+      return;
+    }
+    if (chatAbortControllerRef.current?.requestId !== requestId) {
+      return;
+    }
+    if (currentChatScopeKeyRef && currentChatScopeKeyRef.current !== sessionId) {
       return;
     }
 
