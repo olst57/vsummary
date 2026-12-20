@@ -235,6 +235,9 @@ describe("exportMindmapAsSVG", () => {
     expect(svgNode.querySelector("script")).not.toBeNull();
     expect(svgNode.getAttribute("onload")).toBe("window.__xss = 2");
 
+    // Object URL revocation is delayed so asynchronous browser download initiation is not raced.
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
     createSpy.mockRestore();
   });
 });

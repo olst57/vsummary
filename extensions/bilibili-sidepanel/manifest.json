@@ -13,7 +13,9 @@
   ],
   "host_permissions": [
     "https://www.bilibili.com/video/BV*",
+    "https://www.bilibili.com/video/bv*",
     "https://bilibili.com/video/BV*",
+    "https://bilibili.com/video/bv*",
     "https://vsummary.net/*",
     "http://127.0.0.1:4173/*"
   ],
@@ -31,7 +33,9 @@
     {
       "matches": [
         "https://www.bilibili.com/video/BV*",
-        "https://bilibili.com/video/BV*"
+        "https://www.bilibili.com/video/bv*",
+        "https://bilibili.com/video/BV*",
+        "https://bilibili.com/video/bv*"
       ],
       "js": [
         "content-seek-core.js",

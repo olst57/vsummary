@@ -87,4 +87,54 @@ describe("side panel controller", () => {
       "http://127.0.0.1:4173",
     );
   });
+
+  it("does not re-inject content scripts on video-scope-ready when playback is already connected", async () => {
+    document.body.innerHTML = `<main id="unsupported"><p id="unsupported-description"></p></main><iframe id="workspace"></iframe>`;
+    const workspace = document.querySelector("#workspace");
+    const iframeWindow = { postMessage: vi.fn() };
+    Object.defineProperty(workspace, "contentWindow", { value: iframeWindow });
+    const windowRef = createEventTarget();
+    const chrome = createChrome();
+    const controller = createSidePanelController({ chromeApi: chrome, documentRef: document, windowRef, windowId: 1 });
+
+    await controller.start();
+    controller.applyContexts({ 1: { tabId: 10, key: "BV1:1", url: "https://www.bilibili.com/video/BV1" } });
+    await vi.waitFor(() => expect(chrome.scripting.executeScript).toHaveBeenCalledTimes(1));
+
+    windowRef.dispatch("message", {
+      source: iframeWindow,
+      origin: "http://127.0.0.1:4173",
+      data: { type: "vsummary:video-scope-ready" },
+    });
+
+    expect(chrome.scripting.executeScript).toHaveBeenCalledTimes(1);
+    expect(chrome.tabs.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports synchronous tabs.connect failures cleanly to the iframe", async () => {
+    document.body.innerHTML = `<main id="unsupported"><p id="unsupported-description"></p></main><iframe id="workspace"></iframe>`;
+    const workspace = document.querySelector("#workspace");
+    const iframeWindow = { postMessage: vi.fn() };
+    Object.defineProperty(workspace, "contentWindow", { value: iframeWindow });
+    const windowRef = createEventTarget();
+    const chrome = createChrome();
+    chrome.tabs.connect = vi.fn(() => {
+      throw new Error("tab was closed");
+    });
+    const controller = createSidePanelController({ chromeApi: chrome, documentRef: document, windowRef, windowId: 1 });
+
+    await controller.start();
+    controller.applyContexts({ 1: { tabId: 10, key: "BV1:1", url: "https://www.bilibili.com/video/BV1" } });
+
+    await vi.waitFor(() =>
+      expect(iframeWindow.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "vsummary:playback-time",
+          seconds: null,
+          error: expect.stringContaining("tab was closed"),
+        }),
+        "http://127.0.0.1:4173",
+      ),
+    );
+  });
 });

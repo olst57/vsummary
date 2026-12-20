@@ -48,10 +48,56 @@ export function createWorkspaceChatActions({
 
     const requestId = Date.now();
     const abortController = new AbortController();
+    let pendingDeltaEvent = null;
+    let cancelPendingFlush = null;
+
+    const clearScheduledFlush = () => {
+      if (cancelPendingFlush) {
+        cancelPendingFlush();
+        cancelPendingFlush = null;
+      }
+    };
+
+    const dropPendingDelta = () => {
+      clearScheduledFlush();
+      pendingDeltaEvent = null;
+    };
+
+    const flushPendingDelta = () => {
+      clearScheduledFlush();
+      if (!pendingDeltaEvent) {
+        return;
+      }
+      const nextEvent = pendingDeltaEvent;
+      pendingDeltaEvent = null;
+      dispatch({
+        type: "chat_stream_event_received",
+        chatScopeKey: sessionId,
+        requestId,
+        event: nextEvent,
+      });
+    };
+
+    const scheduleDeltaFlush = () => {
+      if (cancelPendingFlush) {
+        return;
+      }
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        const frameId = window.requestAnimationFrame(() => {
+          cancelPendingFlush = null;
+          flushPendingDelta();
+        });
+        cancelPendingFlush = () => window.cancelAnimationFrame(frameId);
+      } else {
+        flushPendingDelta();
+      }
+    };
+
     chatAbortControllerRef.current = {
       controller: abortController,
       requestId,
       sessionId,
+      dropPendingDelta,
     };
 
     dispatch({
@@ -63,6 +109,30 @@ export function createWorkspaceChatActions({
 
     try {
       await streamAgentChat(sessionId, trimmedMessage, context, async (event) => {
+        if (
+          (event?.type === "answer_delta" || event?.type === "thinking_delta")
+          && typeof event.payload?.delta === "string"
+        ) {
+          if (pendingDeltaEvent && pendingDeltaEvent.type === event.type) {
+            pendingDeltaEvent = {
+              ...event,
+              payload: {
+                ...event.payload,
+                delta: pendingDeltaEvent.payload.delta + event.payload.delta,
+              },
+            };
+          } else {
+            flushPendingDelta();
+            pendingDeltaEvent = {
+              ...event,
+              payload: { ...event.payload },
+            };
+          }
+          scheduleDeltaFlush();
+          return;
+        }
+
+        flushPendingDelta();
         dispatch({
           type: "chat_stream_event_received",
           chatScopeKey: sessionId,
@@ -72,6 +142,7 @@ export function createWorkspaceChatActions({
 
         await applyAgentStreamSideEffects(event, sessionId, requestId);
       }, { signal: abortController.signal });
+      flushPendingDelta();
       if (chatAbortControllerRef.current?.requestId !== requestId) {
         return;
       }
@@ -87,8 +158,10 @@ export function createWorkspaceChatActions({
       }
     } catch (error) {
       if (isChatRequestAborted(error)) {
+        dropPendingDelta();
         return;
       }
+      flushPendingDelta();
       const message = error instanceof Error ? error.message : "AI 对话失败";
       if (!error?.streamErrorDispatched) {
         dispatch({
@@ -107,6 +180,7 @@ export function createWorkspaceChatActions({
         message,
       });
     } finally {
+      clearScheduledFlush();
       if (chatAbortControllerRef.current?.requestId === requestId) {
         chatAbortControllerRef.current = null;
       }
@@ -119,6 +193,7 @@ export function createWorkspaceChatActions({
       return;
     }
     chatAbortControllerRef.current = null;
+    activeRequest.dropPendingDelta?.();
     activeRequest.controller.abort();
     dispatch({
       type: "chat_stream_event_received",

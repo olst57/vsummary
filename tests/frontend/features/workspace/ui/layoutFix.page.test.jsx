@@ -538,7 +538,7 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
     expect(screen.getByTestId("fake-scope-pane-ai-summary")).toHaveTextContent("tool:ai-summary");
   });
 
-  it("renders 纯内容双栏 as a B1 content-only layout with exactly the two content panes", () => {
+  it("renders 纯内容双栏 as a B1 content-only layout with exactly the two content panes", async () => {
     const view = renderPage();
 
     openLayoutMenu();
@@ -547,7 +547,7 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
     expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "anchored-mosaic");
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
     expect(playerPane(view.container).classList.contains("hidden")).toBe(true);
-    const mosaic = screen.getByTestId("fake-mosaic");
+    const mosaic = await screen.findByTestId("fake-mosaic");
     expect(mosaic).toHaveAttribute("data-panel-ids", "ai-summary::dual-left,overview::dual-right");
     expect(within(mosaic).queryByTestId("fake-player-column")).toBeNull();
     expect(screen.getAllByTestId("fake-player-column")).toHaveLength(1);
@@ -555,7 +555,7 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
     expect(screen.getByTestId("fake-scope-pane-overview")).toHaveTextContent("tool:overview");
   });
 
-  it("keeps the pure-content pair free of an extra overview pane", () => {
+  it("keeps the pure-content pair free of an extra overview pane", async () => {
     const view = renderPage();
 
     openLayoutMenu();
@@ -563,7 +563,7 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
 
     expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "anchored-mosaic");
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
-    const mosaic = screen.getByTestId("fake-mosaic");
+    const mosaic = await screen.findByTestId("fake-mosaic");
     expect(mosaic).toHaveAttribute("data-panel-ids", "ai-summary::dual-left,notes::dual-right");
     expect(screen.queryByTestId("fake-scope-pane-overview")).toBeNull();
     expect(screen.getByTestId("fake-scope-pane-ai-summary")).toHaveTextContent("tool:ai-summary");
@@ -654,7 +654,7 @@ describe("WorkspacePage preview commands keep a single anchored player (#4)", ()
     runtime.host = { features: { mediaPreview: "on" } };
     const view = render(<ControllerPageHarness storage={storage} />);
 
-    expect(screen.getByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "ai-summary::default,notes::default");
+    expect(await screen.findByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "ai-summary::default,notes::default");
     await choosePaletteOption("视频预览");
 
     await waitFor(() => {
@@ -663,7 +663,7 @@ describe("WorkspacePage preview commands keep a single anchored player (#4)", ()
       expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "true");
     });
     expect(screen.getAllByTestId("fake-player-column")).toHaveLength(1);
-    expect(screen.getByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "ai-summary::default,notes::default");
+    expect(await screen.findByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "ai-summary::default,notes::default");
     expect(screen.queryByTestId("fake-scope-pane-preview")).toBeNull();
     expect(playerPane(view.container).classList.contains("hidden")).toBe(false);
   });
@@ -688,7 +688,7 @@ describe("WorkspacePage preview commands keep a single anchored player (#4)", ()
     runtime.host = { features: { mediaPreview: "on" } };
     const view = render(<ControllerPageHarness storage={storage} />);
 
-    expect(screen.getByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "preview::default,ai-summary::default");
+    expect(await screen.findByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "preview::default,ai-summary::default");
     expect(screen.getAllByTestId("fake-player-column")).toHaveLength(1);
     const previewPlayer = screen.getByTestId("fake-player-column");
     expect(previewPlayer).toHaveAttribute("data-visible", "true");
@@ -699,26 +699,26 @@ describe("WorkspacePage preview commands keep a single anchored player (#4)", ()
     await waitFor(() => {
       expect(screen.getAllByTestId("fake-player-column")).toHaveLength(1);
     });
-    expect(screen.getByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "preview::default,ai-summary::default");
+    expect(await screen.findByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "preview::default,ai-summary::default");
     expect(screen.getByTestId("fake-player-column")).toHaveAttribute("data-visible", "true");
     expect(screen.queryByTestId("fake-scope-pane-preview")).toBeNull();
   });
 
-  it("keeps pure-content panel tools intact when a content panel requests preview", () => {
+  it("keeps pure-content panel tools intact when a content panel requests preview", async () => {
     const view = renderPage();
 
     openLayoutMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: /纯内容双栏/ }));
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
 
-    const scopePane = screen.getByTestId("fake-scope-pane-ai-summary");
+    const scopePane = await screen.findByTestId("fake-scope-pane-ai-summary");
     fireEvent.click(within(scopePane).getByTestId("fake-select-preview-ai-summary"));
 
     expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "anchored-mosaic");
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "true");
     expect(playerPane(view.container).classList.contains("hidden")).toBe(false);
     expect(screen.getAllByTestId("fake-player-column")).toHaveLength(1);
-    expect(screen.getByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "ai-summary::dual-left,overview::dual-right");
+    expect(await screen.findByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "ai-summary::dual-left,overview::dual-right");
     expect(screen.getByTestId("fake-scope-pane-ai-summary")).toHaveTextContent("tool:ai-summary");
     expect(screen.getByTestId("fake-scope-pane-overview")).toHaveTextContent("tool:overview");
     expect(screen.queryByTestId("fake-scope-pane-preview")).toBeNull();

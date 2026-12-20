@@ -221,4 +221,51 @@ describe("Batch 3 daily-use frontend fixes", () => {
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "player_seek_requested" }));
     expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: "load_failed" }));
   });
+
+  it("coalesces rapid answer_delta chunks within one animation frame and flushes before completion", async () => {
+    const dispatch = vi.fn();
+    const queuedFrames = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = vi.fn((cb) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+    window.cancelAnimationFrame = vi.fn();
+
+    try {
+      const chatActions = createWorkspaceChatActions({
+        api: {
+          streamAgentChat: vi.fn(async (_sessionId, _msg, _ctx, onEvent) => {
+            await onEvent({ type: "answer_started", payload: {} });
+            await onEvent({ type: "answer_delta", payload: { delta: "Hel" } });
+            await onEvent({ type: "answer_delta", payload: { delta: "lo " } });
+            await onEvent({ type: "answer_delta", payload: { delta: "world" } });
+            expect(dispatch.mock.calls.filter(([action]) => action.event?.type === "answer_delta")).toHaveLength(0);
+            queuedFrames.shift()?.();
+            expect(dispatch.mock.calls.filter(([action]) => action.event?.type === "answer_delta")).toHaveLength(1);
+            await onEvent({ type: "answer_delta", payload: { delta: "!" } });
+            await onEvent({ type: "answer_completed", payload: { message: "Hello world!" } });
+          }),
+          loadAgentContextUsage: vi.fn().mockResolvedValue({}),
+          clearAgentSession: vi.fn(),
+        },
+        state: baseState(),
+        dispatch,
+        contentActions: { onGenerateVideo: vi.fn(), onGenerateMindmap: vi.fn() },
+        chatAbortControllerRef: { current: null },
+      });
+
+      await chatActions.onSubmitChat("hi");
+
+      const deltaEvents = dispatch.mock.calls
+        .map(([action]) => action)
+        .filter((action) => action.type === "chat_stream_event_received" && action.event?.type === "answer_delta")
+        .map((action) => action.event.payload.delta);
+      expect(deltaEvents).toEqual(["Hello world", "!"]);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
 });

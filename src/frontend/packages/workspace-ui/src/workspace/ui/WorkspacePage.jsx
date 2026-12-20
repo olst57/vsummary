@@ -14,7 +14,6 @@ import { WorkspacePlayerColumn } from "./WorkspacePlayerColumn";
 import { WorkspaceB1SplitView } from "./WorkspaceB1SplitView";
 import { WorkspaceCommandPalette } from "./WorkspaceCommandPalette";
 import { WorkspaceChatPanel, WorkspaceChatSessionManager } from "./WorkspaceChatPanel";
-import { WorkspaceStudioPanels } from "./WorkspaceStudioPanels";
 import { ChatDrawer } from "./ChatDrawer";
 
 import { WorkspaceConfirmDialog } from "./shared/WorkspaceConfirmDialog";
@@ -84,6 +83,12 @@ const WorkspaceLibraryHomePane = lazy(() =>
 const WorkspaceGenerationOverlay = lazy(() =>
   import("./WorkspaceGenerationOverlayLazy").then((module) => ({
     default: module.WorkspaceGenerationOverlay,
+  })),
+);
+
+const WorkspaceStudioPanels = lazy(() =>
+  import("./WorkspaceStudioPanels").then((module) => ({
+    default: module.WorkspaceStudioPanels,
   })),
 );
 
@@ -1768,21 +1773,28 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               renderPlayerPane={renderB1PlayerPane}
               renderContentPane={renderContentPane}
               renderCustomContentPane={b1Anchored.isDualPane ? null : () => (
-                <WorkspaceStudioPanels
-                  narrow={isNarrow}
-                  layout={b1Anchored.rightSubtree}
-                  panelTools={layout.panelTools}
-                  focusedPanel={focusedPanel}
-                  onFocus={setFocusedPanel}
-                  onClose={closeStudioPanel}
-                  onSplit={(panelId, direction) => openStudioPanel("studio", direction, panelId)}
-                  onAddPanel={() => openStudioPanel("studio", "row", null)}
-                  onLayoutChange={handleB1RightMosaicLayoutChange}
-                  renderPanel={renderStudioPanel}
-                  renderPanelActions={renderPanelActions}
-                  renderPanelLeadingActions={renderPanelLeadingActions}
-                  renderPanelTrailingActions={renderPanelTrailingActions}
-                />
+                <WorkspaceErrorBoundary
+                  label="多面板视图"
+                  resetKey={`${selectedContextType}:${activeSeries?.id ?? ""}:${selectedVideo?.id ?? ""}`}
+                >
+                  <Suspense fallback={<div className="flex h-full items-center justify-center p-8 text-xs text-muted">加载工作区面板中…</div>}>
+                    <WorkspaceStudioPanels
+                      narrow={isNarrow}
+                      layout={b1Anchored.rightSubtree}
+                      panelTools={layout.panelTools}
+                      focusedPanel={focusedPanel}
+                      onFocus={setFocusedPanel}
+                      onClose={closeStudioPanel}
+                      onSplit={(panelId, direction) => openStudioPanel("studio", direction, panelId)}
+                      onAddPanel={() => openStudioPanel("studio", "row", null)}
+                      onLayoutChange={handleB1RightMosaicLayoutChange}
+                      renderPanel={renderStudioPanel}
+                      renderPanelActions={renderPanelActions}
+                      renderPanelLeadingActions={renderPanelLeadingActions}
+                      renderPanelTrailingActions={renderPanelTrailingActions}
+                    />
+                  </Suspense>
+                </WorkspaceErrorBoundary>
               )}
               narrow={isNarrow}
               revealSeekRequestKey={playerSeekRequest?.reveal ? (activeSeekRequest?.requestId ?? playerSeekKey) : null}
@@ -1790,21 +1802,28 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               onActivePaneChange={setB1ActivePane}
             />
           ) : (
-            <WorkspaceStudioPanels
-              narrow={isNarrow}
-              layout={layout.studioLayout}
-              panelTools={layout.panelTools}
-              focusedPanel={focusedPanel}
-              onFocus={setFocusedPanel}
-              onClose={closeStudioPanel}
-              onSplit={(panelId, direction) => openStudioPanel("studio", direction, panelId)}
-              onAddPanel={() => openStudioPanel("studio", "row", null)}
-              onLayoutChange={handleMosaicLayoutChange}
-              renderPanel={renderStudioPanel}
-              renderPanelActions={renderPanelActions}
-              renderPanelLeadingActions={renderPanelLeadingActions}
-              renderPanelTrailingActions={renderPanelTrailingActions}
-            />
+            <WorkspaceErrorBoundary
+              label="多面板视图"
+              resetKey={`${selectedContextType}:${activeSeries?.id ?? ""}:${selectedVideo?.id ?? ""}`}
+            >
+              <Suspense fallback={<div className="flex h-full items-center justify-center p-8 text-xs text-muted">加载工作区面板中…</div>}>
+                <WorkspaceStudioPanels
+                  narrow={isNarrow}
+                  layout={layout.studioLayout}
+                  panelTools={layout.panelTools}
+                  focusedPanel={focusedPanel}
+                  onFocus={setFocusedPanel}
+                  onClose={closeStudioPanel}
+                  onSplit={(panelId, direction) => openStudioPanel("studio", direction, panelId)}
+                  onAddPanel={() => openStudioPanel("studio", "row", null)}
+                  onLayoutChange={handleMosaicLayoutChange}
+                  renderPanel={renderStudioPanel}
+                  renderPanelActions={renderPanelActions}
+                  renderPanelLeadingActions={renderPanelLeadingActions}
+                  renderPanelTrailingActions={renderPanelTrailingActions}
+                />
+              </Suspense>
+            </WorkspaceErrorBoundary>
           )}
 
           {activeSeries && !isPlaygroundSeries(activeSeries) ? (

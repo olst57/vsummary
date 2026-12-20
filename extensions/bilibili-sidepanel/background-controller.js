@@ -11,10 +11,19 @@ export function createBackgroundController(chromeApi) {
       contextsByWindow = storedContexts && typeof storedContexts === "object" ? storedContexts : {};
     });
 
-  async function persistContexts() {
-    await chromeApi.storage.session.set({
-      [ACTIVE_VIDEO_CONTEXTS_KEY]: contextsByWindow,
-    });
+  let persistQueue = Promise.resolve();
+
+  function persistContexts() {
+    const snapshot = contextsByWindow;
+    const write = persistQueue
+      .catch(() => {})
+      .then(() =>
+        chromeApi.storage.session.set({
+          [ACTIVE_VIDEO_CONTEXTS_KEY]: snapshot,
+        }),
+      );
+    persistQueue = write;
+    return write;
   }
 
   async function setWindowContext(windowId, tab) {
@@ -67,11 +76,14 @@ export function createBackgroundController(chromeApi) {
     chromeApi.tabs.onActivated.addListener(({ tabId }) => {
       void syncActiveTab(tabId).catch(reportBackgroundError);
     });
-    chromeApi.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId }) => {
-      if (frameId === 0) {
-        void syncActiveTab(tabId).catch(reportBackgroundError);
-      }
-    });
+    chromeApi.webNavigation.onHistoryStateUpdated.addListener(
+      ({ tabId, frameId }) => {
+        if (frameId === 0) {
+          void syncActiveTab(tabId).catch(reportBackgroundError);
+        }
+      },
+      { url: [{ hostSuffix: "bilibili.com" }] },
+    );
     chromeApi.windows.onRemoved.addListener((windowId) => {
       void removeWindowContext(windowId).catch(reportBackgroundError);
     });

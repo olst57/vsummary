@@ -79,10 +79,19 @@ export async function exportMindmapAsSVG(mm, filename) {
     const blob = new Blob([svgData], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
 
+    let scheduledRevoke = false;
     try {
       triggerDownload(url, filename);
+      // Delay revocation slightly so Chromium/WebView2 finishes initiating the
+      // asynchronous download from the object URL before it is invalidated.
+      scheduledRevoke = true;
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 1000);
     } finally {
-      URL.revokeObjectURL(url);
+      if (!scheduledRevoke) {
+        URL.revokeObjectURL(url);
+      }
     }
   } finally {
     // Restore the user's view. The live SVG was never mutated in this design,

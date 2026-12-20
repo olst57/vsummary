@@ -7,11 +7,14 @@ import {
 
 function createEvent() {
   const listeners = [];
+  const filters = [];
   return {
-    addListener(listener) {
+    addListener(listener, filter) {
       listeners.push(listener);
+      filters.push(filter);
     },
     listeners,
+    filters,
   };
 }
 
@@ -79,5 +82,45 @@ describe("background controller", () => {
     expect(chrome.storage.session.set).toHaveBeenCalledWith({
       [ACTIVE_VIDEO_CONTEXTS_KEY]: { 1: expect.objectContaining({ key: "BV1a:1" }) },
     });
+    expect(chrome.webNavigation.onHistoryStateUpdated.filters[0]).toEqual({
+      url: [{ hostSuffix: "bilibili.com" }],
+    });
+  });
+
+  it("serializes concurrent session storage writes in order", async () => {
+    const writes = [];
+    let resolveFirst;
+    const chrome = createChrome();
+    chrome.storage.session.set = vi.fn((value) => {
+      writes.push(value[ACTIVE_VIDEO_CONTEXTS_KEY]);
+      if (writes.length === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+
+    const controller = createBackgroundController(chrome);
+    const first = controller.setWindowContext(1, {
+      id: 10,
+      windowId: 1,
+      active: true,
+      url: "https://www.bilibili.com/video/BV1a",
+    });
+    const second = controller.setWindowContext(1, {
+      id: 10,
+      windowId: 1,
+      active: true,
+      url: "https://www.bilibili.com/video/BV2b",
+    });
+
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0][1].key).toBe("BV1a:1");
+    resolveFirst();
+    await Promise.all([first, second]);
+
+    expect(writes).toHaveLength(2);
+    expect(writes[1][1].key).toBe("BV2b:1");
   });
 });

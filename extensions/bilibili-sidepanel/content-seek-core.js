@@ -22,22 +22,45 @@
     return null;
   }
 
+  function scheduleFrame(callback) {
+    if (typeof window.requestAnimationFrame === "function") {
+      const id = window.requestAnimationFrame(callback);
+      return () => window.cancelAnimationFrame(id);
+    }
+    const id = window.setTimeout(callback, 16);
+    return () => window.clearTimeout(id);
+  }
+
   function waitForPlaybackVideo(timeoutMs = DEFAULT_TIMEOUT_MS) {
     const existing = findPlaybackVideo();
     if (existing) {
       return Promise.resolve(existing);
     }
     return new Promise((resolve, reject) => {
-      const observer = new MutationObserver(() => {
+      let cancelScheduledCheck = null;
+      const cleanup = () => {
+        if (cancelScheduledCheck) {
+          cancelScheduledCheck();
+          cancelScheduledCheck = null;
+        }
+        window.clearTimeout(timeoutId);
+        observer.disconnect();
+      };
+      const check = () => {
+        cancelScheduledCheck = null;
         const video = findPlaybackVideo();
         if (video) {
-          window.clearTimeout(timeoutId);
-          observer.disconnect();
+          cleanup();
           resolve(video);
+        }
+      };
+      const observer = new MutationObserver(() => {
+        if (!cancelScheduledCheck) {
+          cancelScheduledCheck = scheduleFrame(check);
         }
       });
       const timeoutId = window.setTimeout(() => {
-        observer.disconnect();
+        cleanup();
         reject(new Error("未找到 Bilibili 播放器"));
       }, timeoutMs);
       observer.observe(document.documentElement, {
@@ -89,10 +112,15 @@
   function observePlaybackVideo(onTimeUpdate) {
     const events = ["timeupdate", "seeking", "seeked", "loadedmetadata", "emptied"];
     let video = null;
+    let cancelScheduledBind = null;
     const publish = () => onTimeUpdate(
       video && video.readyState >= HTMLMediaElement.HAVE_METADATA ? video.currentTime : null,
     );
     const bindVideo = () => {
+      cancelScheduledBind = null;
+      if (video && video.isConnected && isVisiblePlaybackVideo(video)) {
+        return;
+      }
       const nextVideo = findPlaybackVideo();
       if (nextVideo === video) return;
       events.forEach((event) => video?.removeEventListener(event, publish));
@@ -100,11 +128,22 @@
       events.forEach((event) => video?.addEventListener(event, publish));
       publish();
     };
-    const observer = new MutationObserver(bindVideo);
+    const observer = new MutationObserver(() => {
+      if (video && video.isConnected && isVisiblePlaybackVideo(video)) {
+        return;
+      }
+      if (!cancelScheduledBind) {
+        cancelScheduledBind = scheduleFrame(bindVideo);
+      }
+    });
     observer.observe(document.documentElement, { childList: true, subtree: true });
     bindVideo();
     if (!video) publish();
     return () => {
+      if (cancelScheduledBind) {
+        cancelScheduledBind();
+        cancelScheduledBind = null;
+      }
       observer.disconnect();
       events.forEach((event) => video?.removeEventListener(event, publish));
     };

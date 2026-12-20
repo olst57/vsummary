@@ -153,6 +153,33 @@ export function WorkspacePlayerColumn({
     });
   }, [activeChapterId]);
 
+  const keyboardStateRef = useRef({
+    playerVisible,
+    chapters,
+    activeChapterId,
+    activeSubTab,
+    totalDuration,
+    safeTime,
+    onSeek,
+    prevVideo,
+    nextVideo,
+    onSelectPrevVideo,
+    onSelectNextVideo,
+  });
+  keyboardStateRef.current = {
+    playerVisible,
+    chapters,
+    activeChapterId,
+    activeSubTab,
+    totalDuration,
+    safeTime,
+    onSeek,
+    prevVideo,
+    nextVideo,
+    onSelectPrevVideo,
+    onSelectNextVideo,
+  };
+
   useEffect(() => {
     if (!shortcutsEnabled || typeof window === "undefined") {
       return undefined;
@@ -193,22 +220,36 @@ export function WorkspacePlayerColumn({
         }
       }
 
+      const {
+        playerVisible: currentPlayerVisible,
+        chapters: currentChapters,
+        activeChapterId: currentActiveChapterId,
+        activeSubTab: currentActiveSubTab,
+        totalDuration: currentTotalDuration,
+        safeTime: currentSafeTime,
+        onSeek: currentOnSeek,
+        prevVideo: currentPrevVideo,
+        nextVideo: currentNextVideo,
+        onSelectPrevVideo: currentOnSelectPrevVideo,
+        onSelectNextVideo: currentOnSelectNextVideo,
+      } = keyboardStateRef.current;
+
       if (event.shiftKey && !event.altKey) {
-        if ((event.key === "P" || event.key === "p") && prevVideo && onSelectPrevVideo) {
+        if ((event.key === "P" || event.key === "p") && currentPrevVideo && currentOnSelectPrevVideo) {
           event.preventDefault();
-          onSelectPrevVideo();
+          currentOnSelectPrevVideo();
           return;
         }
-        if ((event.key === "N" || event.key === "n") && nextVideo && onSelectNextVideo) {
+        if ((event.key === "N" || event.key === "n") && currentNextVideo && currentOnSelectNextVideo) {
           event.preventDefault();
-          onSelectNextVideo();
+          currentOnSelectNextVideo();
           return;
         }
       }
 
       // Everything below controls the visible player. Prev/next video shortcuts
       // above stay available while the player pane is hidden.
-      if (!playerVisible) {
+      if (!currentPlayerVisible) {
         return;
       }
 
@@ -240,33 +281,33 @@ export function WorkspacePlayerColumn({
           event.preventDefault();
           const maxDuration = Number.isFinite(videoEl.duration) && videoEl.duration > 0
             ? videoEl.duration
-            : (totalDuration > 0 ? totalDuration : Infinity);
+            : (currentTotalDuration > 0 ? currentTotalDuration : Infinity);
           videoEl.currentTime = Math.min(maxDuration, Math.max(0, (videoEl.currentTime || 0) + delta));
           return;
         }
-        if (totalDuration > 0) {
+        if (currentTotalDuration > 0) {
           event.preventDefault();
-          onSeek?.({
-            seconds: Math.min(totalDuration, Math.max(0, safeTime + delta)),
+          currentOnSeek?.({
+            seconds: Math.min(currentTotalDuration, Math.max(0, currentSafeTime + delta)),
           });
         }
         return;
       }
 
       if (!event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-        if (!chapters.length || (!isAltChapterKey && activeSubTab !== "chapters")) {
+        if (!currentChapters.length || (!isAltChapterKey && currentActiveSubTab !== "chapters")) {
           return;
         }
         event.preventDefault();
-        const currentIndex = activeChapterId
-          ? chapters.findIndex((ch) => ch.id === activeChapterId)
+        const currentIndex = currentActiveChapterId
+          ? currentChapters.findIndex((ch) => ch.id === currentActiveChapterId)
           : -1;
         const nextIndex = event.key === "ArrowUp"
           ? (currentIndex > 0 ? currentIndex - 1 : 0)
-          : (currentIndex >= 0 ? Math.min(chapters.length - 1, currentIndex + 1) : 0);
-        const targetChapter = chapters[nextIndex];
+          : (currentIndex >= 0 ? Math.min(currentChapters.length - 1, currentIndex + 1) : 0);
+        const targetChapter = currentChapters[nextIndex];
         if (targetChapter) {
-          onSeek?.({
+          currentOnSeek?.({
             seconds: targetChapter.start_seconds,
             endSeconds: targetChapter.end_seconds,
             chapterTitle: targetChapter.title,
@@ -276,7 +317,7 @@ export function WorkspacePlayerColumn({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [shortcutsEnabled, playerVisible, chapters, activeChapterId, activeSubTab, totalDuration, safeTime, onSeek, prevVideo, nextVideo, onSelectPrevVideo, onSelectNextVideo]);
+  }, [shortcutsEnabled]);
 
   const availableSubTabs = useMemo(() => (
     PLAYER_SUB_TABS.filter((tab) => (

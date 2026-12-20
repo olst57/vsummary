@@ -27,18 +27,21 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
   function connectPlayback() {
     disconnectPlayback();
     if (!activeContext) return;
-    const connection = { context: activeContext, port: null, ready: null, error: null };
+    const connection = { context: activeContext, port: null, ready: null, error: null, lastSeconds: undefined };
     playbackConnection = connection;
     connection.ready = initializePlayback(connection);
   }
 
   async function initializePlayback(connection) {
     const { context } = connection;
+    let port;
     try {
       await chromeApi.scripting.executeScript({
         target: { tabId: context.tabId, frameIds: [0] },
         files: ["content-seek-core.js", "content-seek.js"],
       });
+      if (connection !== playbackConnection) return false;
+      port = chromeApi.tabs.connect(context.tabId, { name: "vsummary:playback", frameId: 0 });
     } catch (error) {
       if (connection !== playbackConnection) return false;
       connection.error = `无法初始化视频时间同步：${error instanceof Error ? error.message : String(error)}`;
@@ -48,14 +51,13 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
       });
       return false;
     }
-    if (connection !== playbackConnection) return false;
-    const port = chromeApi.tabs.connect(context.tabId, { name: "vsummary:playback", frameId: 0 });
     connection.port = port;
     port.onMessage.addListener((message) => {
       if (connection !== playbackConnection || message.type !== "vsummary:playback-time") return;
       const sourceContext = parseVideoContext({ id: context.tabId, url: message.url });
       if (sourceContext?.key !== activeContext?.key) return;
       if (message.seconds !== null && !Number.isFinite(message.seconds)) return;
+      connection.lastSeconds = message.seconds;
       postToWorkspace({
         type: "vsummary:playback-time",
         key: context.key,
@@ -163,7 +165,25 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
     }
     if (event.data?.type === "vsummary:video-scope-ready") {
       postToWorkspace({ type: "vsummary:set-video-context", context: activeContext });
-      connectPlayback();
+      const hasMatchingConnection = Boolean(
+        activeContext
+        && playbackConnection
+        && !playbackConnection.error
+        && playbackConnection.context?.key === activeContext.key
+        && playbackConnection.context?.tabId === activeContext.tabId,
+      );
+      if (hasMatchingConnection) {
+        if (playbackConnection.lastSeconds !== undefined) {
+          postToWorkspace({
+            type: "vsummary:playback-time",
+            key: activeContext.key,
+            tabId: activeContext.tabId,
+            seconds: playbackConnection.lastSeconds,
+          });
+        }
+      } else {
+        connectPlayback();
+      }
       return;
     }
     if (event.data?.type === "vsummary:seek" && Number.isFinite(event.data.seconds)) {
