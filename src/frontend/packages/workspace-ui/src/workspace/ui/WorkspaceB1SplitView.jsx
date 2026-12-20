@@ -56,9 +56,13 @@ export function WorkspaceB1SplitView({
     if (!playerVisible || lastHandledRevealKeyRef.current === revealSeekRequestKey) {
       return;
     }
+    // On wide viewports both panes are already visible; mark the reveal key handled
+    // without mutating `activePane` so resizing narrow later will not flip unexpectedly.
     lastHandledRevealKeyRef.current = revealSeekRequestKey;
-    setActivePane("player");
-  }, [revealSeekRequestKey, playerVisible, setActivePane]);
+    if (isSinglePaneMode) {
+      setActivePane("player");
+    }
+  }, [isSinglePaneMode, revealSeekRequestKey, playerVisible, setActivePane]);
 
   useEffect(() => {
     if (

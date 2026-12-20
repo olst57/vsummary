@@ -86,10 +86,10 @@ function findCodeRanges(content) {
   return merged;
 }
 
-function pickMaskChar(content, preferredCode) {
+function pickMaskChar(content, preferredCode, excluded = null) {
   for (let code = preferredCode; code <= 0xf8ff; code += 1) {
     const char = String.fromCharCode(code);
-    if (!content.includes(char)) return char;
+    if (char !== excluded && !content.includes(char)) return char;
   }
   return null;
 }
@@ -108,7 +108,9 @@ function transformOutsideCode(content, transform) {
     return transform(content);
   }
   const open = pickMaskChar(content, 0xe000) ?? "\ue000";
-  const close = pickMaskChar(content, 0xe001) ?? "\ue001";
+  const close = pickMaskChar(content, open.charCodeAt(0) + 1, open)
+    ?? pickMaskChar(content, 0xe000, open)
+    ?? (open === "\ue001" ? "\ue002" : "\ue001");
   let masked = "";
   let cursor = 0;
   ranges.forEach((range, index) => {

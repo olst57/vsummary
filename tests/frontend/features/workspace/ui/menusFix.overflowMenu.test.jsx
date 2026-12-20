@@ -211,6 +211,47 @@ describe("WorkspaceOverflowMenu placement and layering", () => {
     render(<MenuHarness />);
     expect(screen.getByRole("button", { name: "测试菜单" })).toHaveAttribute("aria-haspopup", "menu");
   });
+
+  it("flips downward and caps maxHeight for placement='top' when near the top of the viewport", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1024 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 500 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function getRect() {
+      if (this.tagName === "BUTTON" && this.getAttribute("aria-label") === "测试菜单") {
+        return makeRect(200, 40, 40, 40);
+      }
+      if (this.querySelector?.('[role="menu"]')) {
+        return makeRect(0, 0, 200, 280);
+      }
+      return makeRect(0, 0, 0, 0);
+    });
+
+    render(<MenuHarness placement="top" />);
+    fireEvent.click(screen.getByRole("button", { name: "测试菜单" }));
+    const menuOuter = screen.getByRole("menu", { name: "测试菜单" }).parentElement;
+
+    await waitFor(() => {
+      expect(menuOuter.style.top).toBe("88px");
+    });
+    expect(menuOuter.style.bottom).toBe("");
+    expect(menuOuter.style.maxHeight).toBe("400px");
+    expect(menuOuter.className).toContain("origin-top-right");
+    expect(menuOuter.className).toContain("overflow-y-auto");
+  });
+
+  it("focuses a non-button menuitemradio on open", async () => {
+    render(
+      <MenuHarness>
+        <div role="menu" aria-label="测试菜单">
+          <div role="menuitemradio" aria-checked="true" tabIndex={0}>单选项</div>
+        </div>
+      </MenuHarness>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "测试菜单" }));
+    const radioItem = screen.getByRole("menuitemradio", { name: "单选项" });
+    await waitFor(() => {
+      expect(radioItem).toHaveFocus();
+    });
+  });
 });
 
 describe("WorkspaceToolbar layout menu integration", () => {

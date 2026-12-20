@@ -325,4 +325,26 @@ describe("WorkspaceMarkdownMessage", () => {
     expect(nextImage).toHaveAttribute("src", "/api/videos/series-2/video-1/frames/5.jpg");
     expect(container.textContent).not.toContain("此处插图不可用");
   });
+
+  it("picks distinct sentinel characters when content already contains private-use U+E000", () => {
+    const citations = [
+      {
+        id: "1",
+        label: "Video 1",
+        source_type: "transcript",
+        slots: [{ target_type: "video", video_id: "video-1", start_seconds: 10, end_seconds: 12 }],
+      },
+    ];
+
+    render(
+      <WorkspaceMarkdownMessage
+        content={"prefix \ue000 `code [1] \\(a+b\\)` and outside [1]"}
+        citations={citations}
+      />,
+    );
+
+    expect(screen.getAllByRole("link", { name: "1" })).toHaveLength(1);
+    const codeTexts = Array.from(document.querySelectorAll("code")).map((node) => node.textContent);
+    expect(codeTexts).toContain("code [1] \\(a+b\\)");
+  });
 });

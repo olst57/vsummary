@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, FolderOpen, FolderUp, X } from "lucide-react";
+import { isChunkLoadError, WorkspaceErrorBoundary } from "@alpha03123/vsummary-workspace-ui";
 import { desktopBridge as defaultDesktopBridge, filterSupportedMediaPaths } from "../../desktop/desktopBridge";
 import { createDragOverlayTracker } from "../../desktop/dragOverlayState";
 
@@ -324,25 +325,37 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
           </div>
         ) : null}
         {importRequest ? (
-          <Suspense
-            fallback={
-              <div role="status" className="fixed inset-0 z-[65] flex items-center justify-center bg-black/40 p-4 text-sm font-medium text-white">
-                正在加载导入…
-              </div>
-            }
+          <WorkspaceErrorBoundary
+            label="导入面板"
+            resetKeys={[importRequest.requestId]}
+            fallback={({ error, reset }) => (
+              <DesktopImportErrorFallback
+                error={error}
+                onRetry={reset}
+                onClose={closeImportRequest}
+              />
+            )}
           >
-            <WorkspaceImportModal
-              key={importRequest.requestId}
-              mode={importRequest.mode}
-              targetSeriesId={importRequest.targetSeriesId}
-              targetSeriesTitle={importRequest.targetSeriesTitle}
-              initialSourcePaths={importRequest.initialSourcePaths}
-              initialHardlinkAvailable={importRequest.initialHardlinkAvailable}
-              initialSeriesTitle={importRequest.initialSeriesTitle}
-              onClose={closeImportRequest}
-              {...importCallbacks}
-            />
-          </Suspense>
+            <Suspense
+              fallback={
+                <div role="status" className="fixed inset-0 z-[65] flex items-center justify-center bg-black/40 p-4 text-sm font-medium text-white">
+                  正在加载导入…
+                </div>
+              }
+            >
+              <WorkspaceImportModal
+                key={importRequest.requestId}
+                mode={importRequest.mode}
+                targetSeriesId={importRequest.targetSeriesId}
+                targetSeriesTitle={importRequest.targetSeriesTitle}
+                initialSourcePaths={importRequest.initialSourcePaths}
+                initialHardlinkAvailable={importRequest.initialHardlinkAvailable}
+                initialSeriesTitle={importRequest.initialSeriesTitle}
+                onClose={closeImportRequest}
+                {...importCallbacks}
+              />
+            </Suspense>
+          </WorkspaceErrorBoundary>
         ) : null}
         {downloadToast ? (
           <div
@@ -382,4 +395,76 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
       </>
     );
   };
+}
+
+function DesktopImportErrorFallback({ error, onRetry, onClose }) {
+  const chunkError = isChunkLoadError(error);
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return undefined;
+    }
+    const handleKeyDown = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      onClose?.();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      data-testid="desktop-import-error-overlay"
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose?.();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="导入面板加载失败"
+        onClick={(event) => event.stopPropagation()}
+        className="workspace-panel w-full max-w-md rounded-3xl border border-line bg-surface p-6 text-left shadow-2xl"
+      >
+        <div role="alert" className="text-sm text-body">
+          <p className="text-base font-semibold text-strong">导入面板加载失败</p>
+          <p className="mt-1 text-xs leading-relaxed text-subtle">
+            {chunkError ? "资源文件加载失败，可能是网络中断或应用已更新。" : "导入弹窗渲染时发生错误，可以重试或关闭。"}
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {chunkError ? (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent/90"
+              >
+                刷新页面
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-strong transition-colors hover:bg-soft"
+              >
+                重试
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-subtle transition-colors hover:bg-soft hover:text-strong"
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }

@@ -23,7 +23,7 @@ import { motion, AnimatePresence, MotionConfig } from "framer-motion";
 import { useElementWidth } from "../../shared/lib/useElementWidth";
 import { useFocusTrap } from "../../shared/lib/useFocusTrap";
 import { isImeComposing } from "../../shared/lib/isImeComposing";
-import { WorkspaceErrorBoundary } from "./shared/WorkspaceErrorBoundary";
+import { isChunkLoadError, WorkspaceErrorBoundary } from "./shared/WorkspaceErrorBoundary";
 import { matchesNarrowViewport, useNarrowViewport } from "../../shared/lib/useNarrowViewport";
 import { WorkspaceStateBlock } from "./shared/WorkspaceStateBlock";
 import { WorkspaceBackButton } from "./shared/WorkspaceBackButton";
@@ -91,7 +91,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const {Settings: SettingsPanel, Usage: UsagePanel, Import: ImportPanel} = panels;
   const {api,host}=useWorkspaceRuntime();
   const mediaPreviewEnabled = host.features?.mediaPreview !== false;
-  // "on-demand": the player is a tool the user opens; panels that only default to it show the overview.
+  // "on-demand": keeps the anchored preview pane mounted but starts with it hidden until opened.
   const mediaPreviewOnDemand = host.features?.mediaPreview === "on-demand";
   // Hosts that need the controller (Local's setup banner) render it; others pass static onboarding.extra.
   const onboardingExtra = hostOnboardingExtra ?? host.onboarding?.extra ?? null;
@@ -1316,7 +1316,9 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     }
     if (b1Active && b1RightPanelId) {
       setPanelTool(b1RightPanelId, toolId);
-      setB1ActivePane("content");
+      if (isSinglePaneViewport) {
+        setB1ActivePane("content");
+      }
       return;
     }
     const existing = getStudioPanelIds(layout.studioLayout).find((id) => (
@@ -1716,35 +1718,37 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           />
           {!activeSeries ? (
             <AnimatePresence mode="wait">
-              <Suspense fallback={<WorkspaceSidePaneLoadingState title="正在载入工作区首页" />}>
-                <WorkspaceLibraryHomePane
-                  library={library}
-                  liveJobs={state.workspaceActiveJobs}
-                  liveJobsConnected={Boolean(state.workspaceEventsConnected)}
-                  onSelectSeries={(seriesId) => {
-                    actions.selectSeries(seriesId);
-                    if (isNarrow) setIsSidebarOpen(false);
-                  }}
-                  onAddSeries={() => setImportModalState({ mode: "series" })}
-                  onRefreshLibrary={actions.refreshLibrary}
-                  onRequestBulkDelete={(seriesIds) => {
-                    if (seriesIds.length === 0) {
-                      return;
-                    }
-                    setPendingDelete({
-                      kind: "series-batch",
-                      seriesIds,
-                      title: `删除 ${seriesIds.length} 个系列？`,
-                      description: "将删除所选系列、其中的全部视频及产物。该操作不可撤销。",
-                    });
-                  }}
-                  linkStart={linkStart}
-                  onboardingExtra={onboardingExtra}
-                  showPlayground={host.features?.playground !== false}
-                  inboxComingSoon={host.features?.bilibiliExtension === "coming-soon"}
-                  inboxInstallUrl={host.features?.bilibiliExtension?.installUrl ?? null}
-                />
-              </Suspense>
+              <WorkspaceErrorBoundary label="工作区首页" resetKeys={[library?.workspace?.title ?? null]}>
+                <Suspense fallback={<WorkspaceSidePaneLoadingState title="正在载入工作区首页" />}>
+                  <WorkspaceLibraryHomePane
+                    library={library}
+                    liveJobs={state.workspaceActiveJobs}
+                    liveJobsConnected={Boolean(state.workspaceEventsConnected)}
+                    onSelectSeries={(seriesId) => {
+                      actions.selectSeries(seriesId);
+                      if (isNarrow) setIsSidebarOpen(false);
+                    }}
+                    onAddSeries={() => setImportModalState({ mode: "series" })}
+                    onRefreshLibrary={actions.refreshLibrary}
+                    onRequestBulkDelete={(seriesIds) => {
+                      if (seriesIds.length === 0) {
+                        return;
+                      }
+                      setPendingDelete({
+                        kind: "series-batch",
+                        seriesIds,
+                        title: `删除 ${seriesIds.length} 个系列？`,
+                        description: "将删除所选系列、其中的全部视频及产物。该操作不可撤销。",
+                      });
+                    }}
+                    linkStart={linkStart}
+                    onboardingExtra={onboardingExtra}
+                    showPlayground={host.features?.playground !== false}
+                    inboxComingSoon={host.features?.bilibiliExtension === "coming-soon"}
+                    inboxInstallUrl={host.features?.bilibiliExtension?.installUrl ?? null}
+                  />
+                </Suspense>
+              </WorkspaceErrorBoundary>
             </AnimatePresence>
           ) : isPlaygroundHome ? (
             <div className="flex h-full items-center justify-center p-8"><WorkspaceStateBlock title="选择一个视频开始分析" dashed /></div>
@@ -1893,16 +1897,21 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           {/* Loading Overlay when generating AI Summary */}
           <AnimatePresence>
             {activeSeries && generation.showOverlay && generation.snapshot && (
-              <Suspense fallback={null}>
-                <WorkspaceGenerationOverlay
-                  generationProgress={generation.progress}
-                  generationSnapshot={generation.snapshot}
-                  mode={shell.processingMode}
-                  title={shell.processingMode === "transcript" ? "正在获取字幕" : generation.isGeneratingSeries ? "正在处理整个系列" : "正在生成 AI 概括"}
-                  onCancel={host.features?.generationCancellation === false ? null : actions.cancelGeneration}
-                  cancelLabel={generation.isGeneratingSeries ? "取消整个系列" : "取消本次生成"}
-                />
-              </Suspense>
+              <WorkspaceErrorBoundary
+                label="生成进度"
+                resetKeys={[generation.snapshot?.status ?? null, generation.showOverlay]}
+              >
+                <Suspense fallback={null}>
+                  <WorkspaceGenerationOverlay
+                    generationProgress={generation.progress}
+                    generationSnapshot={generation.snapshot}
+                    mode={shell.processingMode}
+                    title={shell.processingMode === "transcript" ? "正在获取字幕" : generation.isGeneratingSeries ? "正在处理整个系列" : "正在生成 AI 概括"}
+                    onCancel={host.features?.generationCancellation === false ? null : actions.cancelGeneration}
+                    cancelLabel={generation.isGeneratingSeries ? "取消整个系列" : "取消本次生成"}
+                  />
+                </Suspense>
+              </WorkspaceErrorBoundary>
             )}
           </AnimatePresence>
         </div>
@@ -2030,7 +2039,19 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             />
           )}
         >
-          <ImportPanel request={importModalState} page={page} onClose={() => setImportModalState(null)} />
+          <Suspense
+            fallback={createPortal(
+              <div
+                role="status"
+                className="fixed inset-0 z-[65] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+              >
+                <WorkspaceModalLoadingState />
+              </div>,
+              document.body,
+            )}
+          >
+            <ImportPanel request={importModalState} page={page} onClose={() => setImportModalState(null)} />
+          </Suspense>
         </WorkspaceErrorBoundary>
       )}
 
@@ -2114,6 +2135,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
 
 function WorkspacePanelErrorFallback({ label, error, reset, onClose, overlay = false }) {
   const cardRef = useRef(null);
+  const chunkError = isChunkLoadError(error);
   const errorMessage = error ? String(error.message ?? error) : "";
 
   useEffect(() => {
@@ -2154,7 +2176,9 @@ function WorkspacePanelErrorFallback({ label, error, reset, onClose, overlay = f
         <div className="min-w-0 flex-1">
           <p className="text-base font-semibold text-strong">{label}加载失败</p>
           <p className="mt-1 text-xs leading-relaxed text-subtle">
-            面板渲染时发生错误，可以重试或关闭此面板。
+            {chunkError
+              ? "资源文件加载失败，可能是网络中断或应用已更新。"
+              : "面板渲染时发生错误，可以重试或关闭此面板。"}
           </p>
           {errorMessage ? (
             <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-soft p-2 text-[11px] text-subtle">
@@ -2162,6 +2186,15 @@ function WorkspacePanelErrorFallback({ label, error, reset, onClose, overlay = f
             </pre>
           ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
+            {chunkError ? (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                刷新页面
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => reset?.()}

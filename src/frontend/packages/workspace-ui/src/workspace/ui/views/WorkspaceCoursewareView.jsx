@@ -151,7 +151,9 @@ export function WorkspaceCoursewareView({
           prev === null ? null : Math.min(slides.length - 1, prev + 1),
         );
       } else if (event.key === "Escape") {
-        // Consume Escape so lower layers (e.g. the workspace chat drawer) stay open.
+        // Consume Escape so lower window listeners do not also react; higher
+        // dialog/menu layers (including the backdrop-backed ChatDrawer) already
+        // stood this handler down above.
         event.preventDefault();
         event.stopPropagation();
         setActiveSlideIndex(null);

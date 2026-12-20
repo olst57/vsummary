@@ -12,6 +12,8 @@ const POPOVER_MIN_HEIGHT = 120;
 const HORIZONTAL_MARGIN = 16;
 const FIRST_FOCUSABLE_SELECTOR = [
   '[role="menuitem"]:not([disabled]):not([aria-disabled="true"])',
+  '[role="menuitemradio"]:not([disabled]):not([aria-disabled="true"])',
+  '[role="menuitemcheckbox"]:not([disabled]):not([aria-disabled="true"])',
   '[role="option"]:not([disabled]):not([aria-disabled="true"])',
   "button:not([disabled])",
   "input:not([disabled])",
@@ -75,18 +77,12 @@ export function WorkspaceOverflowMenu({
         viewportWidth - menuBounds.width - HORIZONTAL_MARGIN,
       ),
     );
-    if (placement === "top") {
-      setPosition({
-        left,
-        flipped: true,
-        vertical: { bottom: viewportHeight - bounds.top + POPOVER_GAP },
-      });
-      return;
-    }
     const spaceBelow = viewportHeight - bounds.bottom - POPOVER_GAP - POPOVER_VIEWPORT_MARGIN;
     const spaceAbove = bounds.top - POPOVER_GAP - POPOVER_VIEWPORT_MARGIN;
     const neededHeight = menuBounds.height || 0;
-    const openUpward = spaceBelow < neededHeight && spaceAbove > spaceBelow;
+    const openUpward = placement === "top"
+      ? !(spaceAbove < neededHeight && spaceBelow > spaceAbove)
+      : (spaceBelow < neededHeight && spaceAbove > spaceBelow);
     const available = openUpward ? spaceAbove : spaceBelow;
     setPosition({
       left,

@@ -151,6 +151,40 @@ describe("WorkspaceB1SplitView reveal seek requests (#14)", () => {
     expect(playerPane(view.container).classList.contains("hidden")).toBe(false);
     expect(contentPane(view.container).classList.contains("hidden")).toBe(true);
   });
+
+  it("does not mutate activePane on wide viewports when revealSeekRequestKey arrives, even after shrinking narrow", () => {
+    const onActivePaneChange = vi.fn();
+    const view = renderSplit({
+      narrow: false,
+      playerVisible: true,
+      revealSeekRequestKey: null,
+      activePane: "content",
+      onActivePaneChange,
+    });
+
+    view.rerender(
+      <WorkspaceB1SplitView
+        {...view.props}
+        narrow={false}
+        playerVisible
+        revealSeekRequestKey="wide-reveal-1"
+      />,
+    );
+    expect(onActivePaneChange).not.toHaveBeenCalled();
+
+    // Shrinking to narrow later must not replay the already-satisfied wide reveal.
+    view.rerender(
+      <WorkspaceB1SplitView
+        {...view.props}
+        narrow
+        playerVisible
+        revealSeekRequestKey="wide-reveal-1"
+      />,
+    );
+    expect(onActivePaneChange).not.toHaveBeenCalled();
+    expect(contentPane(view.container).classList.contains("hidden")).toBe(false);
+    expect(playerPane(view.container).classList.contains("hidden")).toBe(true);
+  });
 });
 
 describe("WorkspaceB1SplitView drag-resize cleanup (#15)", () => {
