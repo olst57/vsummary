@@ -148,19 +148,28 @@ async def stream_job_events(
     job_repository: JobRepositoryDep,
     context: WorkspaceContext = Depends(get_workspace_context),
     after_sequence: int = 0,
+    request: Request = None,
 ) -> StreamingResponse:
     if after_sequence < 0:
         raise HTTPException(status_code=400, detail="after_sequence cannot be negative")
-    if job_repository.get(job_id, workspace_id=context.workspace_id) is None:
+    initial_snapshot = await asyncio.to_thread(job_repository.get, job_id, workspace_id=context.workspace_id)
+    if initial_snapshot is None:
         raise HTTPException(status_code=404, detail="job not found")
 
     async def event_stream():
         sequence = after_sequence
-        while True:
-            snapshot = job_repository.get(job_id, workspace_id=context.workspace_id)
+        while not WORKSPACE_EVENTS.is_shutting_down:
+            if request is not None and await request.is_disconnected():
+                break
+            snapshot = await asyncio.to_thread(job_repository.get, job_id, workspace_id=context.workspace_id)
             if snapshot is None:
                 break
-            events = job_repository.events(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
+            events = await asyncio.to_thread(
+                job_repository.events,
+                job_id,
+                after_sequence=sequence,
+                workspace_id=context.workspace_id,
+            )
             for event in events:
                 sequence = event.sequence
                 occurred_at = (

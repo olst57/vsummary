@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from backend.agent.memory.context import AgentContext
 from backend.agent.memory.messages import MemoryMessageCompactor
 from backend.agent.ports import AgentSessionStore
@@ -21,6 +23,7 @@ class AgentGraphSessionRecorder:
 
     关键不变式：
     - 追加消息时总是先加载已有快照，再追加本轮用户+助手对，保证消息顺序；
+    - 同一 `session_id` 的读-改-写通过每会话锁串行化，防止并发回合丢更新；
     - 若 `memory_compactor` 已注入，追加后立即对消息列表做压缩；
     - `session_store` 为 `None` 时所有操作均为空操作（优雅降级）。
     """
@@ -39,6 +42,16 @@ class AgentGraphSessionRecorder:
         """
         self._session_store = session_store
         self._memory_compactor = memory_compactor
+        self._locks_guard = threading.Lock()
+        self._session_locks: dict[str, threading.Lock] = {}
+
+    def _lock_for(self, session_id: str) -> threading.Lock:
+        with self._locks_guard:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_id] = lock
+            return lock
 
     @property
     def session_store(self) -> AgentSessionStore | None:
@@ -68,18 +81,19 @@ class AgentGraphSessionRecorder:
         """
         if self._session_store is None:
             return
-        messages = self._build_next_memory_messages(
-            session_id=session_id,
-            user_message=user_message,
-            assistant_message=turn_result.assistant_message,
-            assistant_citations=turn_result.citations,
-        )
-        self._session_store.append_turn(
-            session_id=session_id,
-            memory_key=session_id,
-            context=context,
-            messages=messages,
-        )
+        with self._lock_for(session_id):
+            messages = self._build_next_memory_messages(
+                session_id=session_id,
+                user_message=user_message,
+                assistant_message=turn_result.assistant_message,
+                assistant_citations=turn_result.citations,
+            )
+            self._session_store.append_turn(
+                session_id=session_id,
+                memory_key=session_id,
+                context=context,
+                messages=messages,
+            )
 
     def clear_session(self, session_id: str) -> None:
         """清除指定会话的全部快照记录。
@@ -88,7 +102,8 @@ class AgentGraphSessionRecorder:
             session_id: 目标会话 ID。
         """
         if self._session_store is not None:
-            self._session_store.clear_snapshot(session_id)
+            with self._lock_for(session_id):
+                self._session_store.clear_snapshot(session_id)
 
     def _build_next_memory_messages(
         self,

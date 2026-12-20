@@ -12,14 +12,16 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
-from functools import cached_property
+import threading
+from dataclasses import dataclass, field
 
 from backend.video_summary.library.ports import VideoLibraryReader
 
 
 GET_VIDEO_TRANSCRIPT_TOOL_NAME = "get_video_transcript"
 VIDEO_SEEK_TOOL_NAME = "video_seek"
+_MAX_DIRECT_RERANK_SEGMENTS = 200
+_RERANK_PREFILTER_LIMIT = 120
 
 
 def _load_text_cross_encoder_cls():
@@ -66,41 +68,51 @@ class BGEReranker(SemanticScorer):
     device: str = "cpu"
     cache_dir: str | None = None
     model_path: str | None = None
+    _model_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    _model_instance: object | None = field(default=None, init=False, repr=False, compare=False)
 
-    @cached_property
+    @property
     def _model(self):
-        """懒加载 FastEmbed CrossEncoder 实例。
+        """线程安全地懒加载 FastEmbed CrossEncoder 实例。
 
         根据 `device` 决定使用 CUDAExecutionProvider 还是 CPUExecutionProvider；
         GPU 模式下预加载 CUDA DLL 并校验 CUDAExecutionProvider 确实已激活。
         """
-        from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import (
-            ensure_cuda_execution_provider_available,
-            prepare_cuda_runtime,
-            require_cuda_provider,
-            resolve_fastembed_device,
-        )
+        existing = self._model_instance
+        if existing is not None:
+            return existing
+        with self._model_lock:
+            existing = self._model_instance
+            if existing is not None:
+                return existing
+            from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import (
+                ensure_cuda_execution_provider_available,
+                prepare_cuda_runtime,
+                require_cuda_provider,
+                resolve_fastembed_device,
+            )
 
-        resolved_device = resolve_fastembed_device(self.device)
-        if resolved_device == "gpu":
-            ensure_cuda_execution_provider_available()
-            prepare_cuda_runtime()
+            resolved_device = resolve_fastembed_device(self.device)
+            if resolved_device == "gpu":
+                ensure_cuda_execution_provider_available()
+                prepare_cuda_runtime()
 
-        TextCrossEncoder = _load_text_cross_encoder_cls()
+            TextCrossEncoder = _load_text_cross_encoder_cls()
 
-        kwargs: dict[str, object] = {"model_name": self.model_name}
-        if self.cache_dir is not None:
-            kwargs["cache_dir"] = self.cache_dir
-        if self.model_path is not None:
-            kwargs["specific_model_path"] = self.model_path
-        if resolved_device == "gpu":
-            kwargs["providers"] = ["CUDAExecutionProvider"]
-        else:
-            kwargs["providers"] = ["CPUExecutionProvider"]
-        model = TextCrossEncoder(**kwargs)
-        if resolved_device == "gpu":
-            require_cuda_provider(model)
-        return model
+            kwargs: dict[str, object] = {"model_name": self.model_name}
+            if self.cache_dir is not None:
+                kwargs["cache_dir"] = self.cache_dir
+            if self.model_path is not None:
+                kwargs["specific_model_path"] = self.model_path
+            if resolved_device == "gpu":
+                kwargs["providers"] = ["CUDAExecutionProvider"]
+            else:
+                kwargs["providers"] = ["CPUExecutionProvider"]
+            model = TextCrossEncoder(**kwargs)
+            if resolved_device == "gpu":
+                require_cuda_provider(model)
+            object.__setattr__(self, "_model_instance", model)
+            return model
 
     def score(self, *, query: str, texts: list[str]) -> list[float]:
         """对候选文本跑重排序并把原始分数映射到 0-1 区间（sigmoid）。
@@ -190,15 +202,21 @@ class VideoGraphPinpointService:
             slot_query = str(slot.get("query", "")).strip() or query
             slot_label = str(slot.get("label", "")).strip() or slot_query
             slot_terms = extract_query_terms(slot_query)
-            semantic_scores = self._semantic_scorer.score(
-                query=slot_query,
-                texts=[segment.text for segment in transcript.segments],
-            ) if self._semantic_scorer is not None else [0.0] * len(transcript.segments)
-            matches: list[dict[str, object]] = []
-            for index, segment in enumerate(transcript.segments):
+            lexical_info = []
+            for segment in transcript.segments:
                 searchable_text = segment.text.lower()
                 matched_terms = [term for term in slot_terms if term in searchable_text]
-                lexical_score = _lexical_score(matched_terms)
+                lexical_info.append((matched_terms, _lexical_score(matched_terms)))
+
+            semantic_scores = _score_segments_semantically(
+                semantic_scorer=self._semantic_scorer,
+                query=slot_query,
+                segments=transcript.segments,
+                lexical_scores=[item[1] for item in lexical_info],
+            )
+            matches: list[dict[str, object]] = []
+            for index, segment in enumerate(transcript.segments):
+                matched_terms, lexical_score = lexical_info[index]
                 semantic_score = semantic_scores[index] if index < len(semantic_scores) else 0.0
                 final_score = lexical_score * 10 + semantic_score * 4
                 matches.append(
@@ -499,6 +517,44 @@ def _normalize_reranker_device(device: str) -> str:
     from backend.video_summary.infrastructure.rag.agent_memory.fastembed_adapter import resolve_fastembed_device
 
     return resolve_fastembed_device(device)
+
+
+def _score_segments_semantically(
+    *,
+    semantic_scorer: SemanticScorer | None,
+    query: str,
+    segments: list[object],
+    lexical_scores: list[int],
+) -> list[float]:
+    """Run semantic scoring with lexical Top-K pre-filtering for long transcripts."""
+    total = len(segments)
+    if semantic_scorer is None or total == 0:
+        return [0.0] * total
+    if total <= _MAX_DIRECT_RERANK_SEGMENTS:
+        return semantic_scorer.score(query=query, texts=[segment.text for segment in segments])
+
+    ranked_lexical = [idx for idx, score in enumerate(lexical_scores) if score > 0]
+    ranked_lexical.sort(key=lambda idx: (-lexical_scores[idx], idx))
+    candidate_indices = ranked_lexical[:_RERANK_PREFILTER_LIMIT]
+    if len(candidate_indices) < _RERANK_PREFILTER_LIMIT:
+        selected = set(candidate_indices)
+        remaining_slots = _RERANK_PREFILTER_LIMIT - len(candidate_indices)
+        step = max(1, total // remaining_slots)
+        for idx in range(0, total, step):
+            if idx not in selected:
+                candidate_indices.append(idx)
+                selected.add(idx)
+                if len(candidate_indices) >= _RERANK_PREFILTER_LIMIT:
+                    break
+    candidate_indices.sort()
+    candidate_scores = semantic_scorer.score(
+        query=query,
+        texts=[segments[idx].text for idx in candidate_indices],
+    )
+    scores = [0.0] * total
+    for idx, score in zip(candidate_indices, candidate_scores):
+        scores[idx] = float(score)
+    return scores
 
 
 def _append_pinpoint_trace(debug_trace: dict[str, object], entry: dict[str, object]) -> None:

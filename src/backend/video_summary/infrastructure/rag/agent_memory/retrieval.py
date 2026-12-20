@@ -155,6 +155,8 @@ class SeriesRetrievalService:
         self._index: VectorStoreIndex | None = None
         self._series_signatures: SeriesSignatureMap | None = None
         self._index_lock = RLock()
+        self._refresh_inflight_lock = RLock()
+        self._refresh_inflight_series: set[str] = set()
 
     def invalidate(self) -> None:
         """丢弃内存中的索引与 signature 缓存，迫使下一次访问重新构建/加载。"""
@@ -628,15 +630,22 @@ class SeriesRetrievalService:
         return stored_signatures.get(series_id) != _build_series_signature(self._workspace, series_id)
 
     def _refresh_series_async(self, series_id: str) -> None:
-        """以守护线程异步刷新指定系列的索引（异常仅记录日志、不上抛）。"""
+        """以守护线程异步刷新指定系列的索引（按 series_id 去重，异常仅记录日志）。"""
         if not series_id:
             return
+        with self._refresh_inflight_lock:
+            if series_id in self._refresh_inflight_series:
+                return
+            self._refresh_inflight_series.add(series_id)
 
         def refresh() -> None:
             try:
                 self.refresh_series(series_id)
             except Exception:
                 LOGGER.exception("series index refresh failed for %s", series_id)
+            finally:
+                with self._refresh_inflight_lock:
+                    self._refresh_inflight_series.discard(series_id)
 
         Thread(target=refresh, daemon=True).start()
 

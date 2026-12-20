@@ -12,6 +12,8 @@ from contextvars import copy_context
 from collections.abc import Generator
 from typing import TypeVar
 
+from backend.core.workspace_events import WORKSPACE_EVENTS
+
 T = TypeVar("T")
 
 
@@ -33,23 +35,32 @@ def context_bound_iterator(iterator: Generator[T, None, None]) -> Generator[T, N
     return consume()
 
 
-async def stream_progress_events(*, tracker, task_id: str, terminal_statuses: set[str]):
+async def stream_progress_events(
+    *,
+    tracker,
+    task_id: str,
+    terminal_statuses: set[str],
+    request=None,
+):
     """以 SSE 流的形式推送任务的进度快照。
 
     每隔 0.25 秒轮询一次 ``tracker``，仅当快照序号变化时才推送新事件，
-    避免重复发送相同进度。当快照状态落入 ``terminal_statuses`` 时，
-    流自动结束，客户端据此判定任务已完成/失败。
+    避免重复发送相同进度。当快照状态落入 ``terminal_statuses``、服务开始
+    停机或客户端断开连接时，流自动结束。
 
     Args:
         tracker: 进度追踪器实例（需有 ``get_snapshot(task_id)`` 方法）。
         task_id: 待追踪的任务 ID。
         terminal_statuses: 终止状态集合，命中后停止推送。
+        request: 可选的 Starlette/FastAPI Request，用于检测客户端断开。
 
     Yields:
         SSE 格式的字符串帧，每帧为一个 ``data:`` 行加空行。
     """
     last_sequence = -1
-    while True:
+    while not WORKSPACE_EVENTS.is_shutting_down:
+        if request is not None and await request.is_disconnected():
+            break
         snapshot = tracker.get_snapshot(task_id)
         if snapshot.sequence != last_sequence:
             last_sequence = snapshot.sequence

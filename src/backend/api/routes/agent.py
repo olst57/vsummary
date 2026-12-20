@@ -81,6 +81,8 @@ def agent_chat(request: AgentChatRequest, container: WorkspaceServicesDep, host:
                     execution.finish('succeeded')
             finally:
                 execution.finish('failed')
+    except ChatQueueFull as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
     except Exception as error:
         LOGGER.exception("Agent chat failed")
         raise HTTPException(status_code=503, detail=_format_agent_error(error)) from error

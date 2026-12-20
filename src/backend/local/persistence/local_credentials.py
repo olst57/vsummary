@@ -101,12 +101,43 @@ def _check_keychain_status(status: int) -> None:
         raise LocalCredentialError(f"Cannot access the VSummary MySQL password in the macOS login keychain (status {status}).")
 
 
+def _load_dpapi_dlls():
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    blob_ptr = ctypes.POINTER(_DataBlob)
+    crypt32.CryptProtectData.argtypes = [
+        blob_ptr,
+        wintypes.LPCWSTR,
+        blob_ptr,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        blob_ptr,
+    ]
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+    crypt32.CryptUnprotectData.argtypes = [
+        blob_ptr,
+        ctypes.POINTER(wintypes.LPWSTR),
+        blob_ptr,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        blob_ptr,
+    ]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    return crypt32, kernel32
+
+
 def _protect(value: bytes) -> bytes:
     _require_windows()
+    crypt32, kernel32 = _load_dpapi_dlls()
     source_buffer = ctypes.create_string_buffer(value)
     source = _DataBlob(len(value), ctypes.cast(source_buffer, ctypes.POINTER(ctypes.c_byte)))
     result = _DataBlob()
-    if not ctypes.windll.crypt32.CryptProtectData(
+    if not crypt32.CryptProtectData(
         ctypes.byref(source),
         "VSummary local MySQL password",
         None,
@@ -119,15 +150,16 @@ def _protect(value: bytes) -> bytes:
     try:
         return ctypes.string_at(result.pbData, result.cbData)
     finally:
-        _free_dpapi_buffer(result.pbData)
+        _free_dpapi_buffer(result.pbData, kernel32=kernel32)
 
 
 def _unprotect(value: bytes) -> bytes:
     _require_windows()
+    crypt32, kernel32 = _load_dpapi_dlls()
     source_buffer = ctypes.create_string_buffer(value)
     source = _DataBlob(len(value), ctypes.cast(source_buffer, ctypes.POINTER(ctypes.c_byte)))
     result = _DataBlob()
-    if not ctypes.windll.crypt32.CryptUnprotectData(
+    if not crypt32.CryptUnprotectData(
         ctypes.byref(source),
         None,
         None,
@@ -140,12 +172,14 @@ def _unprotect(value: bytes) -> bytes:
     try:
         return ctypes.string_at(result.pbData, result.cbData)
     finally:
-        _free_dpapi_buffer(result.pbData)
+        _free_dpapi_buffer(result.pbData, kernel32=kernel32)
 
 
-def _free_dpapi_buffer(pointer: ctypes.POINTER(ctypes.c_byte)) -> None:
+def _free_dpapi_buffer(pointer: ctypes.POINTER(ctypes.c_byte), *, kernel32=None) -> None:
     if pointer:
-        ctypes.windll.kernel32.LocalFree(pointer)
+        if kernel32 is None:
+            _, kernel32 = _load_dpapi_dlls()
+        kernel32.LocalFree(pointer)
 
 
 def _require_windows() -> None:

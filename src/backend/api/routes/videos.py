@@ -1413,6 +1413,8 @@ def get_video_courseware_slide(
     filename: str,
     container: WorkspaceServicesDep,
 ) -> FileResponse:
+    if Path(filename).name != filename or Path(filename).suffix.lower() != ".webp":
+        raise HTTPException(status_code=404, detail=f"courseware slide not found '{filename}'")
     _ensure_video_exists(container, series_id, video_id)
     slide = container.linked_series_workspace.materialize_artifact(
         video_id=video_id,
@@ -1823,17 +1825,18 @@ def _get_pending_series_videos(container, series_id: str) -> list[object]:
 def _ensure_video_exists(container, series_id: str, video_id: str):
     """确认视频资源存在；媒体动作由调用方额外要求可用源文件。
 
-    Args:
-        container: API 容器。
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-
-    Returns:
-        视频的库卡片 DTO（标题、原文件名），导出时用来命名文件。
-
-    Raises:
-        HTTPException(404): 视频不存在。
+    优先走单条主键查询 `SqlVideoWorkspace.get_video_identity`，避免在封面/截图等
+    高频端点扫描整个工作区视频库；若测试中注入的是 mock workspace，则平滑回退到
+    `list_video_library`。
     """
+    from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
+
+    workspace = getattr(container, "linked_series_workspace", None)
+    if isinstance(workspace, SqlVideoWorkspace):
+        video = workspace.get_video_identity(series_id, video_id)
+        if video is None:
+            raise HTTPException(status_code=404, detail=f"未找到该视频，可能尚未下载：{series_id}/{video_id}")
+        return video
     library = container.list_video_library.run()
     series = next((item for item in library.series if item.id == series_id), None)
     video = next((item for item in series.videos if item.id == video_id), None) if series is not None else None

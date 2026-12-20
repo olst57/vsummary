@@ -88,7 +88,7 @@ class InMemoryProgressTracker:
         now = time.time()
         with self._lock:
             previous = self._snapshots.get(task_id)
-            sequence = 0 if previous is None else previous.sequence + 1
+            sequence = 1 if previous is None else previous.sequence + 1
             self._cancelled_tasks.discard(task_id)
             self._snapshots[task_id] = ProgressSnapshot(
                 status="running",
@@ -108,28 +108,27 @@ class InMemoryProgressTracker:
         return TaskProgressReporter(self, task_id)
 
     def get_snapshot(self, task_id: str) -> ProgressSnapshot:
-        """读取任务的当前快照；若不存在则返回 `idle` 占位快照并缓存下来。"""
+        """读取任务的当前快照；若不存在则返回 `idle` 占位快照（不写入缓存以防内存无限增长）。"""
         now = time.time()
         with self._lock:
             snapshot = self._snapshots.get(task_id)
-            if snapshot is None:
-                snapshot = ProgressSnapshot(
-                    status="idle",
-                    stage=None,
-                    progress=None,
-                    detail=None,
-                    error=None,
-                    started_at=now,
-                    stage_started_at=None,
-                    elapsed_seconds=0.0,
-                    stage_elapsed_seconds=None,
-                    estimated_total_seconds=None,
-                    remaining_seconds=None,
-                    sequence=0,
-                    updated_at=now,
-                )
-                self._snapshots[task_id] = snapshot
+        if snapshot is not None:
             return snapshot
+        return ProgressSnapshot(
+            status="idle",
+            stage=None,
+            progress=None,
+            detail=None,
+            error=None,
+            started_at=now,
+            stage_started_at=None,
+            elapsed_seconds=0.0,
+            stage_elapsed_seconds=None,
+            estimated_total_seconds=None,
+            remaining_seconds=None,
+            sequence=0,
+            updated_at=now,
+        )
 
     def request_cancel(self, task_id: str) -> None:
         """请求取消指定任务：写入 `cancelling` 状态并打上取消标记。

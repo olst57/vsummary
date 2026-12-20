@@ -935,16 +935,18 @@ class RuntimeAddonsManager:
 
     def _load_manifest(self, *, force_refresh: bool) -> RuntimeAddonManifest:
         now = time.monotonic()
-        if (
-            not force_refresh
-            and self._manifest_cache is not None
-            and (now - self._manifest_cached_at) < MANIFEST_CACHE_TTL_SECONDS
-        ):
-            return self._manifest_cache
+        with self._state_lock:
+            if (
+                not force_refresh
+                and self._manifest_cache is not None
+                and (now - self._manifest_cached_at) < MANIFEST_CACHE_TTL_SECONDS
+            ):
+                return self._manifest_cache
 
         manifest = self._resolve_manifest(allow_remote_on_source=force_refresh)
-        self._manifest_cache = manifest
-        self._manifest_cached_at = now
+        with self._state_lock:
+            self._manifest_cache = manifest
+            self._manifest_cached_at = time.monotonic()
         return manifest
 
     def _resolve_manifest(self, *, allow_remote_on_source: bool) -> RuntimeAddonManifest:

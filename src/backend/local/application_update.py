@@ -230,6 +230,24 @@ def _parse_positive_int(value: object) -> int | None:
     return parsed if parsed > 0 else None
 
 
+_GRACEFUL_SHUTDOWN_CALLBACK = None
+_GRACEFUL_SHUTDOWN_WAIT_SECONDS = 5.0
+
+
+def register_graceful_shutdown_callback(callback) -> None:
+    """Register a server shutdown hook used before falling back to ``os._exit``."""
+    global _GRACEFUL_SHUTDOWN_CALLBACK
+    _GRACEFUL_SHUTDOWN_CALLBACK = callback
+
+
 def _exit_after_delay() -> None:
     time.sleep(RESTART_DELAY_SECONDS)
+    callback = _GRACEFUL_SHUTDOWN_CALLBACK
+    if callable(callback):
+        try:
+            callback()
+        except Exception:
+            pass
+        else:
+            time.sleep(_GRACEFUL_SHUTDOWN_WAIT_SECONDS)
     os._exit(0)

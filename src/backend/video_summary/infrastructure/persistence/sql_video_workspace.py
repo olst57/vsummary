@@ -180,6 +180,29 @@ class SqlVideoWorkspace:
                 AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
 
+    def get_video_identity(self, series_id: str, video_id: str) -> VideoLibraryItemDTO | None:
+        """Read lightweight owned video identity in a single query without scanning the library."""
+        with self._sessions() as session:
+            row = session.execute(text("""SELECT v.id, v.title, v.source_kind, v.content_version,
+                (SELECT m.blob_key FROM media_objects m WHERE m.video_id=v.id AND m.state='ready' LIMIT 1) AS blob_key,
+                (SELECT e.source_path FROM external_media_references e WHERE e.video_id=v.id LIMIT 1) AS external_path
+                FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND s.id=:series AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+        if row is None:
+            return None
+        source_path = row["external_path"] or row["blob_key"] or ""
+        source_name = Path(source_path).name if source_path else ""
+        return VideoLibraryItemDTO(
+            id=row["id"],
+            title=row["title"],
+            source_name=source_name,
+            source_type="audio" if Path(source_name).suffix.lower() in AUDIO_SUFFIXES else "video",
+            processed=bool(row["content_version"] and row["content_version"] > 0),
+            is_linked=row["source_kind"] == "linked",
+        )
+
     def has_source_media(self, series_id: str, video_id: str) -> bool:
         with self._sessions() as session:
             return session.execute(text("""SELECT 1 FROM videos v JOIN series s ON s.id=v.series_id
@@ -261,13 +284,14 @@ class SqlVideoWorkspace:
         )
 
     def materialize_artifact(self, *, video_id: str, kind: str, filename: str) -> Path | None:
-        if Path(filename).name != filename:
+        if not filename or Path(filename).name != filename:
             return None
+        escaped_filename = filename.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         with self._sessions() as session:
             row = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace AND a.blob_key LIKE :suffix
-                ORDER BY a.created_at DESC LIMIT 1"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id, "suffix": f"%/{filename}"}).mappings().first()
+                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace AND a.blob_key LIKE :suffix ESCAPE '\\'
+                ORDER BY a.created_at DESC LIMIT 1"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id, "suffix": f"%/{escaped_filename}"}).mappings().first()
         if row is None:
             return None
         try:
@@ -917,6 +941,12 @@ class SqlVideoWorkspace:
 
     def attach_downloaded_file(self, series_id: str, video_id: str, source_path: Path) -> None:
         self.relink_external_video(series_id=series_id, video_id=video_id, source_path=source_path)
+        # Only unlink the temporary downloaded file if it was copied/committed into managed storage;
+        # when an existing ExternalMediaReference was repointed at source_path, deleting it would destroy the media!
+        with self._sessions() as session:
+            external = session.get(ExternalMediaReference, video_id)
+            if external is not None and external.source_path == str(source_path):
+                return
         source_path.unlink(missing_ok=True)
 
     def get_video_workspace_tools(self, series_id: str, video_id: str) -> VideoWorkspaceToolsDTO | None:

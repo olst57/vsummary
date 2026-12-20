@@ -29,7 +29,15 @@ class RequestPacer:
                 check_cancelled()
             return
         with self._lock:
-            last = json.loads(self._state_path.read_text(encoding="utf-8"))["started_at"] if self._state_path.exists() else None
+            last = None
+            if self._state_path.exists():
+                try:
+                    raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+                    candidate = raw.get("started_at") if isinstance(raw, dict) else None
+                    if isinstance(candidate, (int, float)) and math.isfinite(candidate):
+                        last = float(candidate)
+                except (OSError, ValueError, TypeError):
+                    last = None
             while True:
                 if check_cancelled:
                     check_cancelled()

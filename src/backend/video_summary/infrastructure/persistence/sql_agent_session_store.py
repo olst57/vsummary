@@ -8,9 +8,8 @@ import json
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.agent.memory.context import AgentContext
+from backend.core.agent_session import AgentContext, AgentSessionMessageEntry, AgentSessionSnapshot
 from backend.core.chat import ChatMessage
-from backend.agent.session.models import AgentSessionMessageEntry, AgentSessionSnapshot
 
 
 class SqlAgentSessionStore:

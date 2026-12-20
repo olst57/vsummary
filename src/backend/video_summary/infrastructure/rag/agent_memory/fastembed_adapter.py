@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import os
 import site
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,9 @@ from pydantic import PrivateAttr
 from backend.core.errors import UserVisibleError
 
 
+_CUDA_PREPARE_LOCK = threading.Lock()
+_ADDED_DLL_DIRS: set[str] = set()
+_PRELOADED_DLL_PATHS: set[str] = set()
 _DLL_DIRECTORY_HANDLES: list[object] = []
 _PRELOADED_CUDA_DLLS: list[object] = []
 _CUDA_DLL_PRELOAD_ORDER = (
@@ -89,8 +94,8 @@ class FastEmbedEmbedding(BaseEmbedding):
         return [float(value) for value in next(self._embedding.query_embed(query))]
 
     async def _aget_query_embedding(self, query: str) -> list[float]:
-        """异步版本的查询嵌入（内部直接复用同步实现，避免在事件循环里阻塞）。"""
-        return self._get_query_embedding(query)
+        """异步版本的查询嵌入（放入工作线程池，避免阻塞事件循环）。"""
+        return await asyncio.to_thread(self._get_query_embedding, query)
 
     def _get_text_embedding(self, text: str) -> list[float]:
         """对单条文本计算 embedding（封装为单元素批量调用）。"""
@@ -176,27 +181,32 @@ def _resolve_active_providers(embedding) -> list[str]:
 
 
 def _add_python_environment_cuda_dll_directories() -> None:
-    """把 Python 环境中 nvidia 相关目录加入 `os.add_dll_directory` 搜索路径（仅 Windows）。"""
+    """把 Python 环境中 nvidia 相关目录加入 `os.add_dll_directory` 搜索路径（仅 Windows，幂等）。"""
     if sys.platform != "win32" or not hasattr(os, "add_dll_directory"):
         return
     for dll_dir in _iter_python_environment_cuda_dll_dirs():
+        key = _normalize_path_entry(str(dll_dir))
+        if key in _ADDED_DLL_DIRS:
+            continue
         try:
             _DLL_DIRECTORY_HANDLES.append(os.add_dll_directory(str(dll_dir)))
+            _ADDED_DLL_DIRS.add(key)
         except OSError:
             continue
 
 
 def _prepare_cuda_runtime() -> None:
-    """GPU 初始化前的 Windows CUDA 运行时准备。
+    """GPU 初始化前的 Windows CUDA 运行时准备（线程安全且幂等）。
 
     整合包自带的 CUDA DLL 必须排在系统 CUDA 目录之前，避免 Windows
     将不同版本的 cudart / cuDNN 混合加载。
     """
     if sys.platform != "win32":
         return
-    _prepend_python_environment_cuda_dll_dirs_to_path()
-    _add_python_environment_cuda_dll_directories()
-    _preload_python_environment_cuda_dlls()
+    with _CUDA_PREPARE_LOCK:
+        _prepend_python_environment_cuda_dll_dirs_to_path()
+        _add_python_environment_cuda_dll_directories()
+        _preload_python_environment_cuda_dlls()
 
 
 def prepare_cuda_runtime() -> None:
@@ -222,7 +232,7 @@ def require_cuda_provider(model) -> None:
 
 
 def _preload_python_environment_cuda_dlls() -> None:
-    """按预定义顺序预加载关键 CUDA/CUDNN DLL，避免 ONNX Runtime 首次调用时缺符号。"""
+    """按预定义顺序预加载关键 CUDA/CUDNN DLL（幂等，避免重复加载）。"""
     if sys.platform != "win32":
         return
     dll_dirs = _iter_python_environment_cuda_dll_dirs()
@@ -230,7 +240,11 @@ def _preload_python_environment_cuda_dlls() -> None:
         dll_path = _find_cuda_dll(dll_dirs, dll_name)
         if dll_path is None:
             continue
+        key = _normalize_path_entry(str(dll_path))
+        if key in _PRELOADED_DLL_PATHS:
+            continue
         _PRELOADED_CUDA_DLLS.append(ctypes.CDLL(str(dll_path)))
+        _PRELOADED_DLL_PATHS.add(key)
 
 
 def _prepend_python_environment_cuda_dll_dirs_to_path() -> None:

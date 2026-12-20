@@ -88,10 +88,19 @@ def main() -> None:
             # Desktop shell only: stdin EOF / "shutdown" ends the server so the
             # managed MySQL stops cleanly. No-op unless the shell set the flag.
             from backend.core.workspace_events import WORKSPACE_EVENTS
+            from backend.local.application_update import register_graceful_shutdown_callback
             from backend.local.http.stdin_shutdown import install_stdin_shutdown_watcher
 
+            def _request_graceful_shutdown() -> None:
+                WORKSPACE_EVENTS.begin_shutdown()
+                server.should_exit = True
+
+            register_graceful_shutdown_callback(_request_graceful_shutdown)
             install_stdin_shutdown_watcher(server, on_shutdown=WORKSPACE_EVENTS.begin_shutdown)
-            server.run()
+            try:
+                server.run()
+            finally:
+                register_graceful_shutdown_callback(None)
     except ManagedLocalMySqlPathError as error:
         _exit_for_mysql_path_error(error)
 

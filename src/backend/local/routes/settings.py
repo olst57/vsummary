@@ -691,39 +691,6 @@ def cancel_asr_model_download(
     return {"status": snapshot.status, "job_id": snapshot.id}
 
 
-async def _removed_stream_asr_model_download_progress(
-    provider: str,
-    model_id: str,
-    container: ApiContainerDep,
-) -> StreamingResponse:
-    """GET /api/asr/faster-whisper/models/{model_id}/download/progress — 订阅 ASR 模型下载进度流（SSE）。
-
-    以 SSE 推送模型下载的状态变化与进度百分比；
-    到达 completed、failed 或 cancelled 终端状态后自动关闭流。
-
-    Args:
-        model_id: 模型 ID。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        StreamingResponse（`text/event-stream`）。
-    """
-    _get_asr_model_manager(provider, container)
-    task_id = _build_model_download_task_id(provider, model_id)
-    return StreamingResponse(
-        stream_progress_events(
-            tracker=container.model_download_progress_tracker,
-            task_id=task_id,
-            terminal_statuses={"completed", "failed", "cancelled"},
-        ),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-        },
-    )
-
-
 @router.get("/api/rag/models", response_model=list[RagModelResponse])
 def list_rag_models(
     container: ApiContainerDep,
@@ -834,43 +801,6 @@ def cancel_rag_model_download(
     return {"status": snapshot.status, "job_id": snapshot.id}
 
 
-async def stream_rag_model_download_progress(
-    model_key: str,
-    container: ApiContainerDep,
-) -> StreamingResponse:
-    """GET /api/rag/models/{model_key}/download/progress — 订阅 RAG 模型下载进度流（SSE）。
-
-    以 SSE 推送 RAG 模型下载的状态变化与进度百分比；
-    到达 completed、failed 或 cancelled 终端状态后自动关闭流。
-
-    Args:
-        model_key: 模型 key。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        StreamingResponse（`text/event-stream`）。
-
-    Raises:
-        HTTPException(400): 无效的模型 key。
-    """
-    try:
-        task_id = container.rag_model_manager.stream_task_id(model_key)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    return StreamingResponse(
-        stream_progress_events(
-            tracker=container.rag_model_manager.progress_tracker,
-            task_id=task_id,
-            terminal_statuses={"completed", "failed", "cancelled"},
-        ),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-        },
-    )
-
-
 def _build_model_download_task_id(provider: str, model_id: str) -> str:
     """构建 ASR 模型下载的进度跟踪任务 ID。
 
@@ -894,28 +824,6 @@ def _job_submission_response(submitted, resource_id: str) -> JSONResponse:
             "events_url": f"/api/jobs/{submitted.id}/events",
         },
     )
-
-
-def _run_asr_model_download(provider: str, model_id: str, task_id: str, manager, reporter) -> None:
-    """在后台线程中执行 faster-whisper 模型下载。
-
-    完成后自动清理 `_ACTIVE_ASR_DOWNLOADS` 集合中的任务记录。
-
-    Args:
-        model_id: 模型 ID。
-        task_id: 进度跟踪任务 ID。
-        container: API 容器。
-        reporter: 进度报告器。
-    """
-    try:
-        manager.download(model_id, progress_reporter=reporter)
-    except HuggingFaceDownloadCancelled:
-        reporter.cancelled("模型下载已取消")
-    except Exception as error:
-        reporter.failed(str(error))
-    finally:
-        with _ASR_DOWNLOAD_LOCK:
-            _ACTIVE_ASR_DOWNLOADS.discard(task_id)
 
 
 def _to_asr_model_response(provider: str, model, container: ApiContainerDep) -> FasterWhisperModelResponse:

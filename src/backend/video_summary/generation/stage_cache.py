@@ -85,7 +85,10 @@ class GenerationStageCache:
         transcript_path = self._transcript_path(stage)
         if not transcript_path.exists():
             return None
-        return _transcript_from_payload(json.loads(transcript_path.read_text(encoding="utf-8")))
+        try:
+            return _transcript_from_payload(json.loads(transcript_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     def store_transcript(self, stage: str, transcript: Transcript, *, identity: str) -> None:
         """把转写结果写入缓存并刷新对应阶段的 manifest。"""
@@ -115,7 +118,10 @@ class GenerationStageCache:
         manifest_path = self._manifest_path(stage)
         if not manifest_path.exists():
             return False
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return False
         return manifest == {
             "version": self._VERSION,
             "stage": stage,

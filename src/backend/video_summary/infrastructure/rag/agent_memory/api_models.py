@@ -81,6 +81,7 @@ class ApiEmbedding(BaseEmbedding):
 
     _settings: ModelApiSettings = PrivateAttr()
     _client: httpx.Client = PrivateAttr()
+    _owns_client: bool = PrivateAttr(default=False)
     _dimensions: int | None = PrivateAttr()
     _omit_dimensions: bool = PrivateAttr(default=False)
 
@@ -93,12 +94,21 @@ class ApiEmbedding(BaseEmbedding):
     ):
         super().__init__(model_name=settings.model, embed_batch_size=batch_size)
         self._settings = settings
+        self._owns_client = client is None
         self._client = client or httpx.Client()
         self._dimensions = settings.dimensions
         self._omit_dimensions = (settings.endpoint, settings.model) in _MODELS_OMITTING_DIMENSIONS
 
     def close(self):
-        self._client.close()
+        if self._owns_client:
+            self._client.close()
+
+    def __del__(self):
+        try:
+            if getattr(self, "_owns_client", False) and getattr(self, "_client", None) is not None:
+                self._client.close()
+        except Exception:
+            pass
 
     def _get_query_embedding(self, query: str) -> list[float]:
         return self._get_text_embedding(query)
@@ -171,10 +181,19 @@ class ApiReranker(SemanticScorer):
         self, settings: ModelApiSettings, *, client: httpx.Client | None = None
     ):
         self.settings = settings
+        self._owns_client = client is None
         self.client = client or httpx.Client()
 
     def close(self):
-        self.client.close()
+        if self._owns_client:
+            self.client.close()
+
+    def __del__(self):
+        try:
+            if getattr(self, "_owns_client", False) and getattr(self, "client", None) is not None:
+                self.client.close()
+        except Exception:
+            pass
 
     def score(self, *, query: str, texts: list[str]) -> list[float]:
         if not texts:
