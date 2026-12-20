@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-	"golang.org/x/sys/windows"
 
 	"vsummary/desktop/internal/config"
 )
@@ -46,8 +45,30 @@ func New(downloadsDir string, log *config.Logger) *Handler {
 	}
 }
 
+// CleanupStaleTempDirs removes leftover "dl-*" staging directories created by
+// previous sessions that exited abnormally before completing a download.
+func (h *Handler) CleanupStaleTempDirs() {
+	if strings.TrimSpace(h.DownloadsDir) == "" {
+		return
+	}
+	entries, err := os.ReadDir(h.DownloadsDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "dl-") {
+			continue
+		}
+		target := filepath.Join(h.DownloadsDir, entry.Name())
+		if err := os.RemoveAll(target); err != nil {
+			h.Log.Printf("download: cleanup stale temp dir %q failed: %v", target, err)
+		}
+	}
+}
+
 // Attach registers the download listeners on page.
 func (h *Handler) Attach(page *mygo.Page) {
+	h.CleanupStaleTempDirs()
 	if page == nil {
 		return
 	}
@@ -238,17 +259,7 @@ func copyFileAtomic(src, dst string) error {
 		return err
 	}
 	closed = true
-	from, err := windows.UTF16PtrFromString(tmp)
-	if err != nil {
-		cleanup()
-		return err
-	}
-	to, err := windows.UTF16PtrFromString(dst)
-	if err != nil {
-		cleanup()
-		return err
-	}
-	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING); err != nil {
+	if err := replaceFileAtomic(tmp, dst); err != nil {
 		cleanup()
 		return err
 	}

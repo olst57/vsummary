@@ -139,8 +139,9 @@ type App struct {
 	// It is only set by tests; production renders the diagnostics page.
 	showErrorFn func(error)
 
-	supMu sync.Mutex
-	sup   *runtime.Supervisor
+	backendOpMu sync.Mutex
+	supMu       sync.Mutex
+	sup         *runtime.Supervisor
 
 	prefsMu       sync.RWMutex
 	closeBehavior string
@@ -335,6 +336,9 @@ func (a *App) onReady() {
 
 // ShowWindow restores and focuses the main window (second instance).
 func (a *App) ShowWindow() {
+	if a.quitting.Load() {
+		return
+	}
 	a.winMu.Lock()
 	win := a.win
 	a.winMu.Unlock()
@@ -841,6 +845,9 @@ func (a *App) startBackend() error {
 	if a.opts.NewSupervisor == nil {
 		return errors.New("no backend supervisor configured")
 	}
+	a.backendOpMu.Lock()
+	defer a.backendOpMu.Unlock()
+
 	a.supMu.Lock()
 	old := a.sup
 	a.sup = nil
@@ -854,6 +861,10 @@ func (a *App) startBackend() error {
 	sup := a.opts.NewSupervisor()
 	if err := sup.Start(); err != nil {
 		return err
+	}
+	if a.quitting.Load() {
+		sup.Shutdown(3 * time.Second)
+		return errors.New("application is quitting")
 	}
 	a.supMu.Lock()
 	a.sup = sup
@@ -869,6 +880,9 @@ func (a *App) currentSupervisor() *runtime.Supervisor {
 
 // Shutdown stops the current backend without quitting the app.
 func (a *App) Shutdown(grace time.Duration) {
+	a.backendOpMu.Lock()
+	defer a.backendOpMu.Unlock()
+
 	a.supMu.Lock()
 	sup := a.sup
 	a.sup = nil
@@ -956,6 +970,7 @@ func (a *App) startGracefulQuit() {
 		return
 	}
 	go func() {
+		a.destroyTray()
 		a.detachPageForQuit()
 		// Give the backend its 10s grace window to stop MySQL cleanly.
 		a.shutdownBackend(10 * time.Second)
@@ -1017,6 +1032,7 @@ func (a *App) QuitForUpdate(delay time.Duration) {
 				// A concurrent quit path owns the shutdown sequence.
 				return
 			}
+			a.destroyTray()
 			a.detachPageForQuit()
 			a.shutdownBackend(10 * time.Second)
 			a.quitApplication()
@@ -1105,6 +1121,7 @@ func (a *App) currentTray() *mygo.Tray {
 
 // destroyTray removes and forgets the current tray icon.
 func (a *App) destroyTray() {
+	a.trayReady.Store(false)
 	a.trayMu.Lock()
 	tray := a.tray
 	a.tray = nil

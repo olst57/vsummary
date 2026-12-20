@@ -125,3 +125,38 @@ func TestSavedDownloadJSONNames(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanupStaleTempDirsRemovesOnlyDownloadStagingDirs(t *testing.T) {
+	downloadsDir := filepath.Join(t.TempDir(), "downloads")
+	if err := os.MkdirAll(downloadsDir, 0o755); err != nil {
+		t.Fatalf("create downloads dir: %v", err)
+	}
+	staleDir, err := os.MkdirTemp(downloadsDir, "dl-*")
+	if err != nil {
+		t.Fatalf("create stale dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "partial.bin"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write partial file: %v", err)
+	}
+	keepDir := filepath.Join(downloadsDir, "user-folder")
+	if err := os.MkdirAll(keepDir, 0o755); err != nil {
+		t.Fatalf("create keep dir: %v", err)
+	}
+	keepFile := filepath.Join(downloadsDir, "dl-not-a-dir.txt")
+	if err := os.WriteFile(keepFile, []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write keep file: %v", err)
+	}
+
+	handler := New(downloadsDir, nil)
+	handler.CleanupStaleTempDirs()
+
+	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
+		t.Fatalf("stale dir %q still exists (err=%v)", staleDir, err)
+	}
+	if _, err := os.Stat(keepDir); err != nil {
+		t.Fatalf("unrelated dir %q should remain: %v", keepDir, err)
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Fatalf("unrelated file %q should remain: %v", keepFile, err)
+	}
+}

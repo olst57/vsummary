@@ -35,6 +35,7 @@ type Options struct {
 type Supervisor struct {
 	opts Options
 
+	opMu     sync.Mutex
 	mu       sync.Mutex
 	starting bool
 	cmd      *exec.Cmd
@@ -75,6 +76,9 @@ func (s *Supervisor) Args() []string {
 // Start launches the backend, puts it in a kill-on-close Job Object and
 // begins draining its stdout/stderr.
 func (s *Supervisor) Start() error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	s.mu.Lock()
 	if s.starting || s.cmd != nil {
 		s.mu.Unlock()
@@ -192,6 +196,10 @@ func (s *Supervisor) Start() error {
 		} else {
 			log.Printf("backend: pid=%d exited: code 0", pid)
 		}
+		// Release handles even when the process exits unexpectedly without Shutdown().
+		s.closeStdin()
+		s.closeJob()
+		s.closeLog()
 		close(done)
 	}()
 	return nil
@@ -229,6 +237,9 @@ func (s *Supervisor) ExitErr() error {
 // shut down cleanly. os.Interrupt is only used as the old fallback when no
 // stdin pipe exists (it is a no-op for a Windows child without a console).
 func (s *Supervisor) Shutdown(grace time.Duration) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	s.mu.Lock()
 	cmd, done, stdin := s.cmd, s.done, s.stdin
 	s.stdin = nil

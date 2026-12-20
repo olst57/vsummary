@@ -197,6 +197,7 @@ func openInBrowser(url string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("rundll32 url.dll,FileProtocolHandler %s: %w", url, err)
 	}
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
 
@@ -212,6 +213,7 @@ func openDirectory(dir string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("explorer.exe %s: %w", dir, err)
 	}
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
 

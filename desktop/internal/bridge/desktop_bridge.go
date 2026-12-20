@@ -205,9 +205,11 @@ func (b *DesktopBridge) revealPath(name string, args ...string) error {
 	if b.RevealPath != nil {
 		return b.RevealPath(name, args...)
 	}
-	if err := exec.Command(name, args...).Start(); err != nil {
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("reveal: start %s: %w", name, err)
 	}
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
 
@@ -273,8 +275,10 @@ func (b *DesktopBridge) OpenLogsDir() error {
 	if err := os.MkdirAll(logsDir, 0o755); err != nil {
 		return fmt.Errorf("create logs dir %s: %w", logsDir, err)
 	}
-	if err := exec.Command("explorer.exe", logsDir).Start(); err != nil {
+	cmd := exec.Command("explorer.exe", logsDir)
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("open logs dir %s: %w", logsDir, err)
 	}
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
