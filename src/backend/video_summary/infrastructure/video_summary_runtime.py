@@ -34,6 +34,59 @@ from backend.video_summary.domain.models import Transcript
 from backend.video_summary.generation.ports import Summarizer, Transcriber
 
 
+_FASTER_WHISPER_CACHE_LOCK = Lock()
+_FASTER_WHISPER_CACHE_KEY: tuple[object, ...] | None = None
+_FASTER_WHISPER_CACHE_INSTANCE: FasterWhisperTranscriber | None = None
+
+
+def _get_cached_faster_whisper_transcriber(
+    *,
+    model_source: str,
+    device: str,
+    compute_type: str,
+    transcription_mode: str,
+    language: str,
+    initial_prompt: str,
+) -> FasterWhisperTranscriber:
+    """Cache the active FasterWhisperTranscriber strictly by ASR parameters.
+
+    Rebuilding the workflow for unrelated settings (UI theme, LLM prompts,
+    summary concurrency, etc.) must not drop and reload 1-3 GB of Whisper VRAM.
+    Only one active entry is kept so switching ASR models releases the old one.
+    """
+    global _FASTER_WHISPER_CACHE_KEY, _FASTER_WHISPER_CACHE_INSTANCE
+    cache_key = (
+        FasterWhisperTranscriber,
+        model_source,
+        device,
+        compute_type,
+        transcription_mode,
+        language,
+        initial_prompt,
+    )
+    with _FASTER_WHISPER_CACHE_LOCK:
+        if _FASTER_WHISPER_CACHE_KEY == cache_key and _FASTER_WHISPER_CACHE_INSTANCE is not None:
+            return _FASTER_WHISPER_CACHE_INSTANCE
+        instance = FasterWhisperTranscriber(
+            model_size=model_source,
+            device=device,
+            compute_type=compute_type,
+            transcription_mode=transcription_mode,
+            language=language,
+            initial_prompt=initial_prompt,
+        )
+        _FASTER_WHISPER_CACHE_KEY = cache_key
+        _FASTER_WHISPER_CACHE_INSTANCE = instance
+        return instance
+
+
+def _clear_transcriber_cache() -> None:
+    global _FASTER_WHISPER_CACHE_KEY, _FASTER_WHISPER_CACHE_INSTANCE
+    with _FASTER_WHISPER_CACHE_LOCK:
+        _FASTER_WHISPER_CACHE_KEY = None
+        _FASTER_WHISPER_CACHE_INSTANCE = None
+
+
 @dataclass(frozen=True)
 class AsrRuntimeInfo:
     """ASR 运行时元信息（用于日志/前端展示）。
@@ -190,8 +243,8 @@ def _build_transcriber(settings: AppSettings) -> tuple[Transcriber, AsrRuntimeIn
         def _build_faster_whisper() -> FasterWhisperTranscriber | None:
             if not model_manager.is_downloaded(settings.asr.faster_whisper.model_size):
                 return None
-            return FasterWhisperTranscriber(
-                model_size=model_manager.resolve_model_source(settings.asr.faster_whisper.model_size),
+            return _get_cached_faster_whisper_transcriber(
+                model_source=model_manager.resolve_model_source(settings.asr.faster_whisper.model_size),
                 device=settings.asr.faster_whisper.device,
                 compute_type=settings.asr.faster_whisper.compute_type,
                 transcription_mode=settings.asr.faster_whisper.transcription_mode,

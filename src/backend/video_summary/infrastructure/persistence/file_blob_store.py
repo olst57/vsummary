@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import os
 import shutil
+import stat
 from pathlib import Path, PurePosixPath
+from threading import Lock
 from typing import BinaryIO
 from uuid import uuid4
 
@@ -19,6 +22,7 @@ from backend.core.blob_store import BlobReference, BlobStoreError, StagedBlob
 
 COPY_BUFFER_SIZE = 1_048_576
 MAX_OBJECT_KEY_LENGTH = 512
+MAX_VERIFIED_READ_CACHE_ENTRIES = 4096
 
 
 class FileBlobStore:
@@ -33,6 +37,8 @@ class FileBlobStore:
         self._root = root
         self._objects_root = root / "objects"
         self._staging_root = root / "staging"
+        self._verified_lock = Lock()
+        self._verified_reads: OrderedDict[str, tuple[int, int, str, int]] = OrderedDict()
 
     @property
     def root(self) -> Path:
@@ -114,9 +120,13 @@ class FileBlobStore:
             if existing.sha256 != staged.sha256 or existing.byte_size != staged.byte_size:
                 raise BlobStoreError("Object key already exists with different content.")
             source.unlink(missing_ok=True)
-            return BlobReference(object_key, existing.sha256, existing.byte_size, staged.content_type)
+            reference = BlobReference(object_key, existing.sha256, existing.byte_size, staged.content_type)
+            self._record_verified_read(object_key, target, reference)
+            return reference
         os.replace(source, target)
-        return BlobReference(object_key, actual.sha256, actual.byte_size, staged.content_type)
+        reference = BlobReference(object_key, actual.sha256, actual.byte_size, staged.content_type)
+        self._record_verified_read(object_key, target, reference)
+        return reference
 
     def replace(self, staged: StagedBlob, existing: BlobReference) -> BlobReference:
         """Atomically change a committed object's storage layout without changing its bytes."""
@@ -130,6 +140,7 @@ class FileBlobStore:
         if (current.sha256, current.byte_size) != (existing.sha256, existing.byte_size):
             raise BlobStoreError("Committed blob content changed before replacement.")
         os.replace(source, target)
+        self._record_verified_read(existing.key, target, existing)
         return existing
 
     def open(self, reference: BlobReference) -> BinaryIO:
@@ -167,13 +178,41 @@ class FileBlobStore:
         return target
 
     def read_path(self, reference: BlobReference) -> Path:
-        """Read committed media in place without creating a second full-size file."""
+        """Read committed media in place without creating a second full-size file.
+
+        Hot reads skip re-hashing multi-GB files when ``(st_size, st_mtime_ns)``
+        still matches a previously verified digest for the same object key.
+        """
         path = self._object_path(reference.key)
-        if not path.is_file():
+        try:
+            file_stat = path.stat()
+        except OSError as exc:
+            self._invalidate_verified_read(reference.key)
+            raise BlobStoreError(f"Committed blob does not exist: {path}") from exc
+        if not stat.S_ISREG(file_stat.st_mode):
+            self._invalidate_verified_read(reference.key)
             raise BlobStoreError(f"Committed blob does not exist: {path}")
+        if file_stat.st_size != reference.byte_size:
+            self._invalidate_verified_read(reference.key)
+            raise BlobStoreError("Committed blob checksum does not match its recorded value.")
+
+        expected_stamp = (
+            file_stat.st_size,
+            file_stat.st_mtime_ns,
+            reference.sha256,
+            reference.byte_size,
+        )
+        with self._verified_lock:
+            cached = self._verified_reads.get(reference.key)
+            if cached == expected_stamp:
+                self._verified_reads.move_to_end(reference.key)
+                return path
+
         actual = _stat_file(path, reference.content_type)
         if (actual.sha256, actual.byte_size) != (reference.sha256, reference.byte_size):
+            self._invalidate_verified_read(reference.key)
             raise BlobStoreError("Committed blob checksum does not match its recorded value.")
+        self._store_verified_stamp(reference.key, expected_stamp)
         return path
 
     def stat(self, reference: BlobReference) -> BlobReference:
@@ -187,7 +226,30 @@ class FileBlobStore:
     def delete(self, reference: BlobReference) -> None:
         """删除已提交对象；调用方必须先完成数据库删除状态切换。"""
 
+        self._invalidate_verified_read(reference.key)
         self._object_path(reference.key).unlink(missing_ok=True)
+
+    def _record_verified_read(self, key: str, path: Path, reference: BlobReference) -> None:
+        try:
+            file_stat = path.stat()
+        except OSError:
+            self._invalidate_verified_read(key)
+            return
+        self._store_verified_stamp(
+            key,
+            (file_stat.st_size, file_stat.st_mtime_ns, reference.sha256, reference.byte_size),
+        )
+
+    def _store_verified_stamp(self, key: str, stamp: tuple[int, int, str, int]) -> None:
+        with self._verified_lock:
+            self._verified_reads[key] = stamp
+            self._verified_reads.move_to_end(key)
+            while len(self._verified_reads) > MAX_VERIFIED_READ_CACHE_ENTRIES:
+                self._verified_reads.popitem(last=False)
+
+    def _invalidate_verified_read(self, key: str) -> None:
+        with self._verified_lock:
+            self._verified_reads.pop(key, None)
 
     def discard_staging(self, staged: StagedBlob) -> None:
         """删除失败或取消任务的 staging 对象。"""

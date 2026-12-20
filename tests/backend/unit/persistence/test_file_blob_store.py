@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from io import BytesIO
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from backend.core.blob_store import BlobStoreError
+from backend.video_summary.infrastructure.persistence import file_blob_store as file_blob_store_module
 from backend.video_summary.infrastructure.persistence.file_blob_store import FileBlobStore
 
 
@@ -111,3 +114,35 @@ class FileBlobStoreTests(unittest.TestCase):
 
             with self.assertRaises(BlobStoreError):
                 store.materialize(reference, task_dir=root / "tasks", filename="../outside.txt")
+
+    def test_read_path_caches_verified_digest_until_file_changes(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            store = FileBlobStore(Path(temp_dir) / "blobs")
+            staged = store.put_staging(job_id="job_123", source=BytesIO(b"video bytes"), content_type="video/mp4")
+            reference = store.commit(staged, object_key="media/video-1/source.mp4")
+
+            # A fresh store verifies once on cold read, then skips full-file hashing on hot reads.
+            cold_store = FileBlobStore(Path(temp_dir) / "blobs")
+            with patch.object(
+                file_blob_store_module,
+                "_stat_file",
+                wraps=file_blob_store_module._stat_file,
+            ) as stat_spy:
+                first_path = cold_store.read_path(reference)
+                second_path = cold_store.read_path(reference)
+                self.assertEqual(first_path, second_path)
+                self.assertEqual(stat_spy.call_count, 1)
+
+                # Tampering with bytes and updating mtime forces re-verification and fails.
+                first_path.write_bytes(b"corrupted!!")
+                stat_after = first_path.stat()
+                os.utime(first_path, ns=(stat_after.st_atime_ns, stat_after.st_mtime_ns + 1_000_000))
+                with self.assertRaisesRegex(BlobStoreError, "checksum"):
+                    cold_store.read_path(reference)
+                self.assertEqual(stat_spy.call_count, 2)
+
+                # Changing size fails fast before even hashing.
+                first_path.write_bytes(b"short")
+                with self.assertRaisesRegex(BlobStoreError, "checksum"):
+                    cold_store.read_path(reference)
+                self.assertEqual(stat_spy.call_count, 2)

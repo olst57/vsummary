@@ -43,3 +43,55 @@ def test_build_video_summary_runtime_forwards_summary_temperature(tmp_path: Path
     runtime = build_video_summary_runtime(settings)
 
     assert runtime.summarizer._summary_temperature == 0.35
+
+
+def test_faster_whisper_transcriber_is_reused_across_unrelated_settings_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.video_summary.infrastructure import video_summary_runtime as runtime_module
+
+    created: list[dict[str, object]] = []
+
+    class FakeFasterWhisperTranscriber:
+        def __init__(self, **kwargs: object) -> None:
+            created.append(kwargs)
+
+    monkeypatch.setattr(runtime_module, "FasterWhisperTranscriber", FakeFasterWhisperTranscriber)
+    monkeypatch.setattr(runtime_module.FasterWhisperModelManager, "is_downloaded", lambda self, model_size: True)
+    monkeypatch.setattr(runtime_module.FasterWhisperModelManager, "resolve_model_source", lambda self, model_size: f"/models/{model_size}")
+    runtime_module._clear_transcriber_cache()
+
+    base = load_settings(Path("config/settings.toml.example"), tmp_path)
+    base = replace(
+        base,
+        asr=replace(base.asr, provider="faster_whisper", language="auto", faster_whisper=replace(
+            base.asr.faster_whisper, models_dir=tmp_path / "models", model_size="small",
+            device="cpu", compute_type="int8", transcription_mode="fast", initial_prompt="",
+        )),
+        openai=replace(base.openai, provider="openai", model="gpt-4o-mini", base_url="http://127.0.0.1:1", api_key="test"),
+        generation=replace(base.generation, summary_temperature=0.2),
+    )
+
+    first = build_video_summary_runtime(base)
+    # Changing unrelated LLM/generation settings must NOT recreate FasterWhisperTranscriber.
+    second = build_video_summary_runtime(
+        replace(
+            base,
+            openai=replace(base.openai, model="gpt-4o"),
+            generation=replace(base.generation, summary_temperature=0.8),
+        )
+    )
+    assert second.transcriber is first.transcriber
+    assert len(created) == 1
+
+    # Changing ASR settings must create a new FasterWhisperTranscriber instance.
+    third = build_video_summary_runtime(
+        replace(
+            base,
+            asr=replace(base.asr, faster_whisper=replace(base.asr.faster_whisper, model_size="medium")),
+        )
+    )
+    assert third.transcriber is not first.transcriber
+    assert len(created) == 2
+    runtime_module._clear_transcriber_cache()
