@@ -117,10 +117,20 @@ def _is_process_running(pid: int) -> bool:
             return True
         return True
 
-    kernel32 = ctypes.windll.kernel32
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
     process = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
     if not process:
-        return False
+        # ERROR_ACCESS_DENIED (5) means the process exists with higher privileges.
+        return ctypes.get_last_error() == 5
     try:
         return kernel32.WaitForSingleObject(process, 0) == 258  # WAIT_TIMEOUT
     finally:
@@ -187,11 +197,16 @@ def _restart_pack(root: Path, *, restart_exe: Path | None = None) -> None:
     )
 
 
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
 def _background_process_flags() -> int:
+    if os.name != "nt":
+        return 0
     return (
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        | getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", CREATE_BREAKAWAY_FROM_JOB)
     )
 
 

@@ -66,16 +66,27 @@ func (a *App) savePreferences(prefs shellPreferences) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create preferences dir: %w", err)
 	}
 	payload, err := json.MarshalIndent(prefs, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal preferences: %w", err)
 	}
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, append(payload, '\n'), 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".shell-preferences-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create preferences temp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(append(payload, '\n')); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("write preferences temp file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("close preferences temp file: %w", err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
@@ -101,10 +112,15 @@ func (a *App) SetCloseBehavior(raw string) (string, error) {
 	if err != nil {
 		return a.CloseBehavior(), err
 	}
-	if err := a.savePreferences(shellPreferences{CloseBehavior: normalized}); err != nil {
-		return a.CloseBehavior(), err
-	}
 	a.prefsMu.Lock()
+	if err := a.savePreferences(shellPreferences{CloseBehavior: normalized}); err != nil {
+		current := a.closeBehavior
+		a.prefsMu.Unlock()
+		if current != CloseBehaviorQuit {
+			current = CloseBehaviorTray
+		}
+		return current, err
+	}
 	a.closeBehavior = normalized
 	a.prefsMu.Unlock()
 	a.opts.Log.Printf("preferences: closeBehavior=%s", normalized)

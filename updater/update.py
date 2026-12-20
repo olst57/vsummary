@@ -28,7 +28,7 @@ PROTECTED_FILES = {
     "updater/config.json",
     "updater/installed.json",
 }
-PROTECTED_PREFIXES = ("workspace/", "videos/", "data/")
+PROTECTED_PREFIXES = (".vsummary/", "workspace/", "videos/", "data/")
 DEFAULT_GITHUB_MIRRORS = (
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -274,6 +274,7 @@ def prepare_update(root: Path, manifest_url: str | None = None, variant: str | N
 def apply_prepared_update(root: Path) -> UpdateResult:
     """应用已经下载并校验过的 delta，供旧进程退出后的更新器调用。"""
     root = root.resolve()
+    _recover_incomplete_transaction(root)
     plan = _read_json(root / PREPARED_UPDATE_PATH, default=None)
     if not isinstance(plan, dict):
         raise RuntimeError("Prepared update is missing.")
@@ -537,18 +538,26 @@ def _rollback_transaction(root: Path) -> None:
     transaction = _read_json(root / TRANSACTION_PATH, default={})
     if not isinstance(transaction, dict):
         return
+    rollback_errors: list[str] = []
     for relative_path in reversed([str(path) for path in transaction.get("created", [])]):
-        _remove_file(root, relative_path)
+        try:
+            _remove_file(root, relative_path)
+        except OSError as error:
+            rollback_errors.append(f"remove {relative_path}: {error}")
     for relative_path in reversed([str(path) for path in transaction.get("backups", [])]):
         backup = root / TRANSACTION_DIR / "backup" / relative_path
         if backup.is_file():
             target = root / relative_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(backup, target)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup, target)
+            except OSError as error:
+                rollback_errors.append(f"restore {relative_path}: {error}")
     original_installed = transaction.get("installed")
     if isinstance(original_installed, dict):
         _write_json(root / INSTALLED_PATH, original_installed)
-    shutil.rmtree(root / TRANSACTION_DIR, ignore_errors=True)
+    if not rollback_errors:
+        shutil.rmtree(root / TRANSACTION_DIR, ignore_errors=True)
 
 
 def _read_delta_changes(stage: Path, expected_from: str, expected_to: str) -> dict[str, Any]:
@@ -565,7 +574,8 @@ def _read_delta_changes(stage: Path, expected_from: str, expected_to: str) -> di
 
 
 def _is_protected_path(relative_path: str) -> bool:
-    return relative_path in PROTECTED_FILES or any(relative_path.startswith(prefix) for prefix in PROTECTED_PREFIXES)
+    normalized = relative_path.replace("\\", "/").lstrip("/").lower()
+    return normalized in PROTECTED_FILES or any(normalized.startswith(prefix) for prefix in PROTECTED_PREFIXES)
 
 
 def _validate_delta_payload(stage: Path, changes: dict[str, Any]) -> None:

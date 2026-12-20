@@ -157,12 +157,17 @@ def _is_pack_installation(root: Path) -> bool:
     )
 
 
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
 def _background_process_flags() -> int:
-    """让更新器脱离后端控制台，避免关闭终端时一并中断。"""
+    """让更新器脱离桌面壳的 Job Object 与控制台，避免退出停服时一并被强杀。"""
+    if os.name != "nt":
+        return 0
     return (
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        | getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", CREATE_BREAKAWAY_FROM_JOB)
     )
 
 
@@ -184,6 +189,9 @@ def _load_pack_update_preparer(root: Path):
     return prepare_update
 
 
+_ACTIVE_JOB_STATUSES = ("queued", "running", "cancelling", "retrying")
+
+
 def _has_active_tasks(container: object) -> bool:
     tracker_names = (
         "generation_progress_tracker",
@@ -196,7 +204,19 @@ def _has_active_tasks(container: object) -> bool:
     trackers = [getattr(container, name, None) for name in tracker_names]
     rag_manager = getattr(container, "rag_model_manager", None)
     trackers.append(getattr(rag_manager, "progress_tracker", None))
-    return any(getattr(tracker, "has_active_tasks", lambda: False)() for tracker in trackers if tracker is not None)
+    if any(getattr(tracker, "has_active_tasks", lambda: False)() for tracker in trackers if tracker is not None):
+        return True
+
+    job_repository = getattr(container, "job_repository", None)
+    if job_repository is not None and hasattr(job_repository, "job_statistics"):
+        try:
+            workspace_id = getattr(container, "workspace_id", None)
+            stats = job_repository.job_statistics(workspace_id=workspace_id, user_tasks=False)
+            if isinstance(stats, Mapping) and any(int(stats.get(status, 0) or 0) > 0 for status in _ACTIVE_JOB_STATUSES):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _parse_positive_int(value: object) -> int | None:

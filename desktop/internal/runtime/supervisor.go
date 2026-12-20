@@ -372,6 +372,8 @@ func BuildEnv(o EnvOptions) []string {
 		"LOCALAPPDATA":                   o.OrigLocalAppData,
 		"PYTHONDONTWRITEBYTECODE":        "1",
 		"PYTHONUNBUFFERED":               "1",
+		"PYTHONUTF8":                     "1",
+		"PYTHONIOENCODING":               "utf-8:replace",
 	}
 	overrides["PATH"] = backendPATH(o.BackendRoot)
 	return mergeEnv(os.Environ(), overrides)

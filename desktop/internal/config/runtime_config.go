@@ -681,6 +681,8 @@ func (l *Logger) Printf(format string, args ...any) {
 	l.mu.Unlock()
 }
 
+const maxPendingLogLineBytes = 16 * 1024
+
 // Write implements io.Writer so child stdout/stderr lands in the file and in
 // the shared ring, with the same timestamp prefix as Printf lines. Bytes are
 // buffered until a newline so fragmented pipe writes stay one logical line.
@@ -689,7 +691,9 @@ func (l *Logger) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	l.mu.Lock()
-	l.pending += strings.ReplaceAll(string(p), "\r\n", "\n")
+	normalized := strings.ReplaceAll(string(p), "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	l.pending += normalized
 	for {
 		i := strings.IndexByte(l.pending, '\n')
 		if i < 0 {
@@ -700,6 +704,12 @@ func (l *Logger) Write(p []byte) (int, error) {
 		if strings.TrimSpace(line) != "" {
 			l.writeLineLocked(line)
 		}
+	}
+	if len(l.pending) > maxPendingLogLineBytes {
+		if strings.TrimSpace(l.pending) != "" {
+			l.writeLineLocked(l.pending)
+		}
+		l.pending = ""
 	}
 	l.mu.Unlock()
 	return len(p), nil

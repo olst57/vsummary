@@ -96,7 +96,7 @@ func run() error {
 	// The single instance lock must be decided before any listener, window or
 	// tray exists: a later launch exits without stealing a port.
 	var app *shell.App
-	if !singleinstance.Acquire(log, func(args []string, workingDir string) {
+	if !singleinstance.Acquire(opts.DataRoot, log, func(args []string, workingDir string) {
 		if app == nil {
 			log.Printf("singleinstance: app not initialized yet; ignoring activation")
 			return

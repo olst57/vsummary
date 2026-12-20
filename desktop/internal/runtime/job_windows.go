@@ -22,7 +22,10 @@ func createKillOnCloseJob() (*jobObject, error) {
 		return nil, fmt.Errorf("CreateJobObject: %w", err)
 	}
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
-	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	// Allow explicitly-flagged detached helpers (such as updater/apply_and_restart.py
+	// launched with CREATE_BREAKAWAY_FROM_JOB) to survive shell exit while keeping
+	// normal backend/MySQL children tied to KILL_ON_JOB_CLOSE.
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
 	if _, err := windows.SetInformationJobObject(
 		h,
 		windows.JobObjectExtendedLimitInformation,
