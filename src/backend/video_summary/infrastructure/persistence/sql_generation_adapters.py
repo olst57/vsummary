@@ -98,15 +98,35 @@ class SqlBackedVideoSummaryGenerator:
                 self._workspace.save_binary_artifact(video_id=video_id, kind="screenshot", source_path=image)
             for image in (output_dir / "frames").glob("*.jpg") if (output_dir / "frames").is_dir() else []:
                 self._workspace.save_binary_artifact(video_id=video_id, kind="note_frame", source_path=image)
-            for manifest in (output_dir / 'visual_frame_pool').glob('*/manifest.json'):
+            for manifest in _iter_visual_frame_pool_manifests(output_dir=output_dir, cache_dir=cache_dir):
                 pool = json.loads(manifest.read_text(encoding='utf-8'))
-                for filename in pool['images']:
-                    if Path(filename).name != filename:
+                image_paths: list[Path] = []
+                for filename in pool.get('images', []):
+                    if not isinstance(filename, str) or Path(filename).name != filename:
                         raise ValueError('Invalid visual frame-pool filename.')
-                    self._workspace.save_generated_artifact(video_id=video_id, kind='visual_frame',
-                        source_path=manifest.parent/filename, media_type='image/jpeg')
-                self._workspace.save_generated_artifact(video_id=video_id, kind='visual_frame_manifest',
-                    source_path=manifest, media_type='application/json')
+                    grid_path = manifest.parent / 'grids' / filename
+                    flat_path = manifest.parent / filename
+                    resolved = grid_path if grid_path.is_file() else flat_path
+                    if not resolved.is_file():
+                        image_paths = []
+                        break
+                    image_paths.append(resolved)
+                if not image_paths:
+                    continue
+                for image_path in image_paths:
+                    self._workspace.save_generated_artifact(
+                        video_id=video_id,
+                        kind='visual_frame',
+                        source_path=image_path,
+                        media_type='image/jpeg',
+                    )
+                self._workspace.save_generated_artifact(
+                    video_id=video_id,
+                    kind='visual_frame_manifest',
+                    source_path=manifest,
+                    media_type='application/json',
+                )
+                break
             ai_summary_path = output_dir / "ai_summary.json"
             if ai_summary_path.is_file():
                 ai_summary = json.loads(ai_summary_path.read_text(encoding="utf-8"))
@@ -186,6 +206,23 @@ class SqlBackedSeriesMindmapGenerator:
             self._workspace.save_series_mindmap(series_id, mindmap=json.loads(path.read_text(encoding="utf-8")))
         finally:
             shutil.rmtree(output_dir, ignore_errors=True)
+
+
+def _iter_visual_frame_pool_manifests(*, output_dir: Path, cache_dir: Path) -> list[Path]:
+    """Locate visual frame-pool manifests written to cache_dir (or output_dir), newest first."""
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+    for base_dir in (output_dir, cache_dir):
+        pool_root = base_dir / "visual_frame_pool"
+        if not pool_root.is_dir():
+            continue
+        for manifest in pool_root.glob("*/manifest.json"):
+            resolved = manifest.resolve()
+            if resolved not in seen and manifest.is_file():
+                seen.add(resolved)
+                candidates.append(manifest)
+    candidates.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
+    return candidates
 
 
 def _chapters(summary: dict[str, object]) -> list[dict[str, object]]:
