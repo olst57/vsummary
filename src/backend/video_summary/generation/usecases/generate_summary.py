@@ -478,67 +478,75 @@ class GenerateVideoSummary:
             )
             return None
 
-        if progress_reporter is not None:
-            progress_reporter.update("summarize", 88.0, "正在整理内容、划分章节和提炼要点")
-        _raise_if_cancelled(progress_reporter, cancellation)
         try:
-            summary_document = await self._summarizer.summarize(video, transcript, cancellation)
-        except GenerateCancelledError:
-            raise
-        except Exception as error:
-            raise _llm_stage_failure("AI 总结", error) from error
-        _raise_if_cancelled(progress_reporter, cancellation)
-        extracted_frames: list[ExtractedChapterFrame] = []
-        if self._chapter_screenshots_enabled:
-            summary_document, extracted_frames = await _attach_chapter_screenshots(
-                summary_document,
-                video=video,
-                staging_dir=staging_dir,
-                frame_extractor=self._frame_extractor,
-                progress_reporter=progress_reporter,
-                cancellation=cancellation,
-                max_visual_frames=self._max_visual_frames,
-            )
-        visual_frames = _select_visual_analysis_frames(extracted_frames, self._max_visual_frames)
-        if self._multimodal_visual_enabled and visual_frames:
-            if self._visual_summary_enricher is None:
-                raise RuntimeError("多模态视觉增强未配置模型适配器。")
             if progress_reporter is not None:
-                progress_reporter.update("enrich_visual_summary", 98.0, "正在结合画面完善概况")
+                progress_reporter.update("summarize", 88.0, "正在整理内容、划分章节和提炼要点")
             _raise_if_cancelled(progress_reporter, cancellation)
             try:
-                summary_document, visual_evidence = await self._visual_summary_enricher.enrich(
-                    video=video,
-                    transcript=transcript,
-                    draft=summary_document,
-                    frames=visual_frames,
-                    cancellation=cancellation,
-                )
-                summary_document = _restore_display_frame_references(summary_document, extracted_frames)
+                summary_document = await self._summarizer.summarize(video, transcript, cancellation)
             except GenerateCancelledError:
                 raise
-            except Exception:
-                LOGGER.exception("多模态视觉增强失败，保留文本概况和章节截图")
+            except Exception as error:
+                raise _llm_stage_failure("AI 总结", error) from error
+            _raise_if_cancelled(progress_reporter, cancellation)
+            extracted_frames: list[ExtractedChapterFrame] = []
+            if self._chapter_screenshots_enabled:
+                summary_document, extracted_frames = await _attach_chapter_screenshots(
+                    summary_document,
+                    video=video,
+                    staging_dir=staging_dir,
+                    frame_extractor=self._frame_extractor,
+                    progress_reporter=progress_reporter,
+                    cancellation=cancellation,
+                    max_visual_frames=self._max_visual_frames,
+                )
+            visual_frames = _select_visual_analysis_frames(extracted_frames, self._max_visual_frames)
+            if self._multimodal_visual_enabled and visual_frames:
+                if self._visual_summary_enricher is None:
+                    raise RuntimeError("多模态视觉增强未配置模型适配器。")
                 if progress_reporter is not None:
-                    progress_reporter.update("enrich_visual_summary", 99.0, "文本概况已生成；本次未能读取画面")
-            else:
+                    progress_reporter.update("enrich_visual_summary", 98.0, "正在结合画面完善概况")
                 _raise_if_cancelled(progress_reporter, cancellation)
-                await self._artifact_store.save_visual_evidence(evidence=visual_evidence, output_dir=staging_dir)
-        if ai_summary_task is not None:
+                try:
+                    summary_document, visual_evidence = await self._visual_summary_enricher.enrich(
+                        video=video,
+                        transcript=transcript,
+                        draft=summary_document,
+                        frames=visual_frames,
+                        cancellation=cancellation,
+                    )
+                    summary_document = _restore_display_frame_references(summary_document, extracted_frames)
+                except GenerateCancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("多模态视觉增强失败，保留文本概况和章节截图")
+                    if progress_reporter is not None:
+                        progress_reporter.update("enrich_visual_summary", 99.0, "文本概况已生成；本次未能读取画面")
+                else:
+                    _raise_if_cancelled(progress_reporter, cancellation)
+                    await self._artifact_store.save_visual_evidence(evidence=visual_evidence, output_dir=staging_dir)
+            if ai_summary_task is not None:
+                if progress_reporter is not None:
+                    progress_reporter.update("finalize_ai_summary", 98.0, "文字整理已完成，正在等待 AI 概况生成")
+                await ai_summary_task
+            await self._artifact_store.save_summary_document(document=summary_document, output_dir=staging_dir)
+            _raise_if_cancelled(progress_reporter, cancellation)
             if progress_reporter is not None:
-                progress_reporter.update("finalize_ai_summary", 98.0, "文字整理已完成，正在等待 AI 概况生成")
-            await ai_summary_task
-        await self._artifact_store.save_summary_document(document=summary_document, output_dir=staging_dir)
-        _raise_if_cancelled(progress_reporter, cancellation)
-        if progress_reporter is not None:
-            progress_reporter.update("publish", 99.0, "正在保存生成结果")
-        await asyncio.to_thread(
-            _commit_generation_artifacts,
-            staging_dir,
-            output_dir,
-            remove_manual_source=not use_saved_manual_transcript,
-        )
-        return summary_document
+                progress_reporter.update("publish", 99.0, "正在保存生成结果")
+            await asyncio.to_thread(
+                _commit_generation_artifacts,
+                staging_dir,
+                output_dir,
+                remove_manual_source=not use_saved_manual_transcript,
+            )
+            return summary_document
+        finally:
+            if ai_summary_task is not None and not ai_summary_task.done():
+                ai_summary_task.cancel()
+                try:
+                    await ai_summary_task
+                except BaseException:
+                    pass
 
     def _start_ai_summary_task(
         self,

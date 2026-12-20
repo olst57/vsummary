@@ -456,14 +456,15 @@ class SqlVideoWorkspace:
             self._enqueue_index_change(session, series_id=series_id, video_id=video_id)
 
     def save_video_mindmap(self, series_id: str, video_id: str, *, mindmap: dict[str, Any]) -> None:
-        if self.get_video_title(series_id, video_id) is None:
+        title = self.get_video_title(series_id, video_id)
+        if title is None:
             raise ValueError("Video does not exist.")
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
             version = session.execute(text("SELECT content_version FROM videos WHERE id=:video"), {"video": video_id}).scalar_one()
             session.execute(text("""INSERT INTO mindmaps (id,video_id,content_version,title,payload,row_version,created_at,updated_at)
                 VALUES (:id,:video,:version,:title,CAST(:payload AS JSON),1,NOW(),NOW())
-                ON DUPLICATE KEY UPDATE content_version=VALUES(content_version),title=VALUES(title),payload=VALUES(payload),row_version=row_version+1,updated_at=NOW()"""), {"id": new_ulid(), "video": video_id, "version": version, "title": self.get_video_title(series_id, video_id), "payload": json.dumps(mindmap, ensure_ascii=False)})
+                ON DUPLICATE KEY UPDATE content_version=VALUES(content_version),title=VALUES(title),payload=VALUES(payload),row_version=row_version+1,updated_at=NOW()"""), {"id": new_ulid(), "video": video_id, "version": version, "title": title, "payload": json.dumps(mindmap, ensure_ascii=False)})
 
     def save_video_study_plan(self, series_id: str, video_id: str, *, plan: dict[str, Any]) -> None:
         title = self.get_video_title(series_id, video_id)

@@ -13,6 +13,7 @@ import httpx
 
 SERIES_EXPORT_KINDS = {"summary", "transcript", "mixed", "knowledge-cards", "notes", "srt"}
 PROCESS_POLL_INTERVAL_SECONDS = 1.0
+PROCESS_MAX_WAIT_SECONDS = 3600.0
 PROCESS_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
 EXPORT_INLINE_LIMIT_CHARS = 3000
 EXPORT_PREVIEW_CHARS = 2000
@@ -363,6 +364,7 @@ class VideoSeriesBackendClient:
                 "processing_mode": processing_mode,
             },
         )
+        deadline = asyncio.get_running_loop().time() + PROCESS_MAX_WAIT_SECONDS
         while True:
             status = await self.get_series_status(series_id, video_ids=video_ids, processing_mode=processing_mode)
             if status["overall_status"] in PROCESS_TERMINAL_STATUSES:
@@ -374,6 +376,8 @@ class VideoSeriesBackendClient:
                     "scheduled": scheduled,
                     "result": status,
                 }
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError(f"Timed out waiting for series '{series_id}' processing after {PROCESS_MAX_WAIT_SECONDS:g}s")
             await asyncio.sleep(PROCESS_POLL_INTERVAL_SECONDS)
 
     async def _get_series(self, series_id: str) -> dict[str, Any]:
@@ -557,17 +561,26 @@ def _snapshot_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _normalize_job_status(status: str) -> str:
+    lowered = str(status or "").strip().lower()
+    if lowered == "succeeded":
+        return "completed"
+    if lowered in {"queued", "retrying", "cancelling"}:
+        return "processing"
+    return lowered
+
+
 def _overall_status(series_generation: dict[str, Any], videos: list[dict[str, Any]], completion_field: str = "processed") -> str:
     if videos and all(video[completion_field] for video in videos):
         return "completed"
-    video_statuses = {video["generation"]["status"] for video in videos}
+    video_statuses = {_normalize_job_status(video["generation"]["status"]) for video in videos}
     if video_statuses & {"running", "processing", "downloading", "transcribing", "summarizing"}:
         return "processing"
     if video_statuses & {"failed"}:
         return "failed"
     if video_statuses & {"cancelled"}:
         return "cancelled"
-    series_status = _snapshot_payload(series_generation)["status"]
+    series_status = _normalize_job_status(_snapshot_payload(series_generation)["status"])
     if series_status == "completed" and videos:
         return "pending"
     if series_status not in {"idle", ""}:

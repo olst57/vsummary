@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import subprocess
+import sys
 import tempfile
 import time
 from http import HTTPStatus
@@ -37,6 +38,7 @@ class AliyunBailianTranscriber:
         api_key: str,
         language: str = "zh",
         poll_interval_seconds: float = 1.0,
+        max_wait_seconds: float = 3600.0,
     ) -> None:
         normalized_model = model.strip()
         normalized_api_key = api_key.strip()
@@ -46,7 +48,10 @@ class AliyunBailianTranscriber:
             raise RuntimeError("请先在设置中填写阿里云百炼 ASR API Key。")
         if poll_interval_seconds <= 0:
             raise ValueError('ASR polling interval must be positive.')
+        if max_wait_seconds <= 0:
+            raise ValueError("ASR polling timeout must be positive.")
         self._poll_interval_seconds = poll_interval_seconds
+        self._max_wait_seconds = max_wait_seconds
 
         self._model = normalized_model
         self._base_address = _normalize_dashscope_base_address(base_url)
@@ -156,6 +161,7 @@ class AliyunBailianTranscriber:
 
     def _wait_transcription(self, task, on_progress=None):
         from dashscope.audio.asr import Transcription
+        deadline = time.monotonic() + self._max_wait_seconds
         while True:
             _report(on_progress, 0.12)
             try:
@@ -165,7 +171,10 @@ class AliyunBailianTranscriber:
             _ensure_success_response(response, "阿里云百炼转写任务失败")
             if str(_response_output(response).get('task_status', '')).upper() not in {'PENDING', 'RUNNING'}:
                 break
-            time.sleep(self._poll_interval_seconds)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"等待阿里云百炼转写任务超时（>{self._max_wait_seconds:g}s）。")
+            time.sleep(min(self._poll_interval_seconds, remaining))
         _ensure_success_response(response, "阿里云百炼转写任务失败")
 
         output = _response_output(response)
@@ -332,7 +341,8 @@ def _compress_for_upload(audio_path: Path, staging_dir: Path) -> Path:
         "-vn", "-ac", "1", "-c:a", "libopus", "-b:a", "32k", "-application", "voip", str(target),
     ]
     try:
-        subprocess.run(command, check=True, capture_output=True, timeout=600)
+        no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
+        subprocess.run(command, check=True, capture_output=True, timeout=600, **no_window)
     except (OSError, subprocess.SubprocessError) as error:
         logger.warning("ASR audio compression failed; uploading the original file: %s", error)
         return audio_path

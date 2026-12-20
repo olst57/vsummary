@@ -11,6 +11,7 @@ from __future__ import annotations
 from functools import lru_cache
 import logging
 import subprocess
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +21,17 @@ from backend.video_summary.generation.ports import NoTranscribableAudioError, No
 
 LOGGER = logging.getLogger(__name__)
 _DEFAULT_FRAME_EXTRACT_TIMEOUT_SECONDS = 30.0
+_DEFAULT_PROBE_TIMEOUT_SECONDS = 60.0
+_DEFAULT_FASTSTART_TIMEOUT_SECONDS = 300.0
+
+
+def subprocess_no_window_kwargs() -> dict[str, int]:
+    """Suppress console window flashes when spawning media subprocesses on Windows."""
+    if sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            return {"creationflags": flags}
+    return {}
 
 
 def _communicate_process(
@@ -77,6 +89,8 @@ class FfmpegMediaProcessor:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=_DEFAULT_PROBE_TIMEOUT_SECONDS,
+            **subprocess_no_window_kwargs(),
         )
         return float(result.stdout.strip())
 
@@ -131,6 +145,7 @@ class FfmpegMediaProcessor:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            **subprocess_no_window_kwargs(),
         )
         stderr = b""
         if cancellation is not None:
@@ -192,6 +207,7 @@ class FfmpegMediaProcessor:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            **subprocess_no_window_kwargs(),
         )
         stderr = b""
         if cancellation is not None:
@@ -262,6 +278,8 @@ class FfmpegMediaProcessor:
                 command,
                 check=False,
                 capture_output=True,
+                timeout=_DEFAULT_FASTSTART_TIMEOUT_SECONDS,
+                **subprocess_no_window_kwargs(),
             )
             if result.returncode != 0:
                 _raise_ffmpeg_failure(
@@ -304,6 +322,8 @@ class FfmpegMediaProcessor:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=_DEFAULT_PROBE_TIMEOUT_SECONDS,
+            **subprocess_no_window_kwargs(),
         )
         return bool(result.stdout.strip())
 
@@ -327,6 +347,8 @@ class FfmpegMediaProcessor:
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=_DEFAULT_PROBE_TIMEOUT_SECONDS,
+            **subprocess_no_window_kwargs(),
         )
         return bool(result.stdout.strip())
 

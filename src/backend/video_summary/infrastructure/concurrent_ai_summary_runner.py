@@ -127,7 +127,8 @@ class ConcurrentAiSummaryRunner:
             raise ValueError("AI 概括正文不能为空。")
         if parse_note_image_markers(content):
             report("note_images", "正在为概况添加视频截图")
-        materialize_note_frames(
+        await asyncio.to_thread(
+            materialize_note_frames,
             video_path=video.source_path,
             output_dir=output_dir,
             content=content,

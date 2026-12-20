@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from typing import Callable
 
 from backend.core.errors import UserVisibleError
@@ -50,8 +51,9 @@ class WhisperCppTranscriber:
         command.extend(["-l", self._language])
         if on_progress is not None:
             on_progress(0.0)
+        no_window = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
         completed = subprocess.run(
-            command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, **no_window
         )
         if completed.returncode != 0:
             detail = (completed.stderr or "").strip() or (completed.stdout or "").strip() or f"exit code {completed.returncode}"

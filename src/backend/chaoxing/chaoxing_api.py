@@ -477,6 +477,10 @@ class ChaoxingCourseImporter:
 
     def __init__(self, *, client: ChaoxingDownloaderClient) -> None:
         self._client = client
+
+    @property
+    def client(self) -> ChaoxingDownloaderClient:
+        return self._client
         self._import_lock = Lock()
 
     def is_initialized(self) -> bool:
@@ -672,6 +676,10 @@ class ChaoxingLinkedVideoDownloadStarter:
     ) -> None:
         self._root_dir = root_dir
         self._client = client
+
+    @property
+    def client(self) -> ChaoxingDownloaderClient:
+        return self._client
         self._progress_tracker = progress_tracker
         self._run_in_background = run_in_background
         self._on_downloaded = on_downloaded

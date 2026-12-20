@@ -24,7 +24,7 @@ import subprocess
 from PIL import Image, ImageChops, ImageStat
 
 from backend.video_summary.generation.ports import NoVideoFramesError
-from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor
+from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor, subprocess_no_window_kwargs
 from backend.video_summary.infrastructure.visual_frame_pool import _EXTRACTION_SLOTS
 from backend.video_summary.library.usecases.courseware import ExtractedCourseware, ExtractedSlideFile
 
@@ -305,7 +305,19 @@ def _extract_keyframe_samples_via_ffmpeg(video_path: Path, raw_dir: Path) -> lis
         "6",
         str(raw_dir / "kf-%05d.jpg"),
     ]
-    proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=300,
+            **subprocess_no_window_kwargs(),
+        )
+    except subprocess.TimeoutExpired:
+        return []
     if proc.returncode != 0:
         return []
     timestamps = [float(match) for match in _PTS_TIME_PATTERN.findall(proc.stderr)]
@@ -352,7 +364,19 @@ def _extract_uniform_samples_via_ffmpeg(video_path: Path, duration: float, raw_d
         "6",
         str(raw_dir / "uf-%05d.jpg"),
     ]
-    proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=300,
+            **subprocess_no_window_kwargs(),
+        )
+    except subprocess.TimeoutExpired:
+        return []
     if proc.returncode != 0:
         return []
     files = sorted(raw_dir.glob("uf-*.jpg"))

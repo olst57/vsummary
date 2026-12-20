@@ -21,7 +21,7 @@ from backend.shared.filesystem import atomic_write_text
 from backend.video_summary.generation.cancellation import GenerationCancellationContext, ProcessHandle
 from backend.video_summary.generation.ports import NoVideoFramesError
 from backend.video_summary.generation.stage_cache import video_fingerprint
-from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor, _cached_has_video_stream
+from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor, _cached_has_video_stream, subprocess_no_window_kwargs
 
 
 LOGGER = logging.getLogger(__name__)
@@ -272,6 +272,7 @@ def _run_streaming_ffmpeg(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        **subprocess_no_window_kwargs(),
     )
     stderr_bytes = b""
     handle = ProcessHandle(_proc=proc) if cancellation is not None else None

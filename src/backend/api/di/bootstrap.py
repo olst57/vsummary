@@ -503,12 +503,15 @@ def build_workspace_services(
         platform.provider: DrissionCookieInitializer(root_dir=root_dir, platform=platform)
         for platform in external_platforms
     }
-    chaoxing_client = ChaoxingDownloaderClient(
-        state_dir=container.state_root / "data" / "chaoxing",
-        request_delay_seconds=settings.external_import.chaoxing.request_delay_seconds,
-        init_course_delay_seconds=settings.external_import.chaoxing.init_course_delay_seconds,
-    )
-    chaoxing_importer = ChaoxingCourseImporter(client=chaoxing_client)
+    chaoxing_importer = container.chaoxing_importer
+    chaoxing_client = getattr(chaoxing_importer, "client", None) or getattr(chaoxing_importer, "_client", None)
+    if chaoxing_client is None:
+        chaoxing_client = ChaoxingDownloaderClient(
+            state_dir=container.state_root / "data" / "chaoxing",
+            request_delay_seconds=settings.external_import.chaoxing.request_delay_seconds,
+            init_course_delay_seconds=settings.external_import.chaoxing.init_course_delay_seconds,
+        )
+        chaoxing_importer = ChaoxingCourseImporter(client=chaoxing_client)
     durable_linked_downloader = ProviderLinkedVideoDownloader(
         download_root=container.state_root / "data" / "downloads",
         bilibili_downloader=BilibiliDownloader(request_pacer=request_pacers["bilibili"]),

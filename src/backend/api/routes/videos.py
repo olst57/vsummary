@@ -1043,11 +1043,15 @@ async def cancel_video_summary_generation(
     Returns:
         {"status": "cancelled", "task_id": ...}
     """
-    snapshot = job_repository.request_cancel_for_resource(
-        workspace_id=container.workspace_id,
-        resource_id=video_id,
-        operation="generate_summary",
-    )
+    snapshot = None
+    for operation in ("generate_summary", "generate_transcript", "process_agent_video"):
+        snapshot = job_repository.request_cancel_for_resource(
+            workspace_id=container.workspace_id,
+            resource_id=video_id,
+            operation=operation,
+        )
+        if snapshot is not None:
+            break
     if snapshot is None:
         raise HTTPException(status_code=404, detail="no active generation job found")
     return {"status": snapshot.status, "job_id": snapshot.id}
