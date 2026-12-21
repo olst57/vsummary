@@ -118,6 +118,9 @@ class JobWorkerContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repository.failed, [])
 
     async def test_heartbeat_tolerates_transient_errors_and_recovers(self) -> None:
+        loop = asyncio.get_running_loop()
+        recovered = asyncio.Event()
+
         class _FlakyHeartbeatRepo(_Repository):
             def __init__(self) -> None:
                 super().__init__()
@@ -128,12 +131,13 @@ class JobWorkerContractTests(unittest.IsolatedAsyncioTestCase):
                 self.renew_calls += 1
                 if self.renew_calls <= 2:
                     raise RuntimeError("transient mysql lock timeout")
+                loop.call_soon_threadsafe(recovered.set)
                 return datetime.now(timezone.utc)
 
         repository = _FlakyHeartbeatRepo()
 
         async def handler(_claim, _reporter) -> None:
-            await asyncio.sleep(0.18)
+            await asyncio.wait_for(recovered.wait(), timeout=2.0)
 
         worker = SqlJobWorker(
             repository=repository,

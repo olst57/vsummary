@@ -229,15 +229,24 @@ def build_prepare_series_context_node(
             "subqueries": [],
             "filters": {"series_id": series_id},
         }
-        full_series_items = _build_full_series_context_items(
-            workspace=workspace,
-            state=state,
-            series_id=series_id,
-        )
         next_state = _initialize_series_execution_state(
             state,
             catalog=catalog,
             query_understanding=direct_query_understanding,
+        )
+        # Fast SQL char-count pre-check: even a conservative lower bound (chars // 4)
+        # exceeding the available window lets us skip loading full transcripts into memory.
+        available_budget = max(0, int(context_window_tokens) - int(reserved_output_tokens))
+        estimate_chars = getattr(workspace, "estimate_series_transcript_chars", None) if workspace is not None else None
+        estimated_chars = estimate_chars(series_id) if callable(estimate_chars) else None
+        if isinstance(estimated_chars, int) and (estimated_chars // 4) > available_budget:
+            next_state["series_context_mode"] = "rag"
+            return next_state
+
+        full_series_items = _build_full_series_context_items(
+            workspace=workspace,
+            state=state,
+            series_id=series_id,
         )
         if full_series_items and _fits_context_budget(
             state=state,

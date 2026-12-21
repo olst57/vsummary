@@ -104,12 +104,20 @@ class ExportSeriesArchive:
         """
         series = self._find_series(series_id)
         videos = _select_videos(series, set(video_ids or []))
+        get_flags = getattr(self._workspace, "get_series_export_flags", None)
+        batch_flags = get_flags(series.id) if callable(get_flags) else None
+        if not isinstance(batch_flags, dict):
+            batch_flags = None
         result: list[SeriesExportKindAvailability] = []
         for kind in ("mixed", "knowledge-cards", "mindmaps", "srt"):
             missing = [
                 SeriesExportMissingVideo(id=video.id, title=video.title)
                 for video in videos
-                if not self._has_video_export(series.id, video.id, kind)
+                if not (
+                    bool(batch_flags.get(video.id, {}).get(kind, False))
+                    if batch_flags is not None
+                    else self._has_video_export(series.id, video.id, kind)
+                )
             ]
             result.append(SeriesExportKindAvailability(
                 kind=kind,

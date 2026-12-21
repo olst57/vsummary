@@ -972,19 +972,37 @@ class SqlVideoWorkspace:
         source_path.unlink(missing_ok=True)
 
     def get_video_workspace_tools(self, series_id: str, video_id: str) -> VideoWorkspaceToolsDTO | None:
-        if self.get_video_title(series_id, video_id) is None:
+        with self._sessions() as session:
+            row = session.execute(
+                text("""SELECT
+                    EXISTS(SELECT 1 FROM media_objects m WHERE m.video_id=v.id AND m.state='ready')
+                        OR EXISTS(SELECT 1 FROM external_media_references e WHERE e.video_id=v.id) AS has_source,
+                    EXISTS(SELECT 1 FROM summaries su WHERE su.video_id=v.id) AS has_summary,
+                    EXISTS(SELECT 1 FROM transcripts t WHERE t.video_id=v.id) AS has_transcript,
+                    EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
+                    EXISTS(SELECT 1 FROM mindmaps mm WHERE mm.video_id=v.id) AS has_mindmap,
+                    EXISTS(SELECT 1 FROM ai_summaries a WHERE a.video_id=v.id AND a.status='ready') AS has_ai_summary,
+                    EXISTS(SELECT 1 FROM notes n WHERE n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual') AS has_notes,
+                    EXISTS(SELECT 1 FROM study_plans sp WHERE sp.video_id=v.id) AS has_study_plan,
+                    EXISTS(SELECT 1 FROM courseware_decks cw WHERE cw.video_id=v.id) AS has_courseware
+                FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND s.id=:series AND s.workspace_id=:workspace
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id},
+            ).mappings().first()
+        if row is None:
             return None
-        has_source = self.has_source_media(series_id, video_id)
+        has_source = bool(row["has_source"])
         is_audio_only = self.is_audio_only_media(series_id, video_id)
         has_media = self._media_preview_enabled and has_source
-        summary = self.get_video_summary(series_id, video_id)
-        transcript = self.get_video_transcript(series_id, video_id)
-        cards = self.get_video_knowledge_cards(series_id, video_id)
-        mindmap = self.get_video_mindmap(series_id, video_id)
-        ai_summary = self.get_video_ai_summary(series_id, video_id)
-        study_plan = self.get_video_study_plan(series_id, video_id)
-        courseware = self.get_video_courseware(series_id, video_id)
-        has_courseware = courseware is not None
+        has_summary = bool(row["has_summary"])
+        has_transcript = bool(row["has_transcript"])
+        has_cards = bool(row["has_cards"])
+        has_mindmap = bool(row["has_mindmap"])
+        has_ai_summary = bool(row["has_ai_summary"])
+        has_notes = bool(row["has_notes"])
+        has_study_plan = bool(row["has_study_plan"])
+        has_courseware = bool(row["has_courseware"])
         if has_courseware:
             courseware_available = True
             courseware_status = "ready"
@@ -994,14 +1012,66 @@ class SqlVideoWorkspace:
         elif has_source:
             courseware_available = True
             courseware_status = "available"
-        elif summary is not None or transcript is not None:
+        elif has_summary or has_transcript:
             courseware_available = False
             courseware_status = "source_released"
         else:
             courseware_available = False
             courseware_status = "blocked"
         ready = lambda value: "ready" if value else "pending"
-        return VideoWorkspaceToolsDTO(series_id=series_id, video_id=video_id, overview=WorkspaceToolDTO(id="overview", title="AI整理逐字稿", available=True, generated=summary is not None, status=ready(summary)), ai_summary=WorkspaceToolDTO(id="ai-summary", title="AI概括", available=True, generated=ai_summary is not None, status=ready(ai_summary)), knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=summary is not None, generated=bool(cards and cards.cards), status="ready" if cards and cards.cards else ("available" if summary else "blocked")), mindmap=WorkspaceToolDTO(id="mindmap", title="思维导图", available=summary is not None, generated=mindmap is not None, status="ready" if mindmap else ("available" if summary else "blocked")), notes=WorkspaceToolDTO(id="notes", title="笔记", available=True, generated=bool(self.get_video_notes(series_id, video_id).notes), status="ready"), preview=WorkspaceToolDTO(id="preview", title="视频预览", available=has_media, generated=has_media, status="ready" if has_media else "unavailable", preview_url=f"/api/videos/{series_id}/{video_id}/preview" if has_media else None, subtitle_url=f"/api/videos/{series_id}/{video_id}/subtitles.vtt" if transcript is not None else None), ai_todo="继续生成可用内容。", study_plan=WorkspaceToolDTO(id="study-plan", title="学习计划", available=summary is not None, generated=study_plan is not None, status="ready" if study_plan else ("available" if summary else "blocked")), courseware=WorkspaceToolDTO(id="courseware", title="视频课件", available=courseware_available, generated=has_courseware, status=courseware_status))
+        return VideoWorkspaceToolsDTO(
+            series_id=series_id,
+            video_id=video_id,
+            overview=WorkspaceToolDTO(id="overview", title="AI整理逐字稿", available=True, generated=has_summary, status=ready(has_summary)),
+            ai_summary=WorkspaceToolDTO(id="ai-summary", title="AI概括", available=True, generated=has_ai_summary, status=ready(has_ai_summary)),
+            knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=has_summary, generated=has_cards, status="ready" if has_cards else ("available" if has_summary else "blocked")),
+            mindmap=WorkspaceToolDTO(id="mindmap", title="思维导图", available=has_summary, generated=has_mindmap, status="ready" if has_mindmap else ("available" if has_summary else "blocked")),
+            notes=WorkspaceToolDTO(id="notes", title="笔记", available=True, generated=has_notes, status="ready"),
+            preview=WorkspaceToolDTO(id="preview", title="视频预览", available=has_media, generated=has_media, status="ready" if has_media else "unavailable", preview_url=f"/api/videos/{series_id}/{video_id}/preview" if has_media else None, subtitle_url=f"/api/videos/{series_id}/{video_id}/subtitles.vtt" if has_transcript else None),
+            ai_todo="继续生成可用内容。",
+            study_plan=WorkspaceToolDTO(id="study-plan", title="学习计划", available=has_summary, generated=has_study_plan, status="ready" if has_study_plan else ("available" if has_summary else "blocked")),
+            courseware=WorkspaceToolDTO(id="courseware", title="视频课件", available=courseware_available, generated=has_courseware, status=courseware_status),
+        )
+
+    def get_series_export_flags(self, series_id: str) -> dict[str, dict[str, bool]]:
+        """Batch-compute per-video export availability flags in one SQL query without loading DTO payloads."""
+        with self._sessions() as session:
+            rows = session.execute(
+                text("""SELECT v.id,
+                    EXISTS(SELECT 1 FROM summaries su WHERE su.video_id=v.id) AS has_summary,
+                    EXISTS(SELECT 1 FROM transcripts t WHERE t.video_id=v.id) AS has_transcript,
+                    EXISTS(SELECT 1 FROM transcripts t JOIN transcript_segments ts ON ts.video_id=t.video_id WHERE t.video_id=v.id) AS has_srt,
+                    EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
+                    EXISTS(SELECT 1 FROM mindmaps mm WHERE mm.video_id=v.id) AS has_mindmap
+                FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.series_id=:series AND s.workspace_id=:workspace
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"series": series_id, "workspace": self._workspace_id},
+            ).mappings().all()
+        return {
+            row["id"]: {
+                "mixed": bool(row["has_summary"]) and bool(row["has_transcript"]),
+                "knowledge-cards": bool(row["has_cards"]),
+                "mindmaps": bool(row["has_mindmap"]),
+                "srt": bool(row["has_srt"]),
+            }
+            for row in rows
+        }
+
+    def estimate_series_transcript_chars(self, series_id: str) -> int:
+        """Estimate total transcript character count across processed videos without loading full segments."""
+        with self._sessions() as session:
+            total = session.execute(
+                text("""SELECT COALESCE(SUM(CHAR_LENGTH(ts.text)), 0)
+                FROM transcript_segments ts
+                JOIN videos v ON v.id=ts.video_id
+                JOIN series s ON s.id=v.series_id
+                JOIN summaries su ON su.video_id=v.id
+                WHERE v.series_id=:series AND s.workspace_id=:workspace
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"series": series_id, "workspace": self._workspace_id},
+            ).scalar()
+        return int(total or 0)
 
     def import_local_series_from_paths(self, *, title: str, source_paths: list[Path], storage_mode: str = "copy") -> LibrarySeriesDTO:
         workspace_id = self._workspace_id

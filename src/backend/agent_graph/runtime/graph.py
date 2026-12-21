@@ -12,8 +12,6 @@
 
 from __future__ import annotations
 
-from langgraph.graph import END, START, StateGraph
-
 from backend.agent_graph.runtime.nodes import (
     build_route_scope_node,
     build_answer_node,
@@ -67,6 +65,8 @@ def build_agent_graph(
     Returns:
         编译好的 LangGraph 图对象，可直接 `invoke` / `stream`。
     """
+    from langgraph.graph import END, START, StateGraph
+
     resolved_retrieval_service = retrieval_service or _MissingRetrievalService()
     resolved_answer_program = answer_program or _MissingAnswerProgram()
 
