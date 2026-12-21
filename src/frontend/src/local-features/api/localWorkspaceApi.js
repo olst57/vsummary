@@ -473,7 +473,13 @@ function toDurableModelJob(payload) {
 function toProviderSettings(payload) { return { llmProvider: payload.llm_provider, openaiBaseUrl: payload.openai_base_url, openaiModel: payload.openai_model, hasOpenaiApiKey: payload.has_openai_api_key, openaiApiKeyMasked: payload.openai_api_key_masked, hfEndpoint: payload.hf_endpoint, openaiApiKey: "" }; }
 function subscribeProgress(path, listener, connectionErrorMessage) {
   const eventSource = new EventSource(path); let terminal = false;
-  eventSource.onmessage = (event) => { const snapshot = toProgressSnapshot(JSON.parse(event.data)); listener(snapshot); if (["completed", "failed", "cancelled"].includes(snapshot.status)) { terminal = true; eventSource.close(); } };
+  eventSource.onmessage = (event) => {
+    let parsed;
+    try { parsed = JSON.parse(event.data); } catch { return; }
+    const snapshot = toProgressSnapshot(parsed);
+    listener(snapshot);
+    if (["completed", "failed", "cancelled"].includes(snapshot.status)) { terminal = true; eventSource.close(); }
+  };
   eventSource.onerror = () => { if (!terminal) listener({ status: "failed", stage: "failed", progress: null, detail: null, error: connectionErrorMessage }); eventSource.close(); };
   return () => { terminal = true; eventSource.close(); };
 }

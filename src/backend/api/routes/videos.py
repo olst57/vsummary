@@ -982,8 +982,12 @@ async def upload_srt_and_generate_video_summary(
     filename = Path(file.filename or "").name
     if Path(filename).suffix.lower() != ".srt":
         raise HTTPException(status_code=400, detail="请选择 .srt 字幕文件")
+    max_srt_bytes = 10 * 1024 * 1024
+    raw_bytes = await file.read(max_srt_bytes + 1)
+    if len(raw_bytes) > max_srt_bytes:
+        raise HTTPException(status_code=413, detail="SRT 文件过大（最大支持 10 MB）")
     try:
-        raw_srt = (await file.read()).decode("utf-8-sig")
+        raw_srt = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise HTTPException(status_code=400, detail="SRT 文件必须使用 UTF-8 编码") from error
     try:
@@ -1677,6 +1681,7 @@ async def stream_video_generation_progress(
     series_id: str,
     video_id: str,
     container: WorkspaceServicesDep,
+    request: Request = None,
 ) -> StreamingResponse:
     """GET /api/videos/{series_id}/{video_id}/generate/progress — 订阅单视频生成进度流（SSE）。
 
@@ -1697,6 +1702,7 @@ async def stream_video_generation_progress(
             tracker=container.generation_progress_tracker,
             task_id=task_id,
             terminal_statuses={"completed", "failed", "cancelled"},
+            request=request,
         ),
         media_type="text/event-stream",
         headers={

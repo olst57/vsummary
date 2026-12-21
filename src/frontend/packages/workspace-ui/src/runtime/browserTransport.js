@@ -30,6 +30,12 @@ export function createBrowserTransport({ baseUrl = '', headers = () => ({}), res
   function subscribe(path) {
     const controller = new AbortController();
     const listeners = new Map();
+    let terminalErrorReported = false;
+    const reportError = (error, fatal = false) => {
+      if (terminalErrorReported || controller.signal.aborted || scope.signal.aborted) return;
+      if (fatal) terminalErrorReported = true;
+      connection.onerror?.(error);
+    };
     const connection = {
       readyState: 0,
       onerror: null,
@@ -58,17 +64,18 @@ export function createBrowserTransport({ baseUrl = '', headers = () => ({}), res
       onclose() {
         if (!controller.signal.aborted) {
           connection.readyState = 2;
-          connection.onerror?.(new Error('Progress stream closed before a terminal event.'));
+          reportError(new Error('Progress stream closed before a terminal event.'), true);
         }
       },
       onerror(error) {
         if (controller.signal.aborted || scope.signal.aborted) throw error;
-        connection.onerror?.(error);
-        if (connection.readyState === 2) throw error;
+        const fatal = connection.readyState === 2;
+        reportError(error, fatal);
+        if (fatal) throw error;
         connection.readyState = 0;
       },
     }).catch(error => {
-      if (!controller.signal.aborted && !scope.signal.aborted) connection.onerror?.(error);
+      reportError(error, true);
     });
     return connection;
   }

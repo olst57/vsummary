@@ -721,6 +721,7 @@ function subscribeVideoGenerationProgress(seriesId, videoId, listener) {
 
   eventSource.addEventListener("progress", (event) => {
     const snapshot = parseProgressMessage(event.data);
+    if (!snapshot) return;
     listener(snapshot);
     if (snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "cancelled") {
       terminal = true;
@@ -757,6 +758,7 @@ function subscribeSeriesGenerationProgress(seriesId, jobId, listener) {
 
   eventSource.addEventListener("progress", (event) => {
     const snapshot = parseProgressMessage(event.data);
+    if (!snapshot) return;
     latestSnapshot = snapshot;
     listener(snapshot);
     if (snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "cancelled") {
@@ -835,7 +837,11 @@ function extractErrorMessage(payload) {
 }
 
 function parseProgressMessage(rawValue) {
-  return toProgressSnapshot(JSON.parse(rawValue));
+  try {
+    return toProgressSnapshot(JSON.parse(rawValue));
+  } catch {
+    return null;
+  }
 }
 
 function toProviderUsage(payload) {
