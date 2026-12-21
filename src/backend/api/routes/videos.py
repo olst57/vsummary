@@ -7,13 +7,9 @@
 from __future__ import annotations
 
 import asyncio
-from io import BytesIO
-import logging
 import json
-import mimetypes
+import logging
 from pathlib import Path
-from urllib.parse import quote
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from backend.api.adapters.job_status import durable_status
 
@@ -21,9 +17,58 @@ from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from backend.api.dependencies import JobRepositoryDep, WorkspaceServicesDep
+from backend.api.routes.video_exports import (
+    export_series_archive,
+    export_series_mindmap,
+    export_video_ai_summary_markdown,
+    export_video_knowledge_cards_markdown,
+    export_video_mindmap,
+    export_video_mixed_markdown,
+    export_video_notes_markdown,
+    export_video_source,
+    export_video_subtitles_srt,
+    export_video_summary_markdown,
+    export_video_summary_with_screenshots,
+    export_video_transcript_markdown,
+    get_series_export_availability,
+    get_video_cover,
+    get_video_note_frame,
+    get_video_summary_screenshot,
+    router as _video_exports_router,
+)
+from backend.api.routes.video_learning import (
+    _set_study_plan_progress,
+    _submit_study_plan,
+    export_series_study_plan_markdown,
+    export_video_courseware_pdf,
+    export_video_study_plan_markdown,
+    generate_series_study_plan,
+    generate_video_courseware,
+    generate_video_study_plan,
+    get_series_study_plan,
+    get_video_courseware,
+    get_video_courseware_slide,
+    get_video_study_plan,
+    router as _video_learning_router,
+    update_series_study_plan_progress,
+    update_video_study_plan_progress,
+)
+from backend.api.routes.video_response_helpers import (
+    _build_mindmap_task_id,
+    _build_series_task_id,
+    _build_task_id,
+    _content_disposition_attachment,
+    _ensure_source_media_available,
+    _ensure_video_exists,
+    _export_filename,
+    _get_pending_series_videos,
+    _html_response,
+    _markdown_response,
+    _media_filename,
+    _require_video_source,
+    _zip_response,
+)
 from backend.api.schemas.contracts import (
-    GenerateStudyPlanRequest,
-    StudyPlanProgressRequest,
     CancelSeriesSummariesRequest,
     CreateVideoNoteRequest,
     GenerateVideoAiSummaryRequest,
@@ -52,21 +97,16 @@ from backend.video_summary.infrastructure.persistence.control_plane_repository i
 from backend.video_summary.domain.models import ManualTranscriptInput
 from backend.video_summary.generation.usecases.generate_summary import GenerateCancelledError
 from backend.video_summary.infrastructure.subtitle_transcripts import parse_srt_transcript
-from backend.video_summary.library.export_filenames import clean_filename_stem, video_media_stem, video_title_stem
-from backend.video_summary.library.markdown_exports import render_knowledge_cards_markdown
-from backend.video_summary.library.markdown_exports import render_mixed_overview_markdown
-from backend.video_summary.library.markdown_exports import render_notes_markdown
-from backend.video_summary.library.markdown_exports import render_study_plan_markdown
 from backend.video_summary.library.markdown_exports import render_transcript_markdown
-from backend.video_summary.library.usecases.courseware import render_courseware_pdf
-from backend.video_summary.library.subtitle_exports import render_srt, render_webvtt
+from backend.video_summary.library.subtitle_exports import render_webvtt
 from backend.video_summary.generation.renderers import render_markdown
 from backend.video_summary.library.usecases.mutations import GenerationInProgressError
 from backend.video_summary.library.usecases.summary_generation import DuplicateSeriesGenerationError
 from backend.video_summary.library.usecases.summary_generation import GenerationScopeBusyError
-from backend.video_summary.infrastructure.storage.mindmap_export import render_mindmap_html, render_mindmap_markdown
 
 router = APIRouter()
+router.include_router(_video_exports_router)
+router.include_router(_video_learning_router)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -224,248 +264,6 @@ def update_video_transcript(
     }
 
 
-@router.get("/api/videos/{series_id}/{video_id}/exports/summary.md")
-def export_video_summary_markdown(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """GET /api/videos/{series_id}/{video_id}/exports/summary.md — 导出总结 Markdown 文件。
-
-    返回视频总结的 summary.md 文件下载；文件由生成阶段落盘。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        FileResponse（`text/markdown`），含 Content-Disposition 下载头。
-
-    Raises:
-        HTTPException(404): 视频不存在或 summary.md 未生成。
-    """
-    video = _ensure_video_exists(container, series_id, video_id)
-    summary = container.get_video_summary.run(series_id, video_id)
-    if summary is None:
-        raise HTTPException(status_code=404, detail=f"summary markdown not found for video '{series_id}/{video_id}'")
-    return _markdown_response(render_markdown(summary.summary), _export_filename(video, "概括"))
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/ai-summary.md")
-def export_video_ai_summary_markdown(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """导出当前可编辑的 AI 概括 Markdown 文件。"""
-    video = _ensure_video_exists(container, series_id, video_id)
-    summary = container.get_video_ai_summary.run(series_id, video_id)
-    if summary is None:
-        raise HTTPException(status_code=404, detail=f"ai summary not found for video '{series_id}/{video_id}'")
-    markdown = f"# {summary.title.strip()}\n\n{summary.content.strip()}\n"
-    return _markdown_response(markdown, _export_filename(video, "AI概括"))
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/summary-with-screenshots.zip")
-def export_video_summary_with_screenshots(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """导出概况 Markdown 与章节截图，保持相对图片链接可离线读取。"""
-    video = _ensure_video_exists(container, series_id, video_id)
-    summary = container.get_video_summary.run(series_id, video_id)
-    screenshots = container.linked_series_workspace.list_artifacts(video_id=video_id, kind="screenshot")
-    if summary is None or not screenshots:
-        raise HTTPException(status_code=404, detail=f"summary screenshots not found for video '{series_id}/{video_id}'")
-    buffer = BytesIO()
-    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
-        archive.writestr("summary.md", render_markdown(summary.summary).encode("utf-8"))
-        for screenshot in screenshots:
-            archive.write(screenshot, f"screenshots/{screenshot.name}")
-    return _zip_response(buffer.getvalue(), _export_filename(video, "概括与截图", ".zip"))
-
-
-@router.get("/api/videos/{series_id}/{video_id}/screenshots/{filename}")
-def get_video_summary_screenshot(
-    series_id: str,
-    video_id: str,
-    filename: str,
-    container: WorkspaceServicesDep,
-) -> FileResponse:
-    """返回已随概况成功提交的章节截图。"""
-    if Path(filename).name != filename or Path(filename).suffix.lower() != ".jpg":
-        raise HTTPException(status_code=404, detail="screenshot not found")
-    _ensure_video_exists(container, series_id, video_id)
-    screenshot = container.linked_series_workspace.materialize_artifact(video_id=video_id, kind="screenshot", filename=filename)
-    if screenshot is None:
-        raise HTTPException(status_code=404, detail="screenshot not found")
-    return FileResponse(screenshot, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
-
-
-@router.get("/api/videos/{series_id}/{video_id}/cover")
-def get_video_cover(series_id: str, video_id: str, container: WorkspaceServicesDep) -> FileResponse:
-    """返回视频封面：优先平台封面的本地副本，其次第一章截图。"""
-    _ensure_video_exists(container, series_id, video_id)
-    workspace = container.linked_series_workspace
-    cover = (workspace.materialize_artifact(video_id=video_id, kind="cover", filename="cover.jpg")
-             or workspace.materialize_artifact(video_id=video_id, kind="screenshot", filename="chapter-01.jpg"))
-    if cover is None:
-        raise HTTPException(status_code=404, detail="cover not found")
-    # The library links covers with a content hash, so a changed cover arrives under a new URL.
-    return FileResponse(cover, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=604800"})
-
-
-@router.get("/api/videos/{series_id}/{video_id}/frames/{filename}")
-def get_video_note_frame(
-    series_id: str,
-    video_id: str,
-    filename: str,
-    container: WorkspaceServicesDep,
-) -> FileResponse:
-    """返回由笔记图片标记按时间抽取的共享视频帧。"""
-    if Path(filename).name != filename or Path(filename).suffix.lower() != ".jpg":
-        raise HTTPException(status_code=404, detail="frame not found")
-    _ensure_video_exists(container, series_id, video_id)
-    frame = container.linked_series_workspace.materialize_artifact(video_id=video_id, kind="note_frame", filename=filename)
-    if frame is None:
-        raise HTTPException(status_code=404, detail="frame not found")
-    return FileResponse(frame, media_type="image/jpeg")
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/video")
-def export_video_source(series_id: str, video_id: str, container: WorkspaceServicesDep) -> FileResponse:
-    """GET /api/videos/{series_id}/{video_id}/exports/video — 下载原始视频文件。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        FileResponse，MIME 类型根据文件后缀自动推断。
-
-    Raises:
-        HTTPException(404): 视频不存在。
-    """
-    source = _require_video_source(container, series_id, video_id)
-    _ensure_source_media_available(source)
-    media_type, _ = mimetypes.guess_type(source.source_path.name)
-    return FileResponse(
-        source.source_path,
-        media_type=media_type or "application/octet-stream",
-        filename=_media_filename(
-            _ensure_video_exists(container, series_id, video_id), source.source_path.suffix
-        ),
-    )
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/transcript.md")
-def export_video_transcript_markdown(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """GET /api/videos/{series_id}/{video_id}/exports/transcript.md — 导出转写 Markdown 文件。
-
-    将转写 JSON 渲染为带时间戳的 Markdown 文本后返回下载。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        Response（`text/markdown`），含 Content-Disposition 下载头。
-
-    Raises:
-        HTTPException(404): 视频或转写不存在。
-    """
-    video = _ensure_video_exists(container, series_id, video_id)
-    transcript = container.get_video_transcript.run(series_id, video_id)
-    if transcript is None:
-        raise HTTPException(status_code=404, detail=f"transcript not found for video '{series_id}/{video_id}'")
-    markdown = render_transcript_markdown({"title": transcript.title, "duration_seconds": transcript.duration_seconds, "segments": [{"start_seconds": item.start_seconds, "end_seconds": item.end_seconds, "text": item.text} for item in transcript.segments]})
-    return _markdown_response(markdown, _export_filename(video, "转写稿"))
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/subtitles.srt")
-def export_video_subtitles_srt(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """GET /api/videos/{series_id}/{video_id}/exports/subtitles.srt — 导出标准 SRT 字幕。"""
-    video = _ensure_video_exists(container, series_id, video_id)
-    transcript = container.get_video_transcript.run(series_id, video_id)
-    if transcript is None or not transcript.segments:
-        raise HTTPException(status_code=404, detail=f"subtitles not found for video '{series_id}/{video_id}'")
-    return Response(
-        content=render_srt(transcript.segments),
-        media_type="application/x-subrip; charset=utf-8",
-        headers={"Content-Disposition": _content_disposition_attachment(_media_filename(video, ".srt"))},
-    )
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/mixed.md")
-def export_video_mixed_markdown(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """GET /api/videos/{series_id}/{video_id}/exports/mixed.md — 导出混合综述 Markdown。
-
-    将总结 JSON 与转写 JSON 合并渲染为一份完整 Markdown 后返回下载。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        Response（`text/markdown`），含 Content-Disposition 下载头。
-
-    Raises:
-        HTTPException(404): 总结或转写不存在。
-    """
-    video = _ensure_video_exists(container, series_id, video_id)
-    summary = container.get_video_summary.run(series_id, video_id)
-    transcript = container.get_video_transcript.run(series_id, video_id)
-    if summary is None:
-        raise HTTPException(status_code=404, detail=f"summary not found for video '{series_id}/{video_id}'")
-    if transcript is None:
-        raise HTTPException(status_code=404, detail=f"transcript not found for video '{series_id}/{video_id}'")
-    markdown = render_mixed_overview_markdown(summary.summary, {"title": transcript.title, "duration_seconds": transcript.duration_seconds, "segments": [{"start_seconds": item.start_seconds, "end_seconds": item.end_seconds, "text": item.text} for item in transcript.segments]})
-    return _markdown_response(markdown, _export_filename(video, "概括与转写"))
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/knowledge-cards.md")
-def export_video_knowledge_cards_markdown(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """GET /api/videos/{series_id}/{video_id}/exports/knowledge-cards.md — 导出知识卡 Markdown。
-
-    将知识卡 JSON 渲染为 Markdown 文本后返回下载。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        Response（`text/markdown`），含 Content-Disposition 下载头。
-
-    Raises:
-        HTTPException(404): 知识卡未生成。
-    """
-    video = _ensure_video_exists(container, series_id, video_id)
-    cards = container.get_video_cards.run(series_id, video_id)
-    if cards is None or not cards.cards:
-        raise HTTPException(status_code=404, detail=f"knowledge cards not found for video '{series_id}/{video_id}'")
-    markdown = render_knowledge_cards_markdown({"title": cards.title, "cards": [item.__dict__ for item in cards.cards]})
-    return _markdown_response(markdown, _export_filename(video, "知识卡片"))
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/notes.md")
-def export_video_notes_markdown(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    """GET /api/videos/{series_id}/{video_id}/exports/notes.md — 导出笔记 Markdown。
-
-    将用户/AI 笔记渲染为 Markdown 文本后返回下载。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-        container: FastAPI 依赖注入的 API 容器。
-
-    Returns:
-        Response（`text/markdown`），含 Content-Disposition 下载头。
-
-    Raises:
-        HTTPException(404): 视频或笔记不存在。
-    """
-    video = _ensure_video_exists(container, series_id, video_id)
-    notes = container.get_video_notes.run(series_id, video_id)
-    if notes is None or not notes.notes:
-        raise HTTPException(status_code=404, detail=f"notes not found for video '{series_id}/{video_id}'")
-    markdown = render_notes_markdown(notes.title, {"notes": [item.__dict__ for item in notes.notes]})
-    return _markdown_response(markdown, _export_filename(video, "笔记"))
-
-
 @router.get("/api/videos/{series_id}/{video_id}/mindmap")
 def get_video_mindmap(series_id: str, video_id: str, container: WorkspaceServicesDep) -> dict[str, object]:
     """GET /api/videos/{series_id}/{video_id}/mindmap — 获取视频的思维导图 JSON。
@@ -486,24 +284,6 @@ def get_video_mindmap(series_id: str, video_id: str, container: WorkspaceService
     if video_mindmap is None:
         raise HTTPException(status_code=404, detail=f"mindmap not found for video '{series_id}/{video_id}'")
     return video_mindmap.mindmap
-
-
-@router.get("/api/videos/{series_id}/{video_id}/mindmap/export")
-def export_video_mindmap(series_id: str, video_id: str, format: str = "md", container: WorkspaceServicesDep = None):
-    """GET /api/videos/{series_id}/{video_id}/mindmap/export?format=md|html — 导出思维导图。"""
-    if format not in ("md", "html"):
-        raise HTTPException(status_code=400, detail=f"不支持的导出格式: {format}，仅支持 md / html")
-    _ensure_video_exists(container, series_id, video_id)
-    video_mindmap = container.get_video_mindmap.run(series_id, video_id)
-    if video_mindmap is None:
-        raise HTTPException(status_code=404, detail=f"mindmap not found for video '{series_id}/{video_id}'")
-    if format == "html":
-        content = render_mindmap_html(video_mindmap.mindmap, video_mindmap.title)
-        filename = f"{clean_filename_stem(video_mindmap.title)}-思维导图.html"
-        return _html_response(content, filename)
-    markdown = render_mindmap_markdown(video_mindmap.mindmap)
-    filename = f"{clean_filename_stem(video_mindmap.title)}-思维导图.md"
-    return _markdown_response(markdown, filename)
 
 
 @router.get("/api/videos/{series_id}/{video_id}/cards", response_model=VideoChapterCardsResponse)
@@ -1247,221 +1027,6 @@ def generate_video_mindmap(
     )
 
 
-def _submit_study_plan(container, job_repository, *, resource_type: str, resource_id: str, series_id: str,
-                       video_id: str | None, daily_minutes: int) -> JSONResponse:
-    operation = f"generate_{resource_type}_study_plan"
-    payload = {"series_id": series_id, "daily_minutes": daily_minutes, **({"video_id": video_id} if video_id else {})}
-    try:
-        submitted = job_repository.submit(
-            workspace_id=container.workspace_id, resource_type=resource_type, resource_id=resource_id,
-            operation=operation, request_payload=payload, active_key=f"{resource_type}:{resource_id}:{operation}",
-            idempotency_scope_id=None, idempotency_key=None,
-        )
-    except ControlPlaneConflictError as error:
-        active = job_repository.active_for_resource(workspace_id=container.workspace_id, resource_id=resource_id, operation=operation)
-        if active is None:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        submitted = active
-    return JSONResponse(status_code=202, content={
-        "job_id": submitted.id, "status": submitted.status, "resource": {"type": resource_type, "id": resource_id},
-        "status_url": f"/api/jobs/{submitted.id}", "events_url": f"/api/jobs/{submitted.id}/events",
-    })
-
-
-@router.get("/api/videos/{series_id}/{video_id}/study-plan")
-def get_video_study_plan(series_id: str, video_id: str, container: WorkspaceServicesDep) -> dict[str, object]:
-    _ensure_video_exists(container, series_id, video_id)
-    plan = container.linked_series_workspace.get_video_study_plan(series_id, video_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail=f"study plan not found for video '{series_id}/{video_id}'")
-    return plan
-
-
-@router.post("/api/videos/{series_id}/{video_id}/study-plan/generate")
-def generate_video_study_plan(
-    series_id: str,
-    video_id: str,
-    container: WorkspaceServicesDep,
-    job_repository: JobRepositoryDep,
-    request: GenerateStudyPlanRequest = Body(default_factory=GenerateStudyPlanRequest),
-) -> JSONResponse:
-    _ensure_video_exists(container, series_id, video_id)
-    return _submit_study_plan(container, job_repository, resource_type="video", resource_id=video_id,
-        series_id=series_id, video_id=video_id, daily_minutes=request.daily_minutes)
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/study-plan.md")
-def export_video_study_plan_markdown(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    video = _ensure_video_exists(container, series_id, video_id)
-    plan = container.linked_series_workspace.get_video_study_plan(series_id, video_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail=f"study plan not found for video '{series_id}/{video_id}'")
-    return _markdown_response(render_study_plan_markdown(plan), _export_filename(video, "学习计划"))
-
-
-def _set_study_plan_progress(container, series_id: str, video_id: str | None, request: StudyPlanProgressRequest) -> dict[str, object]:
-    from backend.video_summary.infrastructure.persistence.sql_video_workspace import StudyPlanChangedError
-
-    try:
-        plan = container.linked_series_workspace.set_study_plan_progress(series_id, video_id, plan_id=request.plan_id,
-            index=request.index, completed_on=request.completed_on.isoformat() if request.completed_on else None)
-    except StudyPlanChangedError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    except LookupError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    if plan is None:
-        raise HTTPException(status_code=404, detail="study plan not found")
-    return plan
-
-
-@router.put("/api/videos/{series_id}/{video_id}/study-plan/progress")
-def update_video_study_plan_progress(series_id: str, video_id: str, request: StudyPlanProgressRequest,
-                                     container: WorkspaceServicesDep) -> dict[str, object]:
-    _ensure_video_exists(container, series_id, video_id)
-    return _set_study_plan_progress(container, series_id, video_id, request)
-
-
-@router.put("/api/series/{series_id}/study-plan/progress")
-def update_series_study_plan_progress(series_id: str, request: StudyPlanProgressRequest,
-                                      container: WorkspaceServicesDep) -> dict[str, object]:
-    return _set_study_plan_progress(container, series_id, None, request)
-
-
-@router.get("/api/series/{series_id}/study-plan")
-def get_series_study_plan(series_id: str, container: WorkspaceServicesDep) -> dict[str, object]:
-    plan = container.linked_series_workspace.get_series_study_plan(series_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail=f"series study plan not found for '{series_id}'")
-    return plan
-
-
-@router.post("/api/series/{series_id}/study-plan/generate")
-def generate_series_study_plan(
-    series_id: str,
-    container: WorkspaceServicesDep,
-    job_repository: JobRepositoryDep,
-    request: GenerateStudyPlanRequest = Body(default_factory=GenerateStudyPlanRequest),
-) -> JSONResponse:
-    return _submit_study_plan(container, job_repository, resource_type="series", resource_id=series_id,
-        series_id=series_id, video_id=None, daily_minutes=request.daily_minutes)
-
-
-@router.get("/api/series/{series_id}/exports/study-plan.md")
-def export_series_study_plan_markdown(series_id: str, container: WorkspaceServicesDep) -> Response:
-    plan = container.linked_series_workspace.get_series_study_plan(series_id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail=f"series study plan not found for '{series_id}'")
-    return _markdown_response(render_study_plan_markdown(plan), f"{clean_filename_stem(plan.get('title') or '合集')}-学习计划.md")
-
-
-@router.get("/api/videos/{series_id}/{video_id}/courseware")
-def get_video_courseware(series_id: str, video_id: str, container: WorkspaceServicesDep) -> dict[str, object]:
-    _ensure_video_exists(container, series_id, video_id)
-    deck = container.linked_series_workspace.get_video_courseware(series_id, video_id)
-    if deck is None:
-        raise HTTPException(status_code=404, detail=f"courseware not found for video '{series_id}/{video_id}'")
-    return deck
-
-
-@router.post("/api/videos/{series_id}/{video_id}/courseware/generate")
-def generate_video_courseware(
-    series_id: str,
-    video_id: str,
-    container: WorkspaceServicesDep,
-    job_repository: JobRepositoryDep,
-) -> JSONResponse:
-    _ensure_video_exists(container, series_id, video_id)
-    if container.linked_series_workspace.is_audio_only_media(series_id, video_id):
-        raise HTTPException(status_code=400, detail="纯音频文件不支持提取视频课件。")
-    source = container.linked_series_workspace.get_video_source(series_id, video_id)
-    if source is None or not source.source_path.is_file():
-        raise HTTPException(status_code=409, detail="原视频已释放或不可用，无法提取课件。")
-    operation = "generate_video_courseware"
-    payload = {"series_id": series_id, "video_id": video_id}
-    try:
-        submitted = job_repository.submit(
-            workspace_id=container.workspace_id,
-            resource_type="video",
-            resource_id=video_id,
-            operation=operation,
-            request_payload=payload,
-            active_key=f"video:{video_id}:{operation}",
-            idempotency_scope_id=None,
-            idempotency_key=None,
-        )
-    except ControlPlaneConflictError as error:
-        active = job_repository.active_for_resource(
-            workspace_id=container.workspace_id,
-            resource_id=video_id,
-            operation=operation,
-        )
-        if active is None:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        submitted = active
-    return JSONResponse(
-        status_code=202,
-        content={
-            "job_id": submitted.id,
-            "status": submitted.status,
-            "resource": {"type": "video", "id": video_id},
-            "status_url": f"/api/jobs/{submitted.id}",
-            "events_url": f"/api/jobs/{submitted.id}/events",
-        },
-    )
-
-
-@router.get("/api/videos/{series_id}/{video_id}/courseware/slides/{filename}")
-def get_video_courseware_slide(
-    series_id: str,
-    video_id: str,
-    filename: str,
-    container: WorkspaceServicesDep,
-) -> FileResponse:
-    if Path(filename).name != filename or Path(filename).suffix.lower() != ".webp":
-        raise HTTPException(status_code=404, detail=f"courseware slide not found '{filename}'")
-    _ensure_video_exists(container, series_id, video_id)
-    slide = container.linked_series_workspace.materialize_artifact(
-        video_id=video_id,
-        kind="courseware_slide",
-        filename=filename,
-    )
-    if slide is None:
-        raise HTTPException(status_code=404, detail=f"courseware slide not found '{filename}'")
-    return FileResponse(slide, media_type="image/webp", headers={"Cache-Control": "private, max-age=604800"})
-
-
-@router.get("/api/videos/{series_id}/{video_id}/exports/courseware.pdf")
-def export_video_courseware_pdf(series_id: str, video_id: str, container: WorkspaceServicesDep) -> Response:
-    video = _ensure_video_exists(container, series_id, video_id)
-    deck = container.linked_series_workspace.get_video_courseware(series_id, video_id)
-    if deck is None:
-        raise HTTPException(status_code=404, detail=f"courseware not found for video '{series_id}/{video_id}'")
-    slides = deck.get("slides") if isinstance(deck.get("slides"), list) else []
-    slide_paths = []
-    for item in slides:
-        if not isinstance(item, dict):
-            continue
-        filename = str(item.get("image_filename") or "")
-        if not filename:
-            continue
-        materialized = container.linked_series_workspace.materialize_artifact(
-            video_id=video_id,
-            kind="courseware_slide",
-            filename=filename,
-        )
-        if materialized is not None and materialized.is_file():
-            slide_paths.append(materialized)
-    if not slide_paths:
-        raise HTTPException(status_code=404, detail="没有可导出的课件页面。")
-    pdf_bytes = render_courseware_pdf(slide_paths)
-    stem = _export_filename(video, "视频课件").removesuffix(".md")
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": _content_disposition_attachment(f"{stem}.pdf")},
-    )
-
-
 @router.get("/api/series/{series_id}/mindmap")
 def get_series_mindmap(series_id: str, container: WorkspaceServicesDep) -> dict[str, object]:
     mindmap = container.get_series_mindmap.run(series_id)
@@ -1523,68 +1088,6 @@ def generate_series_mindmap(
             "events_url": f"/api/jobs/{submitted.id}/events",
         },
     )
-
-
-@router.get("/api/series/{series_id}/mindmap/export")
-def export_series_mindmap(series_id: str, format: str = "md", container: WorkspaceServicesDep = None):
-    if format not in ("md", "html"):
-        raise HTTPException(status_code=400, detail=f"不支持的导出格式: {format}，仅支持 md / html")
-    mindmap = container.get_series_mindmap.run(series_id)
-    if mindmap is None:
-        raise HTTPException(status_code=404, detail=f"series mindmap not found for '{series_id}'")
-    if format == "html":
-        content = render_mindmap_html(mindmap.mindmap, mindmap.title)
-        filename = f"{clean_filename_stem(mindmap.title)}-思维导图.html"
-        return _html_response(content, filename)
-    markdown = render_mindmap_markdown(mindmap.mindmap)
-    filename = f"{clean_filename_stem(mindmap.title)}-思维导图.md"
-    return _markdown_response(markdown, filename)
-
-
-@router.get("/api/series/{series_id}/exports/availability")
-def get_series_export_availability(
-    series_id: str,
-    container: WorkspaceServicesDep,
-    video_ids: str = "",
-) -> dict[str, object]:
-    """GET /api/series/{series_id}/exports/availability — 每类批量导出能导出几个视频、缺哪些。"""
-    selected_video_ids = list(dict.fromkeys(item.strip() for item in video_ids.split(",") if item.strip()))
-    try:
-        kinds = container.export_series_archive.availability(series_id, selected_video_ids)
-    except LookupError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    return {
-        "kinds": {
-            item.kind: {
-                "available": item.available,
-                "total": item.total,
-                "missing": [{"id": video.id, "title": video.title} for video in item.missing],
-            }
-            for item in kinds
-        }
-    }
-
-
-@router.get("/api/series/{series_id}/exports/{export_kind}.zip")
-def export_series_archive(
-    series_id: str,
-    export_kind: str,
-    container: WorkspaceServicesDep,
-    video_ids: str = "",
-) -> Response:
-    """GET /api/series/{series_id}/exports/{kind}.zip — 批量导出系列制品压缩包。"""
-    try:
-        selected_video_ids = list(dict.fromkeys(item.strip() for item in video_ids.split(",") if item.strip()))
-        archive = (
-            container.export_series_archive.run(series_id, export_kind, selected_video_ids)
-            if selected_video_ids
-            else container.export_series_archive.run(series_id, export_kind)
-        )
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except LookupError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    return _zip_response(archive.content, archive.filename)
 
 
 @router.delete("/api/series/{series_id}")
@@ -1768,171 +1271,4 @@ def get_series_generation_status(series_id: str, container: WorkspaceServicesDep
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return {"task_id": _build_series_task_id(series_id), "job_id": snapshot["job_id"], "snapshot": snapshot}
-
-
-def _build_task_id(series_id: str, video_id: str) -> str:
-    """构建单个视频的进度跟踪任务 ID。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-
-    Returns:
-        格式为 `{series_id}/{video_id}` 的任务 ID。
-    """
-    return f"{series_id}/{video_id}"
-
-
-def _build_series_task_id(series_id: str) -> str:
-    """构建系列级批量生成的进度跟踪任务 ID。
-
-    Args:
-        series_id: 系列 ID。
-
-    Returns:
-        格式为 `series/{series_id}` 的任务 ID。
-    """
-    return f"series/{series_id}"
-
-
-def _build_mindmap_task_id(series_id: str, video_id: str) -> str:
-    """构建单视频思维导图生成的进度跟踪任务 ID。
-
-    Args:
-        series_id: 系列 ID。
-        video_id: 视频 ID。
-
-    Returns:
-        格式为 `mindmap|{series_id}|{video_id}` 的任务 ID。
-    """
-    return f"mindmap|{series_id}|{video_id}"
-
-
-def _get_pending_series_videos(container, series_id: str) -> list[object]:
-    """获取系列下所有未处理（processed=False）的视频列表。
-
-    Args:
-        container: API 容器。
-        series_id: 系列 ID。
-
-    Returns:
-        未处理视频的列表。
-
-    Raises:
-        HTTPException(404): 系列不存在。
-    """
-    library = container.list_video_library.run()
-    series = next((item for item in library.series if item.id == series_id), None)
-    if series is None:
-        raise HTTPException(status_code=404, detail=f"series not found '{series_id}'")
-    return [video for video in series.videos if not video.processed]
-
-
-def _ensure_video_exists(container, series_id: str, video_id: str):
-    """确认视频资源存在；媒体动作由调用方额外要求可用源文件。
-
-    优先走单条主键查询 `SqlVideoWorkspace.get_video_identity`，避免在封面/截图等
-    高频端点扫描整个工作区视频库；若测试中注入的是 mock workspace，则平滑回退到
-    `list_video_library`。
-    """
-    from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
-
-    workspace = getattr(container, "linked_series_workspace", None)
-    if isinstance(workspace, SqlVideoWorkspace):
-        video = workspace.get_video_identity(series_id, video_id)
-        if video is None:
-            raise HTTPException(status_code=404, detail=f"未找到该视频，可能尚未下载：{series_id}/{video_id}")
-        return video
-    library = container.list_video_library.run()
-    series = next((item for item in library.series if item.id == series_id), None)
-    video = next((item for item in series.videos if item.id == video_id), None) if series is not None else None
-    if video is None:
-        raise HTTPException(status_code=404, detail=f"未找到该视频，可能尚未下载：{series_id}/{video_id}")
-    return video
-
-
-def _ensure_source_media_available(source) -> None:
-    """将断开的外部媒体引用转换为可读的 HTTP 错误。"""
-    if not source.source_path.is_file():
-        raise HTTPException(status_code=503, detail=f"source media unavailable: {source.source_path}")
-
-
-def _require_video_source(container, series_id: str, video_id: str):
-    _ensure_video_exists(container, series_id, video_id)
-    source = container.get_video_source.run(series_id, video_id)
-    if source is None:
-        raise HTTPException(status_code=503, detail=f"source media unavailable: {series_id}/{video_id}")
-    return source
-
-
-def _html_response(html: str, filename: str) -> Response:
-    """构造带 Content-Disposition 下载头的 HTML HTTP 响应。
-
-    Args:
-        html: 渲染后的 HTML 文本内容。
-        filename: 下载文件名。
-
-    Returns:
-        Response（`text/html; charset=utf-8`）。
-    """
-    return Response(
-        content=html,
-        media_type="text/html; charset=utf-8",
-        headers={"Content-Disposition": _content_disposition_attachment(filename)},
-    )
-
-
-def _markdown_response(markdown: str, filename: str) -> Response:
-    """构造带 Content-Disposition 下载头的 Markdown HTTP 响应。
-
-    Args:
-        markdown: 渲染后的 Markdown 文本内容。
-        filename: 下载文件名。
-
-    Returns:
-        Response（`text/markdown; charset=utf-8`）。
-    """
-    return Response(
-        content=markdown,
-        media_type="text/markdown; charset=utf-8",
-        headers={"Content-Disposition": _content_disposition_attachment(filename)},
-    )
-
-
-def _zip_response(content: bytes, filename: str) -> Response:
-    """构造带 Content-Disposition 下载头的 ZIP HTTP 响应。"""
-    return Response(
-        content=content,
-        media_type="application/zip",
-        headers={"Content-Disposition": _content_disposition_attachment(filename)},
-    )
-
-
-def _content_disposition_attachment(filename: str) -> str:
-    """构建兼容 ASCII 和 UTF-8 的 Content-Disposition attachment 头。
-
-    Args:
-        filename: 原始文件名（可能含中文等非 ASCII 字符）。
-
-    Returns:
-        格式为 `attachment; filename="..."; filename*=UTF-8''...` 的头值。
-    """
-    suffix = Path(filename).suffix
-    ascii_filename = filename.encode("ascii", errors="ignore").decode("ascii").strip(" .-_")
-    if not any(char.isalnum() for char in Path(ascii_filename).stem):
-        # 中文名去掉非 ASCII 后只剩符号；新浏览器读 filename*，这里只给旧客户端兜底。
-        ascii_filename = f"export{suffix}"
-    quoted_filename = ascii_filename.replace("\\", "\\\\").replace('"', r"\"")
-    encoded_filename = quote(filename, safe="")
-    return f'attachment; filename="{quoted_filename}"; filename*=UTF-8\'\'{encoded_filename}'
-
-
-def _export_filename(video, export_label: str, suffix: str = ".md") -> str:
-    """单个视频导出的文件名：`{标题}-{类型}{后缀}`，如 `4.8 子查询-转写稿.md`。"""
-    return f"{video_title_stem(video.title, video.id)}-{export_label}{suffix}"
-
-
-def _media_filename(video, suffix: str) -> str:
-    """字幕和原视频的文件名：本地视频沿用原文件名，链接视频用标题。"""
-    return f"{video_media_stem(video.title, video.source_name, video.id, is_linked=video.is_linked)}{suffix}"
 
