@@ -8,9 +8,9 @@ dependencies:
   - pip
   - pip:
     - -r requirements.gpu.txt
-    - nvidia-cublas-cu12 
-    - nvidia-cufft-cu12
-    - nvidia-curand-cu12
-    - nvidia-cuda-runtime-cu12
-    - nvidia-cuda-nvrtc-cu12
-    - nvidia-cudnn-cu12
+    - nvidia-cublas-cu12>=12,<13
+    - nvidia-cufft-cu12>=11,<12
+    - nvidia-curand-cu12>=10,<11
+    - nvidia-cuda-runtime-cu12>=12,<13
+    - nvidia-cuda-nvrtc-cu12>=12,<13
+    - nvidia-cudnn-cu12>=9,<10
