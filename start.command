@@ -31,7 +31,7 @@ else
     exit 1
   fi
 
-  ENV_PATH="$("$CONDA_BIN" env list | awk -v name="$ENV_NAME" '$1 == name { print $NF; exit }')"
+  ENV_PATH="$("$CONDA_BIN" env list | awk -v name="$ENV_NAME" '$1 == name { sub(/^[^[:space:]]+[[:space:]]+(\*[[:space:]]+)?/, ""); print; exit }')"
   PYTHON="$ENV_PATH/bin/python"
   if [ -z "$ENV_PATH" ] || [ ! -x "$PYTHON" ]; then
     echo "Conda environment '$ENV_NAME' was not found."
@@ -85,9 +85,9 @@ for input in "${FRONTEND_INPUTS[@]}"; do
 done
 
 export PYTHONPATH="$ROOT/src"
-export HF_HOME="$ROOT/data/huggingface"
+export HF_HOME="$VSUMMARY_DATA/cache/huggingface"
 export HUGGINGFACE_HUB_CACHE="$HF_HOME/hub"
-ARGS=(--host 127.0.0.1 --port "$PORT" --managed-mysql-home "$MYSQL_HOME")
+ARGS=(--host 127.0.0.1 --port "$PORT" --managed-mysql-home "$MYSQL_HOME" --managed-data-root "$VSUMMARY_DATA")
 
 # Keep the server attached to this terminal; Ctrl+C also shuts down private MySQL.
 "$PYTHON" -m backend.local.http.server "${ARGS[@]}" &

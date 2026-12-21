@@ -366,11 +366,11 @@ if (-not $SkipSmokeTest) {
 if (-not $SkipArchive) {
     Write-Host "== Archiving release package =="
     $ZipPath = Join-Path $ResolvedOutputDir "$PackName.zip"
-    $PyArchiveCode = @"
-import os, zipfile
+    $PyArchiveCode = @'
+import os, sys, zipfile
 from pathlib import Path
-pack_root = Path(r'$PackRoot')
-zip_path = Path(r'$ZipPath')
+pack_root = Path(sys.argv[1])
+zip_path = Path(sys.argv[2])
 if zip_path.exists():
     zip_path.unlink()
 count = 0
@@ -386,8 +386,8 @@ with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compressle
 if count == 0:
     raise RuntimeError(f'No files found to archive under {pack_root}')
 print(f'ZIP_FILES={count}')
-"@
-    & $StagedPython -c $PyArchiveCode
+'@
+    & $StagedPython -c $PyArchiveCode $PackRoot $ZipPath
     if ($LASTEXITCODE -ne 0) {
         throw "Zip archiving failed ($LASTEXITCODE)"
     }

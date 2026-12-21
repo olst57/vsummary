@@ -27,12 +27,12 @@ if not defined CONDA_BAT (
     exit /b 1
 )
 
-for /f "tokens=1,*" %%A in ('call "%CONDA_BAT%" env list ^| findstr /R /C:"^[* ]*%ENV_NAME% "') do (
-    if /I "%%A"=="*" (
-        set "ENV_PATH=%%B"
-    ) else if /I "%%A"=="%ENV_NAME%" (
-        set "ENV_PATH=%%B"
-    )
+for /f "tokens=1,*" %%A in ('call "%CONDA_BAT%" env list ^| findstr /R /C:"^%ENV_NAME% "') do (
+    set "ENV_PATH=%%B"
+)
+if defined ENV_PATH (
+    if "%ENV_PATH:~0,1%"=="*" set "ENV_PATH=%ENV_PATH:~1%"
+    for /f "tokens=*" %%P in ("%ENV_PATH%") do set "ENV_PATH=%%P"
 )
 
 if not defined ENV_PATH (

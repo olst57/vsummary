@@ -86,11 +86,11 @@ function Clean-StagingJunk([string]$Dir) {
 }
 
 function New-AddonZip([string]$PythonExe, [string]$StageDir, [string]$ZipPath) {
-    $code = @"
-import os, zipfile
+    $code = @'
+import os, sys, zipfile
 from pathlib import Path
-stage = Path(r'$StageDir')
-zip_path = Path(r'$ZipPath')
+stage = Path(sys.argv[1])
+zip_path = Path(sys.argv[2])
 if zip_path.exists():
     zip_path.unlink()
 count = 0
@@ -106,8 +106,8 @@ with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compressle
 if count == 0:
     raise RuntimeError(f'No files found to archive under {stage}')
 print(f'ADDON_ZIP_FILES={count}')
-"@
-    & $PythonExe -c $code
+'@
+    & $PythonExe -c $code $StageDir $ZipPath
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to archive addon zip: $ZipPath"
     }
@@ -146,13 +146,11 @@ try {
         Write-Host "== Downloading pure-CPU onnxruntime and fastembed wheels (no-deps, binary only) =="
         & $BasePython -m pip install --no-cache-dir --no-deps --only-binary=:all: --target $CpuOrtStage "onnxruntime>=1.20,<1.25"
         if ($LASTEXITCODE -ne 0) {
-            Write-Warning "pip install CPU onnxruntime failed; falling back to BaseRuntime onnxruntime"
-            Copy-TopLevelPackage $BaseSitePackages $CpuOrtStage @("onnxruntime", "onnxruntime-*.dist-info", "onnxruntime_gpu-*.dist-info")
+            throw "Failed to download pure-CPU onnxruntime wheel (exit $LASTEXITCODE); refusing to contaminate CPU addons with BaseRuntime onnxruntime-gpu. Pass -OfflineFromBase explicitly if building offline from a CPU base runtime."
         }
         & $BasePython -m pip install --no-cache-dir --no-deps --only-binary=:all: --target $CpuFastembedStage "fastembed==0.9.1"
         if ($LASTEXITCODE -ne 0) {
-            Write-Warning "pip install fastembed failed; falling back to BaseRuntime fastembed"
-            Copy-TopLevelPackage $BaseSitePackages $CpuFastembedStage @("fastembed", "fastembed-*.dist-info", "fastembed_gpu-*.dist-info")
+            throw "Failed to download pure-CPU fastembed wheel (exit $LASTEXITCODE); refusing to fall back to BaseRuntime fastembed_gpu. Pass -OfflineFromBase explicitly if building offline from a CPU base runtime."
         }
     }
     else {

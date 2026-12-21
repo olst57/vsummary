@@ -23,7 +23,7 @@ theme = "light"
 show_takeaways = true
 
 [debug]
-mode = true
+mode = false
 
 [agent_context]
 window_tokens = 1000000

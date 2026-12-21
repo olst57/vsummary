@@ -88,6 +88,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install frontend dependencies
+        if: steps.check_assets.outputs.skip != 'true'
+        shell: pwsh
+        run: npm --prefix src/frontend ci
+
       - name: Resolve managed MySQL runtime
         if: steps.check_assets.outputs.skip != 'true'
         shell: pwsh
@@ -108,15 +113,31 @@ jobs:
           Write-Host "Using managed MySQL runtime: $mysqlRuntime"
           Add-Content -Path $env:GITHUB_ENV -Value "MYSQL_RUNTIME_SOURCE=$mysqlRuntime"
 
-      - name: Create base conda runtime (GPU + MySQL)
+      - name: Create relocatable base conda runtime (GPU + MySQL)
         if: steps.check_assets.outputs.skip != 'true'
         shell: pwsh
         run: |
+          $rawRuntime = Join-Path $env:RUNNER_TEMP "vsummary-raw-runtime"
+          $packedArchive = Join-Path $env:RUNNER_TEMP "vsummary-base-runtime.tar"
           $baseRuntime = Join-Path $env:RUNNER_TEMP "vsummary-base-runtime"
-          & $env:CONDA_EXE env create --prefix $baseRuntime --file scripts/package/environment.gpu.yml --yes
+          & $env:CONDA_EXE env create --prefix $rawRuntime --file scripts/package/environment.gpu.yml --yes
           if ($LASTEXITCODE -ne 0) { throw "conda env create failed ($LASTEXITCODE)" }
-          & (Join-Path $baseRuntime "python.exe") -m pip install --no-cache-dir --no-deps -r requirements.nodeps.txt
+          & (Join-Path $rawRuntime "python.exe") -m pip install --no-cache-dir --no-deps -r requirements.nodeps.txt
           if ($LASTEXITCODE -ne 0) { throw "pip install --no-deps requirements.nodeps.txt (f2) failed ($LASTEXITCODE)" }
+          & $env:CONDA_EXE install -n base -c conda-forge conda-pack --yes
+          if ($LASTEXITCODE -ne 0) { throw "conda install conda-pack failed ($LASTEXITCODE)" }
+          & (Join-Path (Split-Path $env:CONDA_EXE -Parent) "conda-pack.exe") --prefix $rawRuntime --output $packedArchive --ignore-missing-files --force
+          if ($LASTEXITCODE -ne 0) { throw "conda-pack failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force -Path $baseRuntime | Out-Null
+          tar -xf $packedArchive -C $baseRuntime
+          if ($LASTEXITCODE -ne 0) { throw "tar extract packed runtime failed ($LASTEXITCODE)" }
+          $unpackExe = Join-Path $baseRuntime "Scripts\conda-unpack.exe"
+          if (Test-Path -LiteralPath $unpackExe -PathType Leaf) {
+            & $unpackExe
+            if ($LASTEXITCODE -ne 0) { throw "conda-unpack failed ($LASTEXITCODE)" }
+          }
+          Remove-Item -LiteralPath $packedArchive -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $rawRuntime -Recurse -Force -ErrorAction SilentlyContinue
           & robocopy $env:MYSQL_RUNTIME_SOURCE (Join-Path $baseRuntime "mysql") /E /MT:16 /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "robocopy MySQL runtime failed ($LASTEXITCODE)" }
           Add-Content -Path $env:GITHUB_ENV -Value "BASE_RUNTIME=$baseRuntime"
@@ -132,8 +153,7 @@ jobs:
             -AddonVersion $env:ADDON_VERSION `
             -BaseRuntime $env:BASE_RUNTIME `
             -OutputDir $addonsDir `
-            -BaseUrl $baseUrl `
-            -SkipVerify
+            -BaseUrl $baseUrl
 
       - name: Build Cloud-Lite base package with smoke gate
         if: steps.check_assets.outputs.skip != 'true'

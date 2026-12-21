@@ -385,11 +385,11 @@ payload = {'version': version, 'files': sorted(set(entries))}
         if ($Format -in @("zip", "both")) {
             $ZipPath = Join-Path $ResolvedOutputDir "$BundleName.zip"
             Write-Host "== Archiving $ZipPath =="
-            $ZipCode = @"
-import os, zipfile
+            $ZipCode = @'
+import os, sys, zipfile
 from pathlib import Path
-root = Path(r'$BundleRoot')
-zip_path = Path(r'$ZipPath')
+root = Path(sys.argv[1])
+zip_path = Path(sys.argv[2])
 if zip_path.exists():
     zip_path.unlink()
 prefix = root.name
@@ -406,8 +406,8 @@ with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compressle
 if count == 0:
     raise RuntimeError(f'No files found to archive under {root}')
 print(f'BUNDLE_ZIP_FILES={count}')
-"@
-            & $BundlePython -c $ZipCode
+'@
+            & $BundlePython -c $ZipCode $BundleRoot $ZipPath
             if ($LASTEXITCODE -ne 0) { throw "Failed to create bundle zip archive" }
             $zipItem = Get-Item -LiteralPath $ZipPath
             $zipSha = Get-Sha256 $ZipPath

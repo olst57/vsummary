@@ -22,7 +22,20 @@ jobs:
           choco install mysql --no-progress --yes
           $mysql = Get-ChildItem 'C:\Program Files\MySQL' -Directory | Sort-Object Name -Descending | Select-Object -First 1
           if ($null -eq $mysql) { throw 'MySQL installation was not found.' }
-          python tools/run_backend_tests.py --mysql-home $mysql.FullName tests/backend -q
+          python tools/run_backend_tests.py --mysql-home $mysql.FullName tests/backend tests/test_*.py -q
+
+  desktop-go:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
 
   frontend:
     runs-on: ubuntu-latest
