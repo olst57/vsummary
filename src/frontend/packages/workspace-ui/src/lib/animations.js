@@ -65,18 +65,6 @@ export const fadeUpVariant = {
   },
 };
 
-// Just pure hover scale effects for simpler cards
-export const cardPopVariant = {
-  hover: {
-    scale: 1.01,
-    transition: bouncySpring,
-  },
-  tap: {
-    scale: 0.98,
-    transition: bouncySpring,
-  },
-};
-
 export const popScaleVariant = {
   initial: { opacity: 0, scale: 0.9 },
   animate: {

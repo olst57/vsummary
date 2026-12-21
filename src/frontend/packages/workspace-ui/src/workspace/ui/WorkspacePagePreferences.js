@@ -3,7 +3,7 @@ import { snapPlaybackRate } from "./workspacePlaybackPreferences";
 export const PLAYER_PLAYBACK_RATE_KEY = "video-include.player-playback-rate";
 export const LAYOUT_PERSIST_DEBOUNCE_MS = 250;
 
-export function readPreferenceValue(storage, key) {
+function readPreferenceValue(storage, key) {
   const target = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
   try {
     return target?.getItem?.(key) ?? null;

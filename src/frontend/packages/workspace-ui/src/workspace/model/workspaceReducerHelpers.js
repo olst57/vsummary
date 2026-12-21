@@ -26,7 +26,7 @@ export function buildPlayerSeekRequest(seek, videoId) {
   };
 }
 
-export function hasLoadScope(action) {
+function hasLoadScope(action) {
   return Object.prototype.hasOwnProperty.call(action, "seriesId")
     || Object.prototype.hasOwnProperty.call(action, "videoId")
     || Object.prototype.hasOwnProperty.call(action, "seriesScope");
@@ -331,7 +331,7 @@ export function mergeSettingsKeepingDrafts(currentUi, settings, preserveDrafts) 
   return normalizeUiSettings(merged);
 }
 
-export function mergeUniqueNotices(previousNotices, incomingNotices) {
+function mergeUniqueNotices(previousNotices, incomingNotices) {
   const result = [];
   const seen = new Set();
   for (const list of [previousNotices, incomingNotices]) {

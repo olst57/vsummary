@@ -226,13 +226,6 @@ export function persistChatSessionIdsByScope(chatSessionIdsByScope, chatSessionL
   );
 }
 
-export function getChatSessionIdForScope(chatSessionIdsByScope, scopeKey) {
-  if (!scopeKey) {
-    return null;
-  }
-  return chatSessionIdsByScope?.[scopeKey] ?? scopeKey;
-}
-
 export function setChatSessionIdForScope(chatSessionIdsByScope, scopeKey, sessionId) {
   if (!scopeKey || !sessionId) {
     return { ...(chatSessionIdsByScope ?? {}) };

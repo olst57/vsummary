@@ -4,7 +4,6 @@ import {
   buildChatScopeKey,
   buildVideoGenerationTaskKey,
   createGenerationTaskRecord,
-  createInitialWorkspaceState,
   createLibraryHomeState,
   createMindmapLoadedState,
   createNextChatSessionMeta,
@@ -61,8 +60,6 @@ import {
   setModelDownloadForId,
   syncFasterWhisperModelDownloads,
 } from "./workspaceReducerHelpers";
-
-export { createInitialWorkspaceState };
 
 export function workspaceReducer(state, action) {
   switch (action.type) {

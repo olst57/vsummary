@@ -1,9 +1,33 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["src/main.jsx"],
-  "project": ["src/**/*.{js,jsx}", "../../tests/frontend/**/*.{js,jsx}"],
-  "ignore": ["src/dev/**"],
-  "vitest": {
-    "entry": ["../../tests/frontend/**/*.{test,spec}.{js,jsx}"]
+  "ignoreExportsUsedInFile": true,
+  "paths": {
+    "@src/*": ["./src/*"],
+    "@workspace/*": ["./packages/workspace-ui/src/*"],
+    "@alpha03123/vsummary-workspace-ui": ["./packages/workspace-ui/src/index.jsx"]
+  },
+  "workspaces": {
+    ".": {
+      "entry": [
+        "src/local-features/**/*.test.mjs"
+      ],
+      "project": [
+        "src/**/*.{js,jsx,mjs,css}"
+      ],
+      "ignoreFiles": [
+        "src/testing/renderWorkspace.jsx"
+      ],
+      "ignoreDependencies": [
+        "@testing-library/react"
+      ]
+    },
+    "packages/workspace-ui": {
+      "entry": [
+        "src/index.jsx"
+      ],
+      "project": [
+        "src/**/*.{js,jsx,css}"
+      ]
+    }
   }
 }

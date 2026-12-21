@@ -1,10 +1,5 @@
 const SERIES_FOLDERS_STORAGE_PREFIX = "video-include.series-folders";
 
-export const EMPTY_SERIES_FOLDERS = Object.freeze({
-  folders: [],
-  videoFolderMap: {},
-});
-
 function resolveStorage(storage) {
   if (storage && typeof storage.getItem === "function" && typeof storage.setItem === "function") {
     return storage;

@@ -52,4 +52,3 @@ export const defaultLocalUiSettings = {
   chaoxingInitCourseDelaySeconds: 0.3,
   outputLanguage: "auto",
 };
-export const resetLocalUiSettings=()=>({...defaultLocalUiSettings});
