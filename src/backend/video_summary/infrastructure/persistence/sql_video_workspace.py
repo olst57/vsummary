@@ -308,11 +308,11 @@ class SqlVideoWorkspace:
     def materialize_artifact(self, *, video_id: str, kind: str, filename: str) -> Path | None:
         if not filename or Path(filename).name != filename:
             return None
-        escaped_filename = filename.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        escaped_filename = filename.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         with self._sessions() as session:
             row = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace AND a.blob_key LIKE :suffix ESCAPE '\\'
+                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace AND a.blob_key LIKE :suffix ESCAPE '!'
                 ORDER BY a.created_at DESC LIMIT 1"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id, "suffix": f"%/{escaped_filename}"}).mappings().first()
         if row is None:
             return None
@@ -918,7 +918,7 @@ class SqlVideoWorkspace:
                     continue
         return relinked_count
 
-    def relink_external_video(self, *, series_id: str, video_id: str, source_path: Path) -> None:
+    def relink_external_video(self, *, series_id: str, video_id: str, source_path: Path) -> bool:
         if not source_path.is_absolute() or not source_path.is_file() or source_path.suffix.lower() not in MEDIA_SUFFIXES:
             raise ValueError("Relink source must be an existing absolute media file.")
         with self._sessions() as session:
@@ -946,7 +946,7 @@ class SqlVideoWorkspace:
                 external.source_path = str(source_path)
         if external is not None:
             self._prepare_browser_preview(resolved_video_id, source_path)
-            return
+            return True
         reference = self._commit_media_source(
             resolved_video_id, source_path, storage_mode=storage_mode,
             object_key=f"media/{resolved_video_id}/{new_ulid()}/source{source_path.suffix.lower()}",
@@ -960,16 +960,12 @@ class SqlVideoWorkspace:
             self._blobs.delete(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]))
         if storage_mode == "hardlink":
             self._prepare_browser_preview(resolved_video_id, source_path)
+        return False
 
     def attach_downloaded_file(self, series_id: str, video_id: str, source_path: Path) -> None:
-        self.relink_external_video(series_id=series_id, video_id=video_id, source_path=source_path)
-        # Only unlink the temporary downloaded file if it was copied/committed into managed storage;
-        # when an existing ExternalMediaReference was repointed at source_path, deleting it would destroy the media!
-        with self._sessions() as session:
-            external = session.get(ExternalMediaReference, video_id)
-            if external is not None and external.source_path == str(source_path):
-                return
-        source_path.unlink(missing_ok=True)
+        kept_external_path = self.relink_external_video(series_id=series_id, video_id=video_id, source_path=source_path)
+        if not kept_external_path:
+            source_path.unlink(missing_ok=True)
 
     def get_video_workspace_tools(self, series_id: str, video_id: str) -> VideoWorkspaceToolsDTO | None:
         with self._sessions() as session:

@@ -124,17 +124,23 @@
       const nextVideo = findPlaybackVideo();
       if (nextVideo === video) return;
       events.forEach((event) => video?.removeEventListener(event, publish));
+      video?.removeEventListener("emptied", scheduleRebind);
       video = nextVideo;
       events.forEach((event) => video?.addEventListener(event, publish));
+      video?.addEventListener("emptied", scheduleRebind);
       publish();
     };
-    const observer = new MutationObserver(() => {
-      if (video && video.isConnected && isVisiblePlaybackVideo(video)) {
-        return;
-      }
+    const scheduleRebind = () => {
       if (!cancelScheduledBind) {
         cancelScheduledBind = scheduleFrame(bindVideo);
       }
+    };
+    const observer = new MutationObserver(() => {
+      // Pure DOM connectedness check avoids getBoundingClientRect/getComputedStyle reflow on danmaku churn.
+      if (video && video.isConnected) {
+        return;
+      }
+      scheduleRebind();
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });
     bindVideo();
@@ -146,6 +152,7 @@
       }
       observer.disconnect();
       events.forEach((event) => video?.removeEventListener(event, publish));
+      video?.removeEventListener("emptied", scheduleRebind);
     };
   }
 

@@ -233,3 +233,56 @@ def test_sql_agent_session_store_respects_importlinter_boundary():
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 assert not alias.name.startswith("backend.agent"), f"Forbidden import: {alias.name}"
+
+
+def test_materialize_artifact_uses_ansi_escape_and_escapes_wildcards(tmp_path: Path):
+    from contextlib import contextmanager
+    from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
+
+    captured: list[tuple[str, dict]] = []
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def first(self):
+            return None
+
+    class FakeSession:
+        def execute(self, statement, params=None):
+            captured.append((str(statement), dict(params or {})))
+            return FakeResult()
+
+    @contextmanager
+    def session_factory():
+        yield FakeSession()
+
+    ws = SqlVideoWorkspace.__new__(SqlVideoWorkspace)
+    ws._sessions = session_factory
+    ws._workspace_id = "ws-test"
+    ws._cache_root = tmp_path
+
+    assert ws.materialize_artifact(video_id="v1", kind="frame", filename="a!b_100%.jpg") is None
+    assert len(captured) == 1
+    sql_text, params = captured[0]
+    assert "ESCAPE '!'" in sql_text
+    assert "ESCAPE '\\'" not in sql_text
+    assert params["suffix"] == "%/a!!b!_100!%.jpg"
+
+
+def test_attach_downloaded_file_respects_relink_return_flag(tmp_path: Path):
+    from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
+
+    ws = SqlVideoWorkspace.__new__(SqlVideoWorkspace)
+
+    external_file = tmp_path / "external.mp4"
+    external_file.write_bytes(b"keep-me")
+    with patch.object(ws, "relink_external_video", return_value=True):
+        ws.attach_downloaded_file("s1", "ext-source-id", external_file)
+    assert external_file.exists()
+
+    managed_temp = tmp_path / "temp-download.mp4"
+    managed_temp.write_bytes(b"delete-me")
+    with patch.object(ws, "relink_external_video", return_value=False):
+        ws.attach_downloaded_file("s1", "ext-source-id", managed_temp)
+    assert not managed_temp.exists()

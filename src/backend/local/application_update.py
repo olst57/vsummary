@@ -128,12 +128,9 @@ def schedule_update(*, root: Path, variant: str, container: object) -> int:
             prepare_update = _load_pack_update_preparer(root)
             prepare_update(root, variant=variant)
             with log_path.open("a", encoding="utf-8") as log_file:
-                subprocess.Popen(
+                _spawn_background_process(
                     argv,
                     cwd=root,
-                    close_fds=True,
-                    creationflags=_background_process_flags(),
-                    stdin=subprocess.DEVNULL,
                     stdout=log_file,
                     stderr=subprocess.STDOUT,
                 )
@@ -160,15 +157,43 @@ def _is_pack_installation(root: Path) -> bool:
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
-def _background_process_flags() -> int:
+def _background_process_flags(*, breakaway: bool = True) -> int:
     """让更新器脱离桌面壳的 Job Object 与控制台，避免退出停服时一并被强杀。"""
     if os.name != "nt":
         return 0
-    return (
+    flags = (
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", CREATE_BREAKAWAY_FROM_JOB)
     )
+    if breakaway:
+        flags |= getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", CREATE_BREAKAWAY_FROM_JOB)
+    return flags
+
+
+def _spawn_background_process(argv: list[str], *, cwd: Path, stdout, stderr) -> None:
+    """拉起后台更新器；若当前父 Job Object 不允许 breakaway（WinError 5）则降级重试。"""
+    try:
+        subprocess.Popen(
+            argv,
+            cwd=cwd,
+            close_fds=True,
+            creationflags=_background_process_flags(breakaway=True),
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+        )
+    except PermissionError:
+        if os.name != "nt":
+            raise
+        subprocess.Popen(
+            argv,
+            cwd=cwd,
+            close_fds=True,
+            creationflags=_background_process_flags(breakaway=False),
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+        )
 
 
 def _load_pack_updater(root: Path):

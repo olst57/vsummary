@@ -66,6 +66,36 @@ def test_background_process_flags_break_away_from_desktop_job_on_windows() -> No
         assert not (flags & getattr(subprocess, "DETACHED_PROCESS", 0))
 
 
+def test_spawn_background_process_falls_back_when_breakaway_is_denied(tmp_path: Path) -> None:
+    if os.name != "nt":
+        return
+    seen_flags: list[int] = []
+
+    def fake_popen(_argv, **kwargs):
+        seen_flags.append(kwargs["creationflags"])
+        if kwargs["creationflags"] & application_update.CREATE_BREAKAWAY_FROM_JOB:
+            raise PermissionError(5, "Access is denied")
+        return SimpleNamespace()
+
+    with patch.object(application_update.subprocess, "Popen", side_effect=fake_popen):
+        application_update._spawn_background_process(
+            ["python.exe", "-V"],
+            cwd=tmp_path,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+        )
+    assert len(seen_flags) == 2
+    assert seen_flags[0] & application_update.CREATE_BREAKAWAY_FROM_JOB
+    assert not (seen_flags[1] & application_update.CREATE_BREAKAWAY_FROM_JOB)
+
+    seen_flags.clear()
+    with patch.object(apply_and_restart.subprocess, "Popen", side_effect=fake_popen):
+        apply_and_restart._spawn_background_process(["app.exe"], cwd=tmp_path)
+    assert len(seen_flags) == 2
+    assert seen_flags[0] & apply_and_restart.CREATE_BREAKAWAY_FROM_JOB
+    assert not (seen_flags[1] & apply_and_restart.CREATE_BREAKAWAY_FROM_JOB)
+
+
 def test_has_active_tasks_detects_active_durable_jobs() -> None:
     fake_repo = SimpleNamespace(
         job_statistics=lambda *, workspace_id=None, user_tasks=False: {"running": 1, "queued": 0},

@@ -22,7 +22,8 @@ jobs:
           choco install mysql --no-progress --yes
           $mysql = Get-ChildItem 'C:\Program Files\MySQL' -Directory | Sort-Object Name -Descending | Select-Object -First 1
           if ($null -eq $mysql) { throw 'MySQL installation was not found.' }
-          python tools/run_backend_tests.py --mysql-home $mysql.FullName tests/backend tests/test_*.py -q
+          $rootTests = @(Get-ChildItem tests/test_*.py | ForEach-Object { $_.FullName })
+          python tools/run_backend_tests.py --mysql-home $mysql.FullName tests/backend @rootTests -q
 
   desktop-go:
     runs-on: windows-2022

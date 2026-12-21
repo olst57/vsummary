@@ -173,41 +173,49 @@ def _is_file_unlocked(path: Path) -> bool:
 
 def _restart_pack(root: Path, *, restart_exe: Path | None = None) -> None:
     kind, target = resolve_restart_target(root, restart_exe=restart_exe)
-    if kind == "exe":
-        # Launch the desktop shell directly: no console window flashes and the
-        # updater does not wait for it (DEVNULL on all three streams).
-        subprocess.Popen(
-            [str(target)],
-            cwd=root,
-            close_fds=True,
-            creationflags=_background_process_flags(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return
-    subprocess.Popen(
-        ["cmd.exe", "/c", "start", "", str(target)],
-        cwd=root,
-        close_fds=True,
-        creationflags=_background_process_flags(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    argv = [str(target)] if kind == "exe" else ["cmd.exe", "/c", "start", "", str(target)]
+    _spawn_background_process(argv, cwd=root)
 
 
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
-def _background_process_flags() -> int:
+def _background_process_flags(*, breakaway: bool = True) -> int:
     if os.name != "nt":
         return 0
-    return (
+    flags = (
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", CREATE_BREAKAWAY_FROM_JOB)
     )
+    if breakaway:
+        flags |= getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", CREATE_BREAKAWAY_FROM_JOB)
+    return flags
+
+
+def _spawn_background_process(argv: list[str], *, cwd: Path) -> None:
+    """Launch restarted app detached; retry without BREAKAWAY if caller Job forbids it."""
+    try:
+        subprocess.Popen(
+            argv,
+            cwd=cwd,
+            close_fds=True,
+            creationflags=_background_process_flags(breakaway=True),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except PermissionError:
+        if os.name != "nt":
+            raise
+        subprocess.Popen(
+            argv,
+            cwd=cwd,
+            close_fds=True,
+            creationflags=_background_process_flags(breakaway=False),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
 
 def main() -> int:
