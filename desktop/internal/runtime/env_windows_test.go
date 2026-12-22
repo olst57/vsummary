@@ -137,3 +137,38 @@ func TestMergeEnvOverridesCaseInsensitively(t *testing.T) {
 		t.Fatalf("LOCALAPPDATA appears %d times", count)
 	}
 }
+
+func TestBuildEnvSetsOpenBLASDefaultWithoutOverridingUserValue(t *testing.T) {
+	opts := EnvOptions{
+		BackendRoot:   `D:\repo`,
+		DataRoot:      `D:\repo\.vsummary`,
+		BackendModule: "backend.local.http.server",
+	}
+
+	// Unset in parent env -> defaults to 1 (disables OpenBLAS worker thread pool)
+	// without injecting OMP_NUM_THREADS or MKL_NUM_THREADS.
+	t.Setenv("OPENBLAS_NUM_THREADS", "")
+	_ = os.Unsetenv("OPENBLAS_NUM_THREADS")
+	t.Setenv("OMP_NUM_THREADS", "")
+	_ = os.Unsetenv("OMP_NUM_THREADS")
+	t.Setenv("MKL_NUM_THREADS", "")
+	_ = os.Unsetenv("MKL_NUM_THREADS")
+
+	env := BuildEnv(opts)
+	if got := envValue(env, "OPENBLAS_NUM_THREADS"); got != "1" {
+		t.Fatalf("OPENBLAS_NUM_THREADS = %q, want 1", got)
+	}
+	if got := envValue(env, "OMP_NUM_THREADS"); got != "\x00<missing>" {
+		t.Fatalf("OMP_NUM_THREADS should not be injected, got %q", got)
+	}
+	if got := envValue(env, "MKL_NUM_THREADS"); got != "\x00<missing>" {
+		t.Fatalf("MKL_NUM_THREADS should not be injected, got %q", got)
+	}
+
+	// Explicit user value in parent env must be preserved.
+	t.Setenv("OPENBLAS_NUM_THREADS", "4")
+	envCustom := BuildEnv(opts)
+	if got := envValue(envCustom, "OPENBLAS_NUM_THREADS"); got != "4" {
+		t.Fatalf("OPENBLAS_NUM_THREADS = %q, want user override 4", got)
+	}
+}

@@ -320,6 +320,7 @@ class ManagedLocalMySql:
         if self._process is not None and self._process.poll() is None:
             return
         arguments = [
+            "--no-defaults",
             f"--basedir={self._mysql_home}",
             f"--datadir={self._paths.data_dir}",
             f"--port={port}",
@@ -327,16 +328,22 @@ class ManagedLocalMySql:
             "--skip-name-resolve",
             "--default-time-zone=+00:00",
             "--mysqlx=0",
+            "--skip-log-bin",
+            "--innodb-buffer-pool-size=64M",
+            "--max-connections=64",
+            "--table-open-cache=400",
+            "--temptable-max-ram=64M",
             f"--lc-messages-dir={self._mysql_home / 'share'}",
             f"--log-error={self._paths.error_log_path}",
             f"--pid-file={self._paths.pid_path}",
         ]
+        if os.environ.get("VSUMMARY_DEBUG_DB") != "1":
+            arguments.append("--performance-schema=OFF")
         if sys.platform == "darwin":
             # macOS Unix sockets have short path limits. Keep a private socket
             # directory independent of the (possibly long) workspace path.
             self._socket_directory = tempfile.TemporaryDirectory(prefix="vsummary-mysql-", dir="/tmp")
-            arguments = ["--no-defaults", *arguments,
-                         f"--socket={self._socket_directory.name}/mysql.sock"]
+            arguments.append(f"--socket={self._socket_directory.name}/mysql.sock")
         if init_file is not None:
             arguments.append(f"--init-file={init_file}")
         try:
@@ -384,7 +391,7 @@ class ManagedLocalMySql:
         completed = subprocess.run(
             [
                 str(self._mysqladmin_path()),
-                *(["--no-defaults"] if sys.platform == "darwin" else []),
+                "--no-defaults",
                 "--protocol=TCP",
                 "--host=127.0.0.1",
                 f"--port={port}",
@@ -448,7 +455,7 @@ class ManagedLocalMySql:
         completed = subprocess.run(
             [
                 str(self._mysqld_path()),
-                *(["--no-defaults"] if sys.platform == "darwin" else []),
+                "--no-defaults",
                 f"--basedir={self._mysql_home}",
                 f"--datadir={self._paths.data_dir}",
                 "--initialize-insecure",

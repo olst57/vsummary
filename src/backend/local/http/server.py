@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+
+# Prevent OpenBLAS (pulled in transitively by numpy/lancedb/llama-index) from
+# spawning (CPU_COUNT - 1) background threads and reserving 32 MB per thread.
+# Keep OMP/MKL untouched so optional local ONNX/CTranslate2 plugins stay fast.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 from backend.local.runtime_addons_loader import bootstrap_runtime_addons
 

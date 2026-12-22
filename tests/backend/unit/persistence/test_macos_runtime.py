@@ -122,16 +122,58 @@ class PlatformRuntimeTests(unittest.TestCase):
             self.assertFalse(path.exists())
 
     def test_managed_mysql_enforces_utc_and_disables_x_plugin_on_windows(self):
-        with TemporaryDirectory() as directory, patch.object(sys, "platform", "win32"):
+        with TemporaryDirectory() as directory, patch.object(sys, "platform", "win32"), patch.dict(
+            "os.environ", {}, clear=False
+        ):
+            import os
+
+            os.environ.pop("VSUMMARY_DEBUG_DB", None)
             root = Path(directory)
             runtime = mysql.ManagedLocalMySql(mysql_home=root / "mysql", data_root=root / "data")
             runtime._ensure_directories()
             with patch.object(mysql.subprocess, "Popen") as popen:
                 runtime._start_server(port=33071, init_file=None)
             args = popen.call_args.args[0]
+            self.assertEqual(args[1], "--no-defaults")
             self.assertIn("--default-time-zone=+00:00", args)
             self.assertIn("--mysqlx=0", args)
             self.assertIn("--bind-address=127.0.0.1", args)
+            self.assertIn("--performance-schema=OFF", args)
+            self.assertIn("--skip-log-bin", args)
+            self.assertIn("--innodb-buffer-pool-size=64M", args)
+            self.assertIn("--max-connections=64", args)
+            self.assertIn("--table-open-cache=400", args)
+            self.assertIn("--temptable-max-ram=64M", args)
+            self.assertNotIn("--table-definition-cache=256", args)
+
+            with patch.dict("os.environ", {"VSUMMARY_DEBUG_DB": "1"}), patch.object(
+                mysql.subprocess, "Popen"
+            ) as debug_popen:
+                runtime._start_server(port=33071, init_file=None)
+            debug_args = debug_popen.call_args.args[0]
+            self.assertNotIn("--performance-schema=OFF", debug_args)
+
+    def test_local_server_sets_openblas_default_without_overriding_user_env(self):
+        import os
+        import subprocess
+
+        repo_src = str(Path(__file__).resolve().parents[4] / "src")
+        base_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k.upper() not in {"OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"}
+        }
+        base_env["PYTHONPATH"] = repo_src + (os.pathsep + base_env["PYTHONPATH"] if base_env.get("PYTHONPATH") else "")
+        probe = (
+            "import os, backend.local.http.server; "
+            "print(os.environ.get('OPENBLAS_NUM_THREADS'), os.environ.get('OMP_NUM_THREADS'), os.environ.get('MKL_NUM_THREADS'))"
+        )
+        default_run = subprocess.run([sys.executable, "-c", probe], env=base_env, capture_output=True, text=True, check=True)
+        self.assertEqual(default_run.stdout.strip(), "1 None None")
+
+        custom_env = {**base_env, "OPENBLAS_NUM_THREADS": "4"}
+        custom_run = subprocess.run([sys.executable, "-c", probe], env=custom_env, capture_output=True, text=True, check=True)
+        self.assertEqual(custom_run.stdout.strip(), "4 None None")
 
     def test_database_engine_sets_session_utc_time_zone(self):
         from backend.video_summary.infrastructure.persistence import database

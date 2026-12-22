@@ -386,6 +386,9 @@ func BuildEnv(o EnvOptions) []string {
 		"PYTHONUTF8":                     "1",
 		"PYTHONIOENCODING":               "utf-8:replace",
 	}
+	if _, exists := os.LookupEnv("OPENBLAS_NUM_THREADS"); !exists {
+		overrides["OPENBLAS_NUM_THREADS"] = "1"
+	}
 	overrides["PATH"] = backendPATH(o.BackendRoot)
 	return mergeEnv(os.Environ(), overrides)
 }
