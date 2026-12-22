@@ -68,7 +68,7 @@ export function App({reloadPage:reload=defaultReloadPage}={}){
  return <WorkspaceProvider host={host}>
   <WorkspaceErrorBoundary variant="page">
    {showMotionShowcase?<Suspense fallback={<AppLoading label="正在加载动效预览…"/>}><MotionShowcase/></Suspense>
-    :embedded?<Suspense fallback={<AppLoading label="正在加载视频工作区…"/>}><WorkspaceVideoScopeEmbed/></Suspense>
+    :embedded?<Suspense fallback={<AppLoading label="正在加载视频工作区…"/>}><WorkspaceVideoScopeEmbed Effects={host.EmbedEffects}/></Suspense>
     :<WorkspaceApplication/>}
    {exampleSlug&&!embedded?<WorkspaceErrorBoundary resetKeys={[exampleSlug,examplePageAttempt]} fallback={({error,reset})=><ExampleErrorFallback error={error} onClose={closeExample} onRetry={()=>{setExamplePageAttempt((attempt)=>attempt+1);reset();}} onReload={reload}/>}>
     <Suspense fallback={<ExampleLoading/>}><ExamplePage slug={exampleSlug} onClose={closeExample}/></Suspense>

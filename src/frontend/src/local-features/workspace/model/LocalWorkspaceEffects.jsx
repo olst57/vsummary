@@ -206,7 +206,11 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
             lastLibraryVersion = nextVersion;
             // On startup, avoid duplicating useWorkspaceDataEffects's initial load when library is still null.
             if (libraryChanged && (!isFirstSnapshot || librarySignatureRef.current)) {
-              void run();
+              if (inFlight) {
+                rerunRequested = true;
+              } else {
+                void run();
+              }
             }
           },
           (status) => {

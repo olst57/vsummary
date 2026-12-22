@@ -93,7 +93,11 @@ describe("onSaveAsrSettings", () => {
     expect(updateWorkspaceSettings).toHaveBeenCalledTimes(1);
     expect(updateWorkspaceSettings.mock.calls[0][1]).toEqual({ includeAsrApiKey: true });
     const [load] = workspaceLoads(actions);
-    expect(load.preserveDrafts).toEqual({ openaiApiKey: true });
+    expect(load.preserveDrafts).toEqual({
+      openaiApiKey: true,
+      ragEmbeddingApiKey: true,
+      ragRerankApiKey: true,
+    });
     expect(load.settings.asrApiKey).toBe("");
     expect(load.settings.hasAsrApiKey).toBe(true);
   });
@@ -117,7 +121,11 @@ describe("onSaveAsrSettings", () => {
     expect(loads).toHaveLength(1);
     expect(loads[0].settings.hasAsrApiKey).toBe(true);
     expect(loads[0].settings.asrApiKeyMasked).toBe("new-mask");
-    expect(loads[0].preserveDrafts).toEqual({ openaiApiKey: true });
+    expect(loads[0].preserveDrafts).toEqual({
+      openaiApiKey: true,
+      ragEmbeddingApiKey: true,
+      ragRerankApiKey: true,
+    });
   });
 
   it("does not surface a stale save failure superseded by a newer save", async () => {

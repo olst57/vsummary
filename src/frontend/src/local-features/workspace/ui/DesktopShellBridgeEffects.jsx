@@ -91,6 +91,10 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
     const importRequestIdRef = useRef(0);
     const pendingDropPromiseRef = useRef(null);
     const downloadTimerRef = useRef(null);
+    const dragOverlayTrackerRef = useRef(null);
+    if (!dragOverlayTrackerRef.current) {
+      dragOverlayTrackerRef.current = createDragOverlayTracker();
+    }
     const [importRequest, setImportRequest] = useState(null);
     const [downloadToast, setDownloadToast] = useState(null);
     const [dropOverlayActive, setDropOverlayActive] = useState(false);
@@ -135,7 +139,7 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
       if (typeof window === "undefined") {
         return undefined;
       }
-      const tracker = createDragOverlayTracker();
+      const tracker = dragOverlayTrackerRef.current;
       const sync = () => setDropOverlayActive(tracker.isActive());
       // WebView2/Chromium are inconsistent about `relatedTarget` on dragleave;
       // a pointer outside the viewport is a reliable second signal.
@@ -204,6 +208,8 @@ export function createDesktopShellBridgeEffects({ api, actionsRef, desktopBridge
       // Shared by live drops and the cold-start pull below, so both paths
       // inspect the paths, open the modal and prefill it identically.
       const handleFileDrop = async (payload) => {
+        dragOverlayTrackerRef.current?.drop();
+        setDropOverlayActive(false);
         const mediaPaths = filterSupportedMediaPaths(payload?.paths);
         if (!mediaPaths.length) {
           if (!disposed) {

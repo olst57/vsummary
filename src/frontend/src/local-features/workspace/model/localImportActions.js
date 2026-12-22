@@ -93,6 +93,7 @@ export function createLocalImportActions({ state, dispatch, api, coreApi, conten
   }
 
   async function onImportChaoxingCourse(courseKey, onProgress = null, options = {}) {
+    let cancelledByUser = false;
     try {
       const task = await localWorkspaceApi.importChaoxingCourse(courseKey);
       if (!task.jobId) {
@@ -100,27 +101,51 @@ export function createLocalImportActions({ state, dispatch, api, coreApi, conten
       }
       options.onTaskStarted?.(task);
       return await new Promise((resolve, reject) => {
+        let settled = false;
         let unsubscribe = null;
+        const stopListening = () => {
+          const fn = unsubscribe;
+          unsubscribe = null;
+          fn?.();
+        };
         unsubscribe = subscribeDurableJobProgress(task.jobId, async (snapshot) => {
+          if (settled) {
+            return;
+          }
           onProgress?.(snapshot);
           if (snapshot.status === "completed") {
-            unsubscribe?.();
-            const library = await reloadWorkspaceLibrary();
-            const importedSeries = library?.series?.find((series) => series.id === task.seriesId);
-            resolve(importedSeries ?? { title: "超星课程", videos: [] });
+            settled = true;
+            stopListening();
+            try {
+              const library = await reloadWorkspaceLibrary();
+              const importedSeries = library?.series?.find((series) => series.id === task.seriesId);
+              resolve(importedSeries ?? { title: "超星课程", videos: [] });
+            } catch (error) {
+              reject(error);
+            }
+            return;
           }
           if (snapshot.status === "failed") {
-            unsubscribe?.();
+            settled = true;
+            stopListening();
             reject(new Error(snapshot.error || "导入超星课程失败"));
+            return;
           }
           if (snapshot.status === "cancelled") {
-            unsubscribe?.();
+            settled = true;
+            cancelledByUser = true;
+            stopListening();
             reject(new Error(snapshot.detail || "超星课程导入已取消"));
           }
         });
+        if (settled) {
+          stopListening();
+        }
       });
     } catch (error) {
-      dispatch({ type: "load_failed", message: error instanceof Error ? error.message : "导入超星课程失败" });
+      if (!cancelledByUser) {
+        dispatch({ type: "load_failed", message: error instanceof Error ? error.message : "导入超星课程失败" });
+      }
       throw error;
     }
   }

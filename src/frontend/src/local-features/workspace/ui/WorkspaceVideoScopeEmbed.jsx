@@ -8,6 +8,13 @@ import { ChatDrawer } from "@alpha03123/vsummary-workspace-ui";
 import { WorkspaceGenerationOverlay } from "@alpha03123/vsummary-workspace-ui";
 import { isBilibiliInboxSeries } from "@alpha03123/vsummary-workspace-ui";
 
+function normalizeBvid(value) {
+  if (typeof value !== "string" || !value) {
+    return "";
+  }
+  return /^bv/i.test(value) ? `BV${value.slice(2)}` : value;
+}
+
 function parseBilibiliTarget(sourceUrl, tabId = null) {
   if (!sourceUrl) {
     return null;
@@ -18,13 +25,15 @@ function parseBilibiliTarget(sourceUrl, tabId = null) {
     if (!match) {
       return { sourceUrl, bvid: null, page: null };
     }
+    const normalizedBvid = normalizeBvid(match[1]);
     const parsedPage = Number.parseInt(parsed.searchParams.get("p") ?? "1", 10);
+    const page = Number.isSafeInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
     return {
       sourceUrl,
-      bvid: match[1],
-      page: Number.isSafeInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+      bvid: normalizedBvid,
+      page,
       tabId,
-      key: `${match[1]}:${Number.isSafeInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1}`,
+      key: `${normalizedBvid}:${page}`,
     };
   } catch {
     return null;
@@ -71,7 +80,7 @@ export function isVideoScopeMessage(event, rememberedParentOrigin = null) {
   return !expectedOrigin || origin === expectedOrigin;
 }
 
-export function WorkspaceVideoScopeEmbed() {
+export function WorkspaceVideoScopeEmbed({ Effects = null } = {}) {
   const controller = useWorkspaceController();
   const page = buildWorkspacePageModel(controller);
   const [target, setTarget] = useState(getInitialBilibiliTarget);
@@ -88,6 +97,8 @@ export function WorkspaceVideoScopeEmbed() {
   const requestedTargetKeyRef = useRef(null);
   const selectedTargetKeyRef = useRef(null);
   const [error, setError] = useState(null);
+  const [resolvedTarget, setResolvedTarget] = useState(null);
+  const attemptedTargetKeyRef = useRef(null);
   const [seekError, setSeekError] = useState(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatDraft, setChatDraft] = useState("");
@@ -173,15 +184,38 @@ export function WorkspaceVideoScopeEmbed() {
   const library = controller.state.library;
 
   useEffect(() => {
+    setError(null);
+    setResolvedTarget(null);
+    attemptedTargetKeyRef.current = null;
+  }, [targetKey, target?.tabId]);
+
+  useEffect(() => {
     if (!targetKey || !targetBvid || !library || error?.key === targetKey) {
       return;
     }
     const inbox = library.series?.find(isBilibiliInboxSeries);
-    const video = inbox?.videos.find((item) => item.sourceId === targetBvid && item.itemIndex === targetPage);
+    const resolvedId = resolvedTarget?.key === targetKey ? resolvedTarget.videoId : null;
+    const video = inbox?.videos.find(
+      (item) =>
+        (resolvedId && item.id === resolvedId) ||
+        (normalizeBvid(item.sourceId) === targetBvid && item.itemIndex === targetPage),
+    );
     if (!video) {
-      if (requestedTargetKeyRef.current !== targetKey) {
+      if (requestedTargetKeyRef.current !== targetKey && attemptedTargetKeyRef.current !== targetKey) {
         requestedTargetKeyRef.current = targetKey;
+        attemptedTargetKeyRef.current = targetKey;
         controllerRef.current.onResolveBilibiliInboxVideo(targetSourceUrl)
+          .then((rawVideo) => {
+            const videoId = rawVideo?.id ?? null;
+            if (videoId) {
+              setResolvedTarget({ key: targetKey, videoId });
+            } else {
+              setError({
+                key: targetKey,
+                message: "未能定位当前 Bilibili 视频，请刷新页面后重试。",
+              });
+            }
+          })
           .catch((resolveError) => {
             setError({
               key: targetKey,
@@ -201,19 +235,48 @@ export function WorkspaceVideoScopeEmbed() {
       selectedTargetKeyRef.current = targetKey;
       controllerRef.current.onSelectVideo(inbox.id, video.id);
     }
-  }, [error?.key, library, targetBvid, targetKey, targetPage, targetSourceUrl]);
+  }, [error?.key, library, resolvedTarget?.key, resolvedTarget?.videoId, targetBvid, targetKey, targetPage, targetSourceUrl]);
+
+  const effectsNode = Effects ? <Effects state={controller.state} dispatch={controller.dispatch} /> : null;
 
   if (error && error.key === target?.key) {
-    return <WorkspaceStateBlock eyebrow="VSummary" title="无法打开视频工作区" description={error.message} dashed />;
+    return (
+      <>
+        {effectsNode}
+        <WorkspaceStateBlock
+          eyebrow="VSummary"
+          title="无法打开视频工作区"
+          description={error.message}
+          dashed
+          actionLabel="重试"
+          onAction={() => {
+            attemptedTargetKeyRef.current = null;
+            setResolvedTarget(null);
+            setError(null);
+          }}
+        />
+      </>
+    );
   }
   if (!target || !target.bvid) {
-    return <WorkspaceStateBlock eyebrow="VSummary" title="当前页面不支持" description="请在 Bilibili 视频播放页打开此侧边栏。" dashed />;
+    return (
+      <>
+        {effectsNode}
+        <WorkspaceStateBlock eyebrow="VSummary" title="当前页面不支持" description="请在 Bilibili 视频播放页打开此侧边栏。" dashed />
+      </>
+    );
   }
   const selectedVideoMatchesTarget =
-    page.shell.selectedVideo?.sourceId === target.bvid &&
-    page.shell.selectedVideo?.itemIndex === target.page;
+    (resolvedTarget?.key === target.key && resolvedTarget.videoId && page.shell.selectedVideo?.id === resolvedTarget.videoId) ||
+    (normalizeBvid(page.shell.selectedVideo?.sourceId) === target.bvid &&
+      page.shell.selectedVideo?.itemIndex === target.page);
   if (!page.shell.activeSeries || !selectedVideoMatchesTarget || page.shell.selectedContextType !== "video") {
-    return <WorkspaceStateBlock eyebrow="VSummary" title="正在打开视频工作区" description="正在定位当前 Bilibili 视频。" loading />;
+    return (
+      <>
+        {effectsNode}
+        <WorkspaceStateBlock eyebrow="VSummary" title="正在打开视频工作区" description="正在定位当前 Bilibili 视频。" loading />
+      </>
+    );
   }
 
   const chatPanelProps = {
@@ -249,7 +312,9 @@ export function WorkspaceVideoScopeEmbed() {
   const playbackTime = playback?.key === target.key && playback?.tabId === target.tabId ? playback.seconds : null;
 
   return (
-    <div className="relative h-screen">
+    <>
+      {effectsNode}
+      <div className="relative h-screen">
       {seekError || playbackError ? (
         <div className="absolute inset-x-4 top-4 z-20 rounded border border-danger-border bg-danger-subtle px-3 py-2 text-sm text-danger shadow-sm" role="alert">
           {seekError || playbackError}
@@ -299,6 +364,7 @@ export function WorkspaceVideoScopeEmbed() {
         fullWidth
         {...chatPanelProps}
       />
-    </div>
+      </div>
+    </>
   );
 }

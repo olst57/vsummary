@@ -15,6 +15,7 @@ export function SetupTab({
   ragModels = [],
   downloadingRagModelKey = null,
   onChangeSetting,
+  onChangeSettings,
   onTestProviderConnection,
   onTestAsrConnection,
   onTestRagEmbeddingConnection,
@@ -77,6 +78,16 @@ export function SetupTab({
   const goToItem = (item) => {
     const target = targetForHealthItem(item, { ui, runtimeCapabilities });
     onNavigate(target.tab, target.section);
+  };
+
+  const applySettingsPatch = (patch) => {
+    if (typeof onChangeSettings === "function") {
+      onChangeSettings(patch);
+      return;
+    }
+    for (const [key, value] of Object.entries(patch)) {
+      onChangeSetting?.(key, value);
+    }
   };
 
   const runLlmQuickTest = async () => {
@@ -258,8 +269,10 @@ export function SetupTab({
             type="button"
             aria-pressed={cloudPresetActive}
             onClick={() => {
-              onChangeSetting("asrProvider", "aliyun_bailian");
-              onChangeSetting("ragEmbeddingProvider", "openai_compatible");
+              applySettingsPatch({
+                asrProvider: "aliyun_bailian",
+                ragEmbeddingProvider: "openai_compatible",
+              });
             }}
             className={`rounded-2xl border p-3.5 text-left transition-colors ${
               cloudPresetActive
@@ -283,9 +296,11 @@ export function SetupTab({
             aria-pressed={hybridPresetActive}
             disabled={!fastembedAvailable}
             onClick={() => {
-              onChangeSetting("asrProvider", "aliyun_bailian");
-              onChangeSetting("ragEmbeddingProvider", "fastembed");
-              onChangeSetting("ragEmbeddingDevice", "cpu");
+              applySettingsPatch({
+                asrProvider: "aliyun_bailian",
+                ragEmbeddingProvider: "fastembed",
+                ragEmbeddingDevice: "cpu",
+              });
             }}
             className={`rounded-2xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
               hybridPresetActive
@@ -311,8 +326,10 @@ export function SetupTab({
             aria-pressed={localPresetActive}
             disabled={!fasterWhisperAvailable || !fastembedAvailable}
             onClick={() => {
-              onChangeSetting("asrProvider", "faster_whisper");
-              onChangeSetting("ragEmbeddingProvider", "fastembed");
+              applySettingsPatch({
+                asrProvider: "faster_whisper",
+                ragEmbeddingProvider: "fastembed",
+              });
             }}
             className={`rounded-2xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
               localPresetActive

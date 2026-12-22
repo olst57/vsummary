@@ -113,6 +113,18 @@ async function updateWorkspaceSettings(
   settings,
   { includeAsrApiKey = false, includeRagEmbeddingApiKey = false, includeRagRerankApiKey = false } = {},
 ) {
+  const hasAsrBaseUrl = typeof settings.asrBaseUrl === "string";
+  const hasRagEmbeddingProvider =
+    typeof settings.ragEmbeddingProvider === "string" && settings.ragEmbeddingProvider.trim() !== "";
+  const hasRagEmbeddingEndpoint = typeof settings.ragEmbeddingEndpoint === "string";
+  const hasRagEmbeddingModel = typeof settings.ragEmbeddingModel === "string";
+  const hasRagEmbeddingDimensions =
+    Object.prototype.hasOwnProperty.call(settings, "ragEmbeddingDimensions")
+    && settings.ragEmbeddingDimensions !== undefined;
+  const hasRagRerankProvider =
+    typeof settings.ragRerankProvider === "string" && settings.ragRerankProvider.trim() !== "";
+  const hasRagRerankEndpoint = typeof settings.ragRerankEndpoint === "string";
+  const hasRagRerankModel = typeof settings.ragRerankModel === "string";
   const parsedDimensions =
     typeof settings.ragEmbeddingDimensions === "number" && Number.isInteger(settings.ragEmbeddingDimensions) && settings.ragEmbeddingDimensions > 0
       ? settings.ragEmbeddingDimensions
@@ -130,15 +142,15 @@ async function updateWorkspaceSettings(
       asr_model_quality: settings.asrModelQuality,
       transcription_mode: settings.transcriptionMode,
       asr_cloud_model: settings.asrCloudModel,
-      asr_base_url: settings.asrBaseUrl,
+      ...(hasAsrBaseUrl ? { asr_base_url: settings.asrBaseUrl } : {}),
       // Only the explicit 保存 action may write the secret. Implicit saves
       // (theme changes, model-download completion, base-URL blur) must send
       // null so a half-typed draft can never overwrite the stored key.
       asr_api_key: includeAsrApiKey && settings.asrApiKey && settings.asrApiKey.trim() ? settings.asrApiKey : null,
-      rag_embedding_provider: settings.ragEmbeddingProvider ?? "fastembed",
-      rag_embedding_endpoint: settings.ragEmbeddingEndpoint ?? "",
-      rag_embedding_model: settings.ragEmbeddingModel ?? "BAAI/bge-small-zh-v1.5",
-      rag_embedding_dimensions: parsedDimensions,
+      ...(hasRagEmbeddingProvider ? { rag_embedding_provider: settings.ragEmbeddingProvider } : {}),
+      ...(hasRagEmbeddingEndpoint ? { rag_embedding_endpoint: settings.ragEmbeddingEndpoint } : {}),
+      ...(hasRagEmbeddingModel ? { rag_embedding_model: settings.ragEmbeddingModel } : {}),
+      ...(hasRagEmbeddingProvider && hasRagEmbeddingDimensions ? { rag_embedding_dimensions: parsedDimensions } : {}),
       rag_embedding_api_key:
         includeRagEmbeddingApiKey && settings.ragEmbeddingApiKey && settings.ragEmbeddingApiKey.trim()
           ? settings.ragEmbeddingApiKey
@@ -146,9 +158,9 @@ async function updateWorkspaceSettings(
       rag_embedding_device: settings.ragEmbeddingDevice,
       rag_max_hits: settings.ragMaxHits,
       rag_rerank_enabled: settings.ragRerankEnabled,
-      rag_rerank_provider: settings.ragRerankProvider ?? "fastembed",
-      rag_rerank_endpoint: settings.ragRerankEndpoint ?? "",
-      rag_rerank_model: settings.ragRerankModel ?? "",
+      ...(hasRagRerankProvider ? { rag_rerank_provider: settings.ragRerankProvider } : {}),
+      ...(hasRagRerankEndpoint ? { rag_rerank_endpoint: settings.ragRerankEndpoint } : {}),
+      ...(hasRagRerankModel ? { rag_rerank_model: settings.ragRerankModel } : {}),
       rag_rerank_api_key:
         includeRagRerankApiKey && settings.ragRerankApiKey && settings.ragRerankApiKey.trim()
           ? settings.ragRerankApiKey

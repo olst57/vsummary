@@ -16,6 +16,8 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
   const unsupportedDescription = documentRef.querySelector("#unsupported-description");
   let activeContext = null;
   let workspaceLoaded = false;
+  let workspaceReady = false;
+  let workspaceLoading = false;
   let playbackConnection = null;
 
   function disconnectPlayback() {
@@ -82,6 +84,9 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
     unsupportedDescription.textContent = message;
     workspace.hidden = true;
     unsupported.hidden = false;
+    if (!workspaceReady) {
+      workspaceLoading = false;
+    }
   }
 
   function postToWorkspace(message) {
@@ -90,15 +95,24 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
     }
   }
 
+  function loadWorkspace() {
+    const target = new URL(APP_BASE);
+    target.searchParams.set("embed", "video-scope");
+    target.searchParams.set("series", SERIES_ID);
+    workspaceLoaded = true;
+    workspaceReady = false;
+    workspaceLoading = true;
+    workspace.src = target.toString();
+  }
+
   function showVideoScope() {
     unsupported.hidden = true;
     workspace.hidden = false;
-    if (!workspaceLoaded) {
-      const target = new URL(APP_BASE);
-      target.searchParams.set("embed", "video-scope");
-      target.searchParams.set("series", SERIES_ID);
-      workspace.src = target.toString();
-      workspaceLoaded = true;
+    if (!workspaceLoaded || (!workspaceReady && !workspaceLoading)) {
+      loadWorkspace();
+      return;
+    }
+    if (!workspaceReady) {
       return;
     }
     postToWorkspace({ type: "vsummary:set-video-context", context: activeContext });
@@ -164,6 +178,8 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
       return;
     }
     if (event.data?.type === "vsummary:video-scope-ready") {
+      workspaceReady = true;
+      workspaceLoading = false;
       postToWorkspace({ type: "vsummary:set-video-context", context: activeContext });
       const hasMatchingConnection = Boolean(
         activeContext
@@ -198,6 +214,11 @@ export function createSidePanelController({ chromeApi, documentRef, windowRef, w
   }
 
   async function start() {
+    const handleWorkspaceLoadSettled = () => {
+      workspaceLoading = false;
+    };
+    workspace.addEventListener?.("load", handleWorkspaceLoadSettled);
+    workspace.addEventListener?.("error", handleWorkspaceLoadSettled);
     windowRef.addEventListener("message", handleWorkspaceMessage);
     chromeApi.storage.onChanged.addListener(handleStorageChange);
     chromeApi.tabs.onUpdated.addListener((tabId, changeInfo) => {

@@ -5,20 +5,27 @@ import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "./modelDownloadMessages";
 import {normalizeUiSettings} from "./localUiNormalizer";
 
 const PROVIDER_TEXT_SETTING_KEYS = new Set(["openaiBaseUrl", "openaiModel", "hfEndpoint"]);
+const PROVIDER_PERSIST_KEYS = new Set(["llmProvider", "openaiBaseUrl", "openaiModel", "hfEndpoint"]);
 // `asrCloudModel` is a select: it has no blur event, so it must persist through
 // the generic save path. `asrBaseUrl` is a text field whose blur/Enter owns the
 // save, so typing there stays local until then.
 const ASR_TEXT_SETTING_KEYS = new Set(["asrBaseUrl"]);
 // Cloud RAG fields are edited as drafts and persisted atomically via explicit
 // 保存 (onSaveRagSettings) so half-filled endpoints/keys never fail mid-typing.
-const RAG_DRAFT_SETTING_KEYS = new Set([
+const RAG_EMBEDDING_DRAFT_KEYS = new Set([
   "ragEmbeddingEndpoint",
   "ragEmbeddingModel",
   "ragEmbeddingDimensions",
   "ragEmbeddingApiKey",
+]);
+const RAG_RERANK_DRAFT_KEYS = new Set([
   "ragRerankEndpoint",
   "ragRerankModel",
   "ragRerankApiKey",
+]);
+const RAG_DRAFT_SETTING_KEYS = new Set([
+  ...RAG_EMBEDDING_DRAFT_KEYS,
+  ...RAG_RERANK_DRAFT_KEYS,
 ]);
 const DEBOUNCED_WORKSPACE_SETTING_KEYS = new Set([
   "talkCustomPrompt",
@@ -34,8 +41,122 @@ const DOWNLOAD_FAILURE_VISIBLE_MS = 4000;
 const HUGGINGFACE_OFFICIAL_ENDPOINT = "https://huggingface.co";
 
 let pendingSettingsSaveTimer = null;
+let pendingDebouncedPatch = null;
 let workspaceSettingsSaveSeq = 0;
 let providerSettingsSaveSeq = 0;
+
+function cancelPendingSettingsSaveTimer() {
+  if (pendingSettingsSaveTimer != null) {
+    window.clearTimeout(pendingSettingsSaveTimer);
+    pendingSettingsSaveTimer = null;
+  }
+  pendingDebouncedPatch = null;
+}
+
+function hasPersistedCloudEmbeddingConfig(ui) {
+  return Boolean(
+    isSaveableOpenaiBaseUrl(ui?.ragEmbeddingEndpoint)
+    && typeof ui?.ragEmbeddingModel === "string"
+    && ui.ragEmbeddingModel.trim()
+    && ui?.hasRagEmbeddingApiKey === true,
+  );
+}
+
+function hasPersistedCloudRerankConfig(ui) {
+  return Boolean(
+    isSaveableOpenaiBaseUrl(ui?.ragRerankEndpoint)
+    && typeof ui?.ragRerankModel === "string"
+    && ui.ragRerankModel.trim()
+    && ui?.hasRagRerankApiKey === true,
+  );
+}
+
+function buildWorkspaceSettingsPayload(
+  ui,
+  {
+    includeRagEmbedding = false,
+    includeRagEmbeddingDetails = false,
+    includeRagRerank = false,
+    includeRagRerankDetails = false,
+    includeRagRerankEnabled = true,
+    includeAsrBaseUrl = false,
+  } = {},
+) {
+  const payload = { ...ui };
+  if (!includeRagEmbedding) {
+    delete payload.ragEmbeddingProvider;
+    delete payload.ragEmbeddingEndpoint;
+    delete payload.ragEmbeddingModel;
+    delete payload.ragEmbeddingDimensions;
+  } else if (!includeRagEmbeddingDetails) {
+    delete payload.ragEmbeddingEndpoint;
+    delete payload.ragEmbeddingModel;
+    delete payload.ragEmbeddingDimensions;
+  }
+  if (!includeRagRerank) {
+    delete payload.ragRerankProvider;
+    delete payload.ragRerankEndpoint;
+    delete payload.ragRerankModel;
+  } else if (!includeRagRerankDetails) {
+    delete payload.ragRerankEndpoint;
+    delete payload.ragRerankModel;
+  }
+  if (!includeRagRerankEnabled) {
+    payload.ragRerankEnabled = false;
+  }
+  if (!includeAsrBaseUrl) {
+    if (!payload.asrBaseUrl || !isSaveableOpenaiBaseUrl(payload.asrBaseUrl)) {
+      delete payload.asrBaseUrl;
+    }
+  }
+  return payload;
+}
+
+function mergePersistedSettingsPreservingOmitted(
+  latestUi,
+  targetUi,
+  savedSettings,
+  {
+    omittedRagEmbedding = false,
+    omittedRagEmbeddingDetails = false,
+    omittedRagRerank = false,
+    omittedRagRerankDetails = false,
+    omittedRagRerankEnabled = false,
+    omittedAsrBaseUrl = false,
+  } = {},
+) {
+  const merged = {
+    ...targetUi,
+    ...(savedSettings && typeof savedSettings === "object" ? savedSettings : {}),
+  };
+  const restoreIfDefined = (key) => {
+    if (latestUi && latestUi[key] !== undefined) {
+      merged[key] = latestUi[key];
+    }
+  };
+  if (omittedRagEmbedding) {
+    restoreIfDefined("ragEmbeddingProvider");
+  }
+  if (omittedRagEmbedding || omittedRagEmbeddingDetails) {
+    restoreIfDefined("ragEmbeddingEndpoint");
+    restoreIfDefined("ragEmbeddingModel");
+    restoreIfDefined("ragEmbeddingDimensions");
+  }
+  if (omittedRagRerank) {
+    restoreIfDefined("ragRerankProvider");
+  }
+  if (omittedRagRerank || omittedRagRerankDetails) {
+    restoreIfDefined("ragRerankEndpoint");
+    restoreIfDefined("ragRerankModel");
+  }
+  if (omittedRagRerankEnabled) {
+    restoreIfDefined("ragRerankEnabled");
+  }
+  if (omittedAsrBaseUrl) {
+    restoreIfDefined("asrBaseUrl");
+  }
+  return merged;
+}
 
 function isCompletedDownloadStatus(payload) {
   return payload?.status === "completed" || payload?.downloaded === true;
@@ -62,11 +183,17 @@ function scheduleFailureClear(dispatch, action) {
   window.setTimeout(() => dispatch(action), DOWNLOAD_FAILURE_VISIBLE_MS);
 }
 
-export function createWorkspaceSettingsActions({ state, dispatch, api, coreApi }) {
+export function createWorkspaceSettingsActions({ state, dispatch, api, coreApi, uiRef = null, stateRef = null }) {
 const {cancelRagModelDownload,cancelFasterWhisperModelDownload,discoverProviderModels,downloadFasterWhisperModel,downloadRagModel,loadApplicationUpdateStatus,loadAsrApiKey,loadRagEmbeddingApiKey,loadRagRerankApiKey,loadFasterWhisperModels,loadOpenaiApiKey,loadRagModels,loadWorkspaceSettings,loadRuntimeAddons,installRuntimeAddon,cancelRuntimeAddonInstall,uninstallRuntimeAddon,subscribeRuntimeAddonProgress,restartDesktopBackend,testAsrSettings,testRagEmbeddingSettings,testRagRerankSettings,testProviderSettings,updateProviderSettings,updateWorkspaceSettings,scheduleApplicationUpdate,selectLegacyMigrationSource,inspectLegacyMigration,createLegacyMigrationRun,startLegacyMigrationRun,loadLegacyMigrationRun,loadLatestLegacyMigrationRun,cancelLegacyMigrationRun}=api;
 const {subscribeDurableJobProgress}=coreApi;
 const resetUiSettings=()=>({...defaultLocalUiSettings});
-  const currentAsrProvider = () => state.ui.asrProvider || "faster_whisper";
+  const latestUiRef = uiRef ?? { current: state.ui };
+  latestUiRef.current = state.ui;
+  const latestStateRef = stateRef ?? { current: state };
+  latestStateRef.current = state;
+  const getLatestUi = () => latestUiRef.current ?? state.ui;
+  const getLatestState = () => latestStateRef.current ?? state;
+  const currentAsrProvider = () => getLatestUi().asrProvider || "faster_whisper";
 
   function onToggleSettingsPanel() {
     dispatch({ type: "settings_panel_toggled" });
@@ -166,73 +293,152 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     dispatch({ type: "provider_usage_range_changed", range });
   }
 
-  async function onChangeSetting(key, value) {
+  function isDraftOnlyEntry(key, value, candidateUi, patchKeys) {
     if (
       PROVIDER_TEXT_SETTING_KEYS.has(key)
       || ASR_TEXT_SETTING_KEYS.has(key)
       || RAG_DRAFT_SETTING_KEYS.has(key)
+      || key === "openaiApiKey"
+      || key === "asrApiKey"
     ) {
-      dispatch({ type: "workspace_setting_edited", key, value });
-      return;
+      return true;
     }
-
-    // Switching RAG provider to cloud API before filling endpoint/model/key stays
-    // as a local draft until the user clicks 保存, avoiding premature 400 errors.
     if (key === "ragEmbeddingProvider" && value === "openai_compatible") {
-      const hasSavedCloudEmbedding = Boolean(
-        state.ui.ragEmbeddingEndpoint?.trim()
-        && state.ui.ragEmbeddingModel?.trim()
-        && (state.ui.hasRagEmbeddingApiKey || state.ui.ragEmbeddingApiKey?.trim()),
-      );
-      if (!hasSavedCloudEmbedding) {
-        dispatch({ type: "workspace_setting_edited", key, value });
-        return;
-      }
+      const patchHasEmbeddingDraft = [...patchKeys].some((patchKey) => RAG_EMBEDDING_DRAFT_KEYS.has(patchKey));
+      return patchHasEmbeddingDraft || !hasPersistedCloudEmbeddingConfig(candidateUi);
     }
     if (key === "ragRerankProvider" && value === "api") {
-      const hasSavedCloudRerank = Boolean(
-        state.ui.ragRerankEndpoint?.trim()
-        && state.ui.ragRerankModel?.trim()
-        && (state.ui.hasRagRerankApiKey || state.ui.ragRerankApiKey?.trim()),
-      );
-      if (!hasSavedCloudRerank) {
-        dispatch({ type: "workspace_setting_edited", key, value });
-        return;
-      }
+      const patchHasRerankDraft = [...patchKeys].some((patchKey) => RAG_RERANK_DRAFT_KEYS.has(patchKey));
+      return patchHasRerankDraft || !hasPersistedCloudRerankConfig(candidateUi);
     }
-    if (key === "ragRerankEnabled" && value === true && state.ui.ragRerankProvider === "api") {
-      const hasSavedCloudRerank = Boolean(
-        state.ui.ragRerankEndpoint?.trim()
-        && state.ui.ragRerankModel?.trim()
-        && (state.ui.hasRagRerankApiKey || state.ui.ragRerankApiKey?.trim()),
-      );
-      if (!hasSavedCloudRerank) {
-        dispatch({ type: "workspace_setting_edited", key, value });
-        return;
-      }
+    if (key === "ragRerankEnabled" && value === true && candidateUi.ragRerankProvider === "api") {
+      const patchHasRerankDraft = [...patchKeys].some((patchKey) => RAG_RERANK_DRAFT_KEYS.has(patchKey));
+      return patchHasRerankDraft || !hasPersistedCloudRerankConfig(candidateUi);
     }
+    return false;
+  }
 
-    if (key === "asrProvider" && value === "faster_whisper" && state.ui.runtimeCapabilities?.fasterWhisperAvailable === false) {
-      dispatch({ type: "load_failed", message: state.ui.runtimeCapabilities.unavailableReason });
-      return;
-    }
-    if (key === "ragEmbeddingDevice" && value === "gpu" && state.ui.runtimeCapabilities?.gpuEmbeddingAvailable === false) {
-      dispatch({ type: "load_failed", message: state.ui.runtimeCapabilities.unavailableReason });
-      return;
-    }
-
-    let nextUi = normalizeUiSettings({
-      ...state.ui,
-      [key]: value,
+  async function persistWorkspaceSettings(targetUi, reloadAsrModels, changedKeys = new Set()) {
+    const includeRagEmbedding =
+      changedKeys.has("ragEmbeddingProvider")
+      && (
+        targetUi.ragEmbeddingProvider === "fastembed"
+        || hasPersistedCloudEmbeddingConfig(targetUi)
+      );
+    const includeRagRerank =
+      changedKeys.has("ragRerankProvider")
+      && (
+        targetUi.ragRerankProvider === "fastembed"
+        || hasPersistedCloudRerankConfig(targetUi)
+      );
+    const hasIncompleteCloudRerank =
+      targetUi.ragRerankProvider === "api" && !hasPersistedCloudRerankConfig(targetUi);
+    const includeRagRerankEnabled = !hasIncompleteCloudRerank;
+    const payload = buildWorkspaceSettingsPayload(targetUi, {
+      includeRagEmbedding,
+      includeRagEmbeddingDetails: false,
+      includeRagRerank,
+      includeRagRerankDetails: false,
+      includeRagRerankEnabled,
+      includeAsrBaseUrl: false,
     });
-    if (key === "asrProvider" && value !== "aliyun_bailian") {
+    const omittedAsrBaseUrl = !Object.prototype.hasOwnProperty.call(payload, "asrBaseUrl");
+    const saveSeq = ++workspaceSettingsSaveSeq;
+    try {
+      const savedSettings = await updateWorkspaceSettings(payload);
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return;
+      }
+      const mergedUi = mergePersistedSettingsPreservingOmitted(getLatestUi(), targetUi, savedSettings, {
+        omittedRagEmbedding: !includeRagEmbedding,
+        omittedRagEmbeddingDetails: true,
+        omittedRagRerank: !includeRagRerank,
+        omittedRagRerankDetails: true,
+        omittedRagRerankEnabled: !includeRagRerankEnabled,
+        omittedAsrBaseUrl,
+      });
+      latestUiRef.current = mergedUi;
+      dispatch({
+        type: "workspace_settings_loaded",
+        // Workspace saves never carry either API key; keep both drafts.
+        preserveDrafts: true,
+        settings: mergedUi,
+      });
+      if (reloadAsrModels && canLoadLocalAsrModels(savedSettings.asrProvider, savedSettings.runtimeCapabilities)) {
+        const models = await loadFasterWhisperModels(savedSettings.asrProvider);
+        if (saveSeq === workspaceSettingsSaveSeq) {
+          dispatch({ type: "faster_whisper_models_loaded", models });
+        }
+      }
+    } catch (error) {
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return;
+      }
+      dispatch({
+        type: "load_failed",
+        message: error instanceof Error ? error.message : "设置保存失败",
+      });
+    }
+  }
+
+  async function onChangeSettings(patch) {
+    if (!patch || typeof patch !== "object") {
+      return;
+    }
+    const entries = Object.entries(patch);
+    if (!entries.length) {
+      return;
+    }
+    const patchKeys = new Set(entries.map(([key]) => key));
+    const currentUi = getLatestUi();
+    const rawMergedUi = {
+      ...currentUi,
+      ...patch,
+    };
+
+    if (patch.asrProvider === "faster_whisper" && currentUi.runtimeCapabilities?.fasterWhisperAvailable === false) {
+      dispatch({ type: "load_failed", message: currentUi.runtimeCapabilities.unavailableReason });
+      return;
+    }
+    if (patch.ragEmbeddingDevice === "gpu" && currentUi.runtimeCapabilities?.gpuEmbeddingAvailable === false) {
+      dispatch({ type: "load_failed", message: currentUi.runtimeCapabilities.unavailableReason });
+      return;
+    }
+
+    const persistableKeys = entries
+      .filter(([key, value]) => !isDraftOnlyEntry(key, value, rawMergedUi, patchKeys))
+      .map(([key]) => key);
+
+    if (!persistableKeys.length) {
+      latestUiRef.current = rawMergedUi;
+      if (entries.length === 1) {
+        const [[onlyKey, onlyValue]] = entries;
+        dispatch({ type: "workspace_setting_edited", key: onlyKey, value: onlyValue });
+      } else {
+        dispatch({
+          type: "workspace_settings_loaded",
+          preserveDrafts: true,
+          settings: rawMergedUi,
+        });
+      }
+      return;
+    }
+
+    let nextUi = normalizeUiSettings(rawMergedUi);
+    if (patchKeys.has("asrProvider") && patch.asrProvider !== "aliyun_bailian") {
       try {
-        const models = await loadFasterWhisperModels(value);
+        const models = await loadFasterWhisperModels(patch.asrProvider);
         const recommendedModel = models.find((model) => model.recommended) ?? models[0];
         if (!recommendedModel) {
           throw new Error("当前 ASR provider 未提供可用模型");
         }
-        nextUi = { ...nextUi, asrModelQuality: recommendedModel.id };
+        nextUi = normalizeUiSettings({
+          ...getLatestUi(),
+          ...patch,
+        });
+        if (!patchKeys.has("asrModelQuality")) {
+          nextUi = { ...nextUi, asrModelQuality: recommendedModel.id };
+        }
         dispatch({ type: "faster_whisper_models_loaded", models });
       } catch (error) {
         dispatch({
@@ -242,74 +448,71 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         return;
       }
     }
-    dispatch({ type: "workspace_settings_loaded", settings: nextUi });
 
-    if (key === "openaiApiKey" || key === "asrApiKey") {
-      return;
-    }
+    latestUiRef.current = nextUi;
+    dispatch({
+      type: "workspace_settings_loaded",
+      preserveDrafts: true,
+      settings: nextUi,
+    });
 
-    async function persistWorkspaceSettings(targetUi, reloadAsrModels) {
-      const saveSeq = ++workspaceSettingsSaveSeq;
-      try {
-        const savedSettings = await updateWorkspaceSettings(targetUi);
-        if (saveSeq !== workspaceSettingsSaveSeq) {
-          return;
-        }
-        dispatch({
-          type: "workspace_settings_loaded",
-          // Workspace saves never carry either API key; keep both drafts.
-          preserveDrafts: true,
-          settings: {
-            ...targetUi,
-            ...savedSettings,
-          },
-        });
-        if (reloadAsrModels && canLoadLocalAsrModels(savedSettings.asrProvider, savedSettings.runtimeCapabilities)) {
-          const models = await loadFasterWhisperModels(savedSettings.asrProvider);
-          dispatch({ type: "faster_whisper_models_loaded", models });
-        }
-      } catch (error) {
-        if (saveSeq !== workspaceSettingsSaveSeq) {
-          return;
-        }
-        dispatch({
-          type: "load_failed",
-          message: error instanceof Error ? error.message : "设置保存失败",
-        });
-      }
-    }
+    const providerPersistKeys = persistableKeys.filter((key) => PROVIDER_PERSIST_KEYS.has(key));
+    const workspacePersistKeys = persistableKeys.filter((key) => !PROVIDER_PERSIST_KEYS.has(key));
 
     try {
-      if (key === "llmProvider" || key === "openaiBaseUrl" || key === "openaiModel" || key === "hfEndpoint") {
+      if (providerPersistKeys.length) {
         const saveSeq = ++providerSettingsSaveSeq;
         const savedProviderSettings = await updateProviderSettings(nextUi);
-        if (saveSeq !== providerSettingsSaveSeq) {
-          return;
-        }
-        dispatch({
-          type: "workspace_settings_loaded",
-          // Implicit provider saves never carry the key, so the draft survives.
-          preserveDrafts: true,
-          settings: {
+        if (saveSeq === providerSettingsSaveSeq) {
+          const mergedProviderUi = {
+            ...getLatestUi(),
             ...nextUi,
             ...savedProviderSettings,
             openaiApiKey: "",
-          },
-        });
-      } else if (DEBOUNCED_WORKSPACE_SETTING_KEYS.has(key)) {
-        if (pendingSettingsSaveTimer != null) {
-          window.clearTimeout(pendingSettingsSaveTimer);
+          };
+          latestUiRef.current = mergedProviderUi;
+          dispatch({
+            type: "workspace_settings_loaded",
+            // Implicit provider saves never carry the key, so the draft survives.
+            preserveDrafts: true,
+            settings: mergedProviderUi,
+          });
         }
-        pendingSettingsSaveTimer = window.setTimeout(() => {
-          pendingSettingsSaveTimer = null;
-          void persistWorkspaceSettings(nextUi, false);
-        }, SETTINGS_SAVE_DEBOUNCE_MS);
-      } else {
-        if (pendingSettingsSaveTimer != null) {
-          window.clearTimeout(pendingSettingsSaveTimer);
-          pendingSettingsSaveTimer = null;
+      }
+
+      if (workspacePersistKeys.length) {
+        const allDebounced = workspacePersistKeys.every((key) => DEBOUNCED_WORKSPACE_SETTING_KEYS.has(key));
+        if (allDebounced) {
+          const debouncedUpdates = {};
+          for (const key of workspacePersistKeys) {
+            debouncedUpdates[key] = nextUi[key];
+          }
+          pendingDebouncedPatch = {
+            ...(pendingDebouncedPatch ?? {}),
+            ...debouncedUpdates,
+          };
+          if (pendingSettingsSaveTimer != null) {
+            window.clearTimeout(pendingSettingsSaveTimer);
+          }
+          pendingSettingsSaveTimer = window.setTimeout(() => {
+            pendingSettingsSaveTimer = null;
+            const queuedPatch = pendingDebouncedPatch ?? {};
+            pendingDebouncedPatch = null;
+            const latestTargetUi = normalizeUiSettings({
+              ...getLatestUi(),
+              ...queuedPatch,
+            });
+            void persistWorkspaceSettings(latestTargetUi, false, new Set(Object.keys(queuedPatch)));
+          }, SETTINGS_SAVE_DEBOUNCE_MS);
+        } else {
+          const changedKeys = new Set([
+            ...workspacePersistKeys,
+            ...Object.keys(pendingDebouncedPatch ?? {}),
+          ]);
+          cancelPendingSettingsSaveTimer();
+          const shouldReloadAsrModels = [...changedKeys].some((key) => ASR_MODEL_RELOAD_KEYS.has(key));
+          await persistWorkspaceSettings(nextUi, shouldReloadAsrModels, changedKeys);
         }
-        await persistWorkspaceSettings(nextUi, ASR_MODEL_RELOAD_KEYS.has(key));
       }
     } catch (error) {
       dispatch({
@@ -319,8 +522,12 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     }
   }
 
+  async function onChangeSetting(key, value) {
+    return onChangeSettings({ [key]: value });
+  }
+
   async function onSaveApiKey() {
-    const nextUi = normalizeUiSettings(state.ui);
+    const nextUi = normalizeUiSettings(getLatestUi());
     if (!nextUi.openaiApiKey.trim()) {
       return { ok: false, message: "请先输入 API Key。" };
     }
@@ -330,15 +537,22 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       if (saveSeq !== providerSettingsSaveSeq) {
         return { ok: true, stale: true };
       }
+      const mergedUi = {
+        ...getLatestUi(),
+        ...nextUi,
+        ...savedProviderSettings,
+        openaiApiKey: "",
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
         // This request persisted the OpenAI key; cross-key drafts stay intact.
-        preserveDrafts: { asrApiKey: true },
-        settings: {
-          ...nextUi,
-          ...savedProviderSettings,
-          openaiApiKey: "",
+        preserveDrafts: {
+          asrApiKey: true,
+          ragEmbeddingApiKey: true,
+          ragRerankApiKey: true,
         },
+        settings: mergedUi,
       });
       return { ok: true };
     } catch (error) {
@@ -362,28 +576,53 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
    * an explicit key save clears only the ASR draft.
    */
   async function onSaveAsrSettings({ includeAsrApiKey = true } = {}) {
-    const nextUi = normalizeUiSettings(state.ui);
+    cancelPendingSettingsSaveTimer();
+    const nextUi = normalizeUiSettings(getLatestUi());
     if (nextUi.asrBaseUrl && !isSaveableOpenaiBaseUrl(nextUi.asrBaseUrl)) {
       const message = "ASR API 地址必须包含 http:// 或 https://。";
       dispatch({ type: "load_failed", message });
       return { ok: false, message };
     }
+    const hasIncompleteCloudRerank =
+      nextUi.ragRerankProvider === "api" && !hasPersistedCloudRerankConfig(nextUi);
+    const payload = buildWorkspaceSettingsPayload(nextUi, {
+      includeRagEmbedding: false,
+      includeRagEmbeddingDetails: false,
+      includeRagRerank: false,
+      includeRagRerankDetails: false,
+      includeRagRerankEnabled: !hasIncompleteCloudRerank,
+      includeAsrBaseUrl: true,
+    });
     const saveSeq = ++workspaceSettingsSaveSeq;
     try {
-      const savedSettings = await updateWorkspaceSettings(nextUi, { includeAsrApiKey });
+      const savedSettings = await updateWorkspaceSettings(payload, { includeAsrApiKey });
       if (saveSeq !== workspaceSettingsSaveSeq) {
         return { ok: true, stale: true };
       }
+      const mergedUi = {
+        ...mergePersistedSettingsPreservingOmitted(getLatestUi(), nextUi, savedSettings, {
+          omittedRagEmbedding: true,
+          omittedRagEmbeddingDetails: true,
+          omittedRagRerank: true,
+          omittedRagRerankDetails: true,
+          omittedRagRerankEnabled: hasIncompleteCloudRerank,
+          omittedAsrBaseUrl: false,
+        }),
+        ...(includeAsrApiKey ? { asrApiKey: "" } : {}),
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
-        // An explicit save persisted the ASR key, so only an OpenAI draft needs
-        // protecting. An implicit save carried neither key: keep both drafts.
-        preserveDrafts: includeAsrApiKey ? { openaiApiKey: true } : true,
-        settings: {
-          ...nextUi,
-          ...savedSettings,
-          ...(includeAsrApiKey ? { asrApiKey: "" } : {}),
-        },
+        // An explicit save persisted the ASR key, so other key drafts stay intact.
+        // An implicit save carried neither key: keep all drafts.
+        preserveDrafts: includeAsrApiKey
+          ? {
+              openaiApiKey: true,
+              ragEmbeddingApiKey: true,
+              ragRerankApiKey: true,
+            }
+          : true,
+        settings: mergedUi,
       });
       return { ok: true };
     } catch (error) {
@@ -402,12 +641,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   async function onRevealAsrApiKey() {
     try {
       const asrApiKey = await loadAsrApiKey();
+      const mergedUi = {
+        ...getLatestUi(),
+        asrApiKey,
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
-        settings: {
-          ...state.ui,
-          asrApiKey,
-        },
+        settings: mergedUi,
       });
       return asrApiKey;
     } catch (error) {
@@ -422,13 +663,35 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     includeRagRerankApiKey = true,
     overrides = null,
   } = {}) {
+    cancelPendingSettingsSaveTimer();
+    const overrideObj = overrides && typeof overrides === "object" ? overrides : null;
+    const overrideKeys = overrideObj ? Object.keys(overrideObj) : [];
     const nextUi = normalizeUiSettings({
-      ...state.ui,
-      ...(overrides && typeof overrides === "object" ? overrides : {}),
+      ...getLatestUi(),
+      ...(overrideObj ?? {}),
     });
+    const savingEmbedding =
+      includeRagEmbeddingApiKey
+      || overrideKeys.some((key) => key.startsWith("ragEmbedding"));
+    const savingRerank =
+      includeRagRerankApiKey
+      || overrideKeys.some((key) => key.startsWith("ragRerank"));
+    const includeRagEmbedding = savingEmbedding || (!savingEmbedding && !savingRerank);
+    const includeRagRerank = savingRerank || (!savingEmbedding && !savingRerank);
+    const hasIncompleteCloudRerank =
+      !includeRagRerank && nextUi.ragRerankProvider === "api" && !hasPersistedCloudRerankConfig(nextUi);
+    const payload = buildWorkspaceSettingsPayload(nextUi, {
+      includeRagEmbedding,
+      includeRagEmbeddingDetails: includeRagEmbedding,
+      includeRagRerank,
+      includeRagRerankDetails: includeRagRerank,
+      includeRagRerankEnabled: !hasIncompleteCloudRerank,
+      includeAsrBaseUrl: false,
+    });
+    const omittedAsrBaseUrl = !Object.prototype.hasOwnProperty.call(payload, "asrBaseUrl");
     const saveSeq = ++workspaceSettingsSaveSeq;
     try {
-      const savedSettings = await updateWorkspaceSettings(nextUi, {
+      const savedSettings = await updateWorkspaceSettings(payload, {
         includeAsrApiKey: false,
         includeRagEmbeddingApiKey,
         includeRagRerankApiKey,
@@ -436,6 +699,19 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       if (saveSeq !== workspaceSettingsSaveSeq) {
         return { ok: true };
       }
+      const mergedUi = {
+        ...mergePersistedSettingsPreservingOmitted(getLatestUi(), nextUi, savedSettings, {
+          omittedRagEmbedding: !includeRagEmbedding,
+          omittedRagEmbeddingDetails: !includeRagEmbedding,
+          omittedRagRerank: !includeRagRerank,
+          omittedRagRerankDetails: !includeRagRerank,
+          omittedRagRerankEnabled: hasIncompleteCloudRerank,
+          omittedAsrBaseUrl,
+        }),
+        ...(includeRagEmbeddingApiKey ? { ragEmbeddingApiKey: "" } : {}),
+        ...(includeRagRerankApiKey ? { ragRerankApiKey: "" } : {}),
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
         preserveDrafts: {
@@ -444,12 +720,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           ragEmbeddingApiKey: !includeRagEmbeddingApiKey,
           ragRerankApiKey: !includeRagRerankApiKey,
         },
-        settings: {
-          ...nextUi,
-          ...savedSettings,
-          ...(includeRagEmbeddingApiKey ? { ragEmbeddingApiKey: "" } : {}),
-          ...(includeRagRerankApiKey ? { ragRerankApiKey: "" } : {}),
-        },
+        settings: mergedUi,
       });
       return { ok: true, message: "检索配置已保存" };
     } catch (error) {
@@ -468,12 +739,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     }
     try {
       const ragEmbeddingApiKey = await loadRagEmbeddingApiKey();
+      const mergedUi = {
+        ...getLatestUi(),
+        ragEmbeddingApiKey,
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
-        settings: {
-          ...state.ui,
-          ragEmbeddingApiKey,
-        },
+        settings: mergedUi,
       });
       return ragEmbeddingApiKey;
     } catch (error) {
@@ -489,12 +762,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     }
     try {
       const ragRerankApiKey = await loadRagRerankApiKey();
+      const mergedUi = {
+        ...getLatestUi(),
+        ragRerankApiKey,
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
-        settings: {
-          ...state.ui,
-          ragRerankApiKey,
-        },
+        settings: mergedUi,
       });
       return ragRerankApiKey;
     } catch (error) {
@@ -508,7 +783,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     if (typeof testRagEmbeddingSettings !== "function") {
       return { ok: false, message: "当前环境不支持云端 Embedding 测试" };
     }
-    const nextUi = normalizeUiSettings(state.ui);
+    const nextUi = normalizeUiSettings(getLatestUi());
     try {
       const result = await testRagEmbeddingSettings(nextUi);
       const detectedDimensions =
@@ -531,7 +806,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     if (typeof testRagRerankSettings !== "function") {
       return { ok: false, message: "当前环境不支持云端 Rerank 测试" };
     }
-    const nextUi = normalizeUiSettings(state.ui);
+    const nextUi = normalizeUiSettings(getLatestUi());
     try {
       const result = await testRagRerankSettings(nextUi);
       return {
@@ -546,7 +821,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   }
 
   async function onSaveProviderSettings() {
-    const normalizedUi = normalizeUiSettings(state.ui);
+    const normalizedUi = normalizeUiSettings(getLatestUi());
     const nextUi = {
       ...normalizedUi,
       hfEndpoint: normalizedUi.hfEndpoint || HUGGINGFACE_OFFICIAL_ENDPOINT,
@@ -562,16 +837,19 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       if (saveSeq !== providerSettingsSaveSeq) {
         return { ok: true, stale: true };
       }
+      const mergedUi = {
+        ...getLatestUi(),
+        ...nextUi,
+        ...savedProviderSettings,
+        openaiApiKey: "",
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
         // A blurred base-URL/model field saves provider settings without a key;
         // keep any key the user typed (the request never carried it).
         preserveDrafts: true,
-        settings: {
-          ...nextUi,
-          ...savedProviderSettings,
-          openaiApiKey: "",
-        },
+        settings: mergedUi,
       });
       return { ok: true };
     } catch (error) {
@@ -586,9 +864,10 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
 
   async function onSelectProviderModel(openaiModel) {
     const nextUi = normalizeUiSettings({
-      ...state.ui,
+      ...getLatestUi(),
       openaiModel,
     });
+    latestUiRef.current = nextUi;
     dispatch({ type: "workspace_setting_edited", key: "openaiModel", value: nextUi.openaiModel });
     try {
       const saveSeq = ++providerSettingsSaveSeq;
@@ -596,15 +875,18 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       if (saveSeq !== providerSettingsSaveSeq) {
         return { ok: true, stale: true };
       }
+      const mergedUi = {
+        ...getLatestUi(),
+        ...nextUi,
+        ...savedProviderSettings,
+        openaiApiKey: "",
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
         // Model selection is an implicit save; it must not carry the key draft.
         preserveDrafts: true,
-        settings: {
-          ...nextUi,
-          ...savedProviderSettings,
-          openaiApiKey: "",
-        },
+        settings: mergedUi,
       });
       return { ok: true };
     } catch (error) {
@@ -618,7 +900,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   }
 
   async function onDiscoverProviderModels() {
-    const nextUi = normalizeUiSettings(state.ui);
+    const nextUi = normalizeUiSettings(getLatestUi());
     try {
       const models = await discoverProviderModels(nextUi);
       if (!models.length) {
@@ -637,12 +919,14 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   async function onRevealOpenaiApiKey() {
     try {
       const openaiApiKey = await loadOpenaiApiKey();
+      const mergedUi = {
+        ...getLatestUi(),
+        openaiApiKey,
+      };
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
-        settings: {
-          ...state.ui,
-          openaiApiKey,
-        },
+        settings: mergedUi,
       });
       return openaiApiKey;
     } catch (error) {
@@ -653,7 +937,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   }
 
   async function onTestAsrConnection() {
-    const nextUi = normalizeUiSettings(state.ui);
+    const nextUi = normalizeUiSettings(getLatestUi());
     try {
       // Test the draft without persisting it; only the explicit 保存 action writes.
       const result = await testAsrSettings(nextUi);
@@ -672,7 +956,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   }
 
   async function onTestProviderConnection() {
-    const nextUi = normalizeUiSettings(state.ui);
+    const nextUi = normalizeUiSettings(getLatestUi());
     try {
       const result = await testProviderSettings(nextUi);
       return {
@@ -690,33 +974,79 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   }
 
   async function onResetSettings() {
+    cancelPendingSettingsSaveTimer();
+    const saveSeq = ++workspaceSettingsSaveSeq;
+    const latestUi = getLatestUi();
+    const latestState = getLatestState();
+    const runtimeCapabilities = latestUi.runtimeCapabilities ?? null;
+    const fasterWhisperAvailable = runtimeCapabilities?.fasterWhisperAvailable !== false;
+    const fastembedAvailable = runtimeCapabilities?.fastembedAvailable !== false;
+    const ragModels = Array.isArray(latestState?.ragModels) ? latestState.ragModels : [];
+    const rerankerModel = ragModels.find((model) => model?.key === "reranker") ?? null;
+    const rerankerDownloaded = fastembedAvailable && rerankerModel?.downloaded === true;
+
+    const defaults = resetUiSettings();
     const nextUi = normalizeUiSettings({
-      ...state.ui,
-      ...resetUiSettings(),
-      llmProvider: state.ui.llmProvider,
-      openaiBaseUrl: state.ui.openaiBaseUrl,
-      openaiModel: state.ui.openaiModel,
-      hasOpenaiApiKey: state.ui.hasOpenaiApiKey,
-      openaiApiKeyMasked: state.ui.openaiApiKeyMasked,
+      ...latestUi,
+      ...defaults,
+      asrProvider: fasterWhisperAvailable ? defaults.asrProvider : "aliyun_bailian",
+      ragRerankEnabled: rerankerDownloaded ? defaults.ragRerankEnabled : false,
+      runtimeCapabilities,
+      llmProvider: latestUi.llmProvider,
+      openaiBaseUrl: latestUi.openaiBaseUrl,
+      openaiModel: latestUi.openaiModel,
+      hfEndpoint: latestUi.hfEndpoint,
+      hasOpenaiApiKey: latestUi.hasOpenaiApiKey,
+      openaiApiKeyMasked: latestUi.openaiApiKeyMasked,
+      hasAsrApiKey: latestUi.hasAsrApiKey,
+      asrApiKeyMasked: latestUi.asrApiKeyMasked,
+      hasRagEmbeddingApiKey: latestUi.hasRagEmbeddingApiKey,
+      ragEmbeddingApiKeyMasked: latestUi.ragEmbeddingApiKeyMasked,
+      hasRagRerankApiKey: latestUi.hasRagRerankApiKey,
+      ragRerankApiKeyMasked: latestUi.ragRerankApiKeyMasked,
       openaiApiKey: "",
       asrApiKey: "",
+      ragEmbeddingApiKey: "",
+      ragRerankApiKey: "",
     });
-    dispatch({ type: "workspace_settings_loaded", settings: nextUi });
 
     try {
       const savedSettings = await updateWorkspaceSettings(nextUi);
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return;
+      }
+      const mergedUi = normalizeUiSettings({
+        ...nextUi,
+        ...savedSettings,
+        runtimeCapabilities: savedSettings?.runtimeCapabilities ?? nextUi.runtimeCapabilities,
+        hfEndpoint: nextUi.hfEndpoint,
+        llmProvider: nextUi.llmProvider,
+        openaiBaseUrl: nextUi.openaiBaseUrl,
+        openaiModel: nextUi.openaiModel,
+        hasOpenaiApiKey: nextUi.hasOpenaiApiKey,
+        openaiApiKeyMasked: nextUi.openaiApiKeyMasked,
+        hasAsrApiKey: savedSettings?.hasAsrApiKey ?? nextUi.hasAsrApiKey,
+        asrApiKeyMasked: savedSettings?.asrApiKeyMasked ?? nextUi.asrApiKeyMasked,
+        hasRagEmbeddingApiKey: savedSettings?.hasRagEmbeddingApiKey ?? nextUi.hasRagEmbeddingApiKey,
+        ragEmbeddingApiKeyMasked: savedSettings?.ragEmbeddingApiKeyMasked ?? nextUi.ragEmbeddingApiKeyMasked,
+        hasRagRerankApiKey: savedSettings?.hasRagRerankApiKey ?? nextUi.hasRagRerankApiKey,
+        ragRerankApiKeyMasked: savedSettings?.ragRerankApiKeyMasked ?? nextUi.ragRerankApiKeyMasked,
+      });
+      latestUiRef.current = mergedUi;
       dispatch({
         type: "workspace_settings_loaded",
-        settings: {
-          ...nextUi,
-          ...savedSettings,
-        },
+        settings: mergedUi,
       });
-      if (canLoadLocalAsrModels(nextUi.asrProvider, nextUi.runtimeCapabilities)) {
-        const models = await loadFasterWhisperModels(nextUi.asrProvider);
-        dispatch({ type: "faster_whisper_models_loaded", models });
+      if (canLoadLocalAsrModels(mergedUi.asrProvider, mergedUi.runtimeCapabilities)) {
+        const models = await loadFasterWhisperModels(mergedUi.asrProvider);
+        if (saveSeq === workspaceSettingsSaveSeq) {
+          dispatch({ type: "faster_whisper_models_loaded", models });
+        }
       }
     } catch (error) {
+      if (saveSeq !== workspaceSettingsSaveSeq) {
+        return;
+      }
       dispatch({
         type: "load_failed",
         message: error instanceof Error ? error.message : "设置保存失败",
@@ -725,6 +1055,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
   }
 
   async function onDownloadFasterWhisperModel(modelId) {
+    const startedProvider = currentAsrProvider();
     dispatch({ type: "faster_whisper_model_download_started", modelId });
     let unsubscribe = () => {};
     let failedDispatched = false;
@@ -772,39 +1103,69 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       });
     });
     try {
-      const started = await downloadFasterWhisperModel(currentAsrProvider(), modelId);
+      const started = await downloadFasterWhisperModel(startedProvider, modelId);
       await waitForJob(started.jobId);
-      if (!cancelled && state.ui.asrModelQuality === modelId) {
+      const latestUi = getLatestUi();
+      const latestProvider = latestUi.asrProvider || "faster_whisper";
+      if (!cancelled && latestProvider === startedProvider && latestUi.asrModelQuality === modelId) {
         // Re-read the latest persisted settings before saving so edits made
         // during a long download are never overwritten by this stale closure.
-        let baseSettings = state.ui;
+        let baseSettings = latestUi;
+        let freshProvider = latestProvider;
         if (typeof loadWorkspaceSettings === "function") {
           try {
             const freshSettings = await loadWorkspaceSettings();
             if (freshSettings && typeof freshSettings === "object") {
-              baseSettings = { ...state.ui, ...freshSettings };
+              baseSettings = { ...latestUi, ...freshSettings };
+              freshProvider = freshSettings.asrProvider ?? latestProvider;
             }
           } catch {
-            // Fall back to the closure snapshot if fresh settings cannot be loaded.
+            // Fall back to the latest snapshot if fresh settings cannot be loaded.
           }
         }
-        const savedSettings = await updateWorkspaceSettings({
-          ...baseSettings,
-          asrModelQuality: modelId,
-        });
-        dispatch({
-          type: "workspace_settings_loaded",
-          // The download-completion save does not carry either key.
-          preserveDrafts: true,
-          settings: {
+        if (freshProvider === startedProvider && (getLatestUi().asrProvider || "faster_whisper") === startedProvider) {
+          const nextUi = {
             ...baseSettings,
-            ...savedSettings,
-          },
-        });
+            asrModelQuality: modelId,
+          };
+          const hasIncompleteCloudRerank =
+            nextUi.ragRerankProvider === "api" && !hasPersistedCloudRerankConfig(nextUi);
+          const payload = buildWorkspaceSettingsPayload(nextUi, {
+            includeRagEmbedding: false,
+            includeRagEmbeddingDetails: false,
+            includeRagRerank: false,
+            includeRagRerankDetails: false,
+            includeRagRerankEnabled: !hasIncompleteCloudRerank,
+            includeAsrBaseUrl: false,
+          });
+          const omittedAsrBaseUrl = !Object.prototype.hasOwnProperty.call(payload, "asrBaseUrl");
+          const savedSettings = await updateWorkspaceSettings(payload);
+          const mergedUi = mergePersistedSettingsPreservingOmitted(getLatestUi(), nextUi, savedSettings, {
+            omittedRagEmbedding: true,
+            omittedRagEmbeddingDetails: true,
+            omittedRagRerank: true,
+            omittedRagRerankDetails: true,
+            omittedRagRerankEnabled: hasIncompleteCloudRerank,
+            omittedAsrBaseUrl,
+          });
+          latestUiRef.current = mergedUi;
+          dispatch({
+            type: "workspace_settings_loaded",
+            // The download-completion save does not carry either key.
+            preserveDrafts: true,
+            settings: mergedUi,
+          });
+        }
       }
-      if (canLoadLocalAsrModels(currentAsrProvider(), state.ui.runtimeCapabilities)) {
-        const models = await loadFasterWhisperModels(currentAsrProvider());
-        dispatch({ type: "faster_whisper_models_loaded", models });
+      const postDownloadUi = getLatestUi();
+      if (
+        (postDownloadUi.asrProvider || "faster_whisper") === startedProvider
+        && canLoadLocalAsrModels(startedProvider, postDownloadUi.runtimeCapabilities)
+      ) {
+        const models = await loadFasterWhisperModels(startedProvider);
+        if ((getLatestUi().asrProvider || "faster_whisper") === startedProvider) {
+          dispatch({ type: "faster_whisper_models_loaded", models });
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "语音模型下载失败";
@@ -925,6 +1286,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     onLoadLatestLegacyMigrationRun: loadLatestLegacyMigrationRun,
     onCancelLegacyMigrationRun: cancelLegacyMigrationRun,
     onChangeSetting,
+    onChangeSettings,
     onChangeProviderUsageRange,
     onSaveProviderSettings,
     onSelectProviderModel,

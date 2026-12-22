@@ -254,7 +254,10 @@ export function WorkspaceImportModal({
       setSelectedChaoxingCourseKey(courses[0]?.courseKey || "");
       setStatus("idle");
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
+      if (error?.name === "AbortError") {
+        if (mountedRef.current && initAbortControllerRef.current === controller) {
+          setStatus("idle");
+        }
         return;
       }
       if (!mountedRef.current) {

@@ -98,6 +98,7 @@ export function WorkspaceSettingsPanel({
   modelDownloadErrorModelId = null,
   modelDownloadError = null,
   onChangeSetting,
+  onChangeSettings,
   onOpenUsagePage,
   onSaveProviderSettings,
   onSelectProviderModel,
@@ -949,6 +950,7 @@ export function WorkspaceSettingsPanel({
                 ragModels={ragModels}
                 downloadingRagModelKey={downloadingRagModelKey}
                 onChangeSetting={onChangeSetting}
+                onChangeSettings={onChangeSettings}
                 onTestProviderConnection={onTestProviderConnection}
                 onTestAsrConnection={onTestAsrConnection}
                 onTestRagEmbeddingConnection={onTestRagEmbeddingConnection}
@@ -1043,6 +1045,7 @@ export function WorkspaceSettingsPanel({
                   ragModels,
                   downloadingRagModelKey,
                   onChangeSetting,
+                  onChangeSettings,
                   onSaveRagSettings,
                   onRevealRagEmbeddingApiKey,
                   onRevealRagRerankApiKey,
@@ -1094,6 +1097,7 @@ export function WorkspaceSettingsPanel({
                 modelDownloadErrorModelId={modelDownloadErrorModelId}
                 modelDownloadError={modelDownloadError}
                 onChangeSetting={onChangeSetting}
+                onChangeSettings={onChangeSettings}
                 onSaveProviderSettings={onSaveProviderSettings}
                 onDownloadFasterWhisperModel={onDownloadFasterWhisperModel}
                 onCancelFasterWhisperModelDownload={onCancelFasterWhisperModelDownload}

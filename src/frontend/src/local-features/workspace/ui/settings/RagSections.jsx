@@ -36,6 +36,7 @@ export function EmbeddingSection({
   ragModels = [],
   downloadingRagModelKey = null,
   onChangeSetting,
+  onChangeSettings,
   onSaveRagSettings,
   onRevealRagEmbeddingApiKey,
   onTestRagEmbeddingConnection,
@@ -87,10 +88,19 @@ export function EmbeddingSection({
 
   const applyPreset = (preset) => {
     testSeqRef.current += 1;
-    onChangeSetting("ragEmbeddingProvider", "openai_compatible");
-    onChangeSetting("ragEmbeddingEndpoint", preset.endpoint);
-    onChangeSetting("ragEmbeddingModel", preset.model);
-    onChangeSetting("ragEmbeddingDimensions", preset.dimensions);
+    const patch = {
+      ragEmbeddingProvider: "openai_compatible",
+      ragEmbeddingEndpoint: preset.endpoint,
+      ragEmbeddingModel: preset.model,
+      ragEmbeddingDimensions: preset.dimensions,
+    };
+    if (typeof onChangeSettings === "function") {
+      onChangeSettings(patch);
+    } else {
+      for (const [key, value] of Object.entries(patch)) {
+        onChangeSetting(key, value);
+      }
+    }
     setEmbeddingTest({ status: "idle", message: "" });
     setEmbeddingSave({ status: "idle", message: "" });
     setDetectedDimensions(null);
@@ -420,6 +430,7 @@ export function RerankSection({
   ragModels = [],
   downloadingRagModelKey = null,
   onChangeSetting,
+  onChangeSettings,
   onSaveRagSettings,
   onRevealRagRerankApiKey,
   onTestRagRerankConnection,
@@ -467,9 +478,18 @@ export function RerankSection({
 
   const applyPreset = (preset) => {
     testSeqRef.current += 1;
-    onChangeSetting("ragRerankProvider", "api");
-    onChangeSetting("ragRerankEndpoint", preset.endpoint);
-    onChangeSetting("ragRerankModel", preset.model);
+    const patch = {
+      ragRerankProvider: "api",
+      ragRerankEndpoint: preset.endpoint,
+      ragRerankModel: preset.model,
+    };
+    if (typeof onChangeSettings === "function") {
+      onChangeSettings(patch);
+    } else {
+      for (const [key, value] of Object.entries(patch)) {
+        onChangeSetting(key, value);
+      }
+    }
     setRerankTest({ status: "idle", message: "" });
     setRerankSave({ status: "idle", message: "" });
   };

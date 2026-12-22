@@ -4,7 +4,7 @@ const WorkspaceSettingsPanel=lazy(()=>import('./WorkspaceSettingsPanel').then((m
 const WorkspaceImportModal=lazy(()=>import('./WorkspaceImportModal').then((module)=>({default:module.WorkspaceImportModal})));
 // WorkspacePage owns the modal ErrorBoundary and portaled Suspense wrapper for Settings/Usage/Import
 // so chunk or render failures always escape the workspace's `inert` shell and stay dismissible.
-export function LocalSettingsPanel({page}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceSettingsPanel
+export function LocalSettingsPanel({page,onChangeSettings=null}){const {shell:{state,ui},generation,actions}=page;return (<WorkspaceSettingsPanel
                   ui={ui}
                   initialTab={state.settingsPanelInitialTab}
                   fasterWhisperModels={generation.fasterWhisperModels}
@@ -19,6 +19,7 @@ export function LocalSettingsPanel({page}){const {shell:{state,ui},generation,ac
                   modelDownloadErrorModelId={generation.modelDownloadErrorModelId}
                   modelDownloadError={generation.modelDownloadError}
                   onChangeSetting={actions.changeSetting}
+                  onChangeSettings={onChangeSettings ?? actions.changeSettings}
                   onSaveProviderSettings={actions.saveProviderSettings}
                   onSelectProviderModel={actions.selectProviderModel}
                   onDiscoverProviderModels={actions.discoverProviderModels}

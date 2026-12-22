@@ -17,7 +17,7 @@ export function parseVideoContext(tab) {
       return null;
     }
 
-    const bvid = match[1];
+    const bvid = `BV${match[1].slice(2)}`;
     const page = normalizePage(parsed.searchParams.get("p"));
     return {
       tabId: tab.id,

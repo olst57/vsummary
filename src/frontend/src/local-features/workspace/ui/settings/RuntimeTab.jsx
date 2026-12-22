@@ -272,6 +272,7 @@ export function RuntimeTab({
   modelDownloadErrorModelId = null,
   modelDownloadError = null,
   onChangeSetting,
+  onChangeSettings,
   onSaveProviderSettings,
   onDownloadFasterWhisperModel,
   onCancelFasterWhisperModelDownload,
@@ -683,7 +684,16 @@ export function RuntimeTab({
                   }
                   onUseModel={(modelId) => {
                     if (ui.asrProvider === "aliyun_bailian" && fasterWhisperAvailable) {
-                      onChangeSetting("asrProvider", "faster_whisper");
+                      if (typeof onChangeSettings === "function") {
+                        onChangeSettings({
+                          asrProvider: "faster_whisper",
+                          asrModelQuality: modelId,
+                        });
+                      } else {
+                        onChangeSetting("asrProvider", "faster_whisper");
+                        onChangeSetting("asrModelQuality", modelId);
+                      }
+                      return;
                     }
                     onChangeSetting("asrModelQuality", modelId);
                   }}
