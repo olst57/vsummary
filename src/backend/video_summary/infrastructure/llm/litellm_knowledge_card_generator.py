@@ -123,7 +123,7 @@ class LiteLLMKnowledgeCardGenerator:
             else prompt
         )
         payload = yield [{"role": "user", "content": message_content}]
-        cards = [
+        cards = _disambiguate_card_ids([
             KnowledgeCardDTO(
                 id=card.id.strip(),
                 title=card.title.strip(),
@@ -136,7 +136,7 @@ class LiteLLMKnowledgeCardGenerator:
             )
             for card in payload.cards
             if _is_valid_card(card)
-        ]
+        ])
         return _attach_related_card_ids(cards)
 
 
@@ -281,11 +281,41 @@ def _dedupe_texts(values: list[str], *, limit: int) -> list[str]:
     return result
 
 
+def _disambiguate_card_ids(cards: list[KnowledgeCardDTO]) -> list[KnowledgeCardDTO]:
+    """确保同批次知识卡片的 ID 唯一；若 LLM 产出重复 ID，则追加序号后缀区分。"""
+    used_ids: set[str] = set()
+    result: list[KnowledgeCardDTO] = []
+    for card in cards:
+        candidate = card.id
+        if candidate in used_ids:
+            suffix = 2
+            while f"{card.id}-{suffix}" in used_ids:
+                suffix += 1
+            candidate = f"{card.id}-{suffix}"
+        used_ids.add(candidate)
+        if candidate != card.id:
+            result.append(
+                KnowledgeCardDTO(
+                    id=candidate,
+                    title=card.title,
+                    kind=card.kind,
+                    summary=card.summary,
+                    details=card.details,
+                    tags=card.tags,
+                    keywords=card.keywords,
+                    related_card_ids=card.related_card_ids,
+                )
+            )
+        else:
+            result.append(card)
+    return result
+
+
 def _attach_related_card_ids(cards: list[KnowledgeCardDTO]) -> list[KnowledgeCardDTO]:
     """根据标签共现为每张卡片补全 `related_card_ids`（最多 6 个）。
 
     算法：先以标签为键建倒排索引（同一标签下出现的所有卡片 ID），再为每张
-    卡片找出"共享至少一个标签"的其他卡片，按遍历顺序截断到 6 个。
+    卡片找出"共享至少一个标签"的其他卡片，按遍历顺序去重后截断到 6 个。
 
     Args:
         cards: 已清洗字段的卡片列表。
@@ -307,12 +337,14 @@ def _attach_related_card_ids(cards: list[KnowledgeCardDTO]) -> list[KnowledgeCar
             details=card.details,
             tags=card.tags,
             keywords=card.keywords,
-            related_card_ids=[
-                candidate_id
-                for tag in card.tags
-                for candidate_id in tag_index.get(tag, [])
-                if candidate_id != card.id
-            ][:6],
+            related_card_ids=list(
+                dict.fromkeys(
+                    candidate_id
+                    for tag in card.tags
+                    for candidate_id in tag_index.get(tag, [])
+                    if candidate_id != card.id
+                )
+            )[:6],
         )
         for card in cards
     ]

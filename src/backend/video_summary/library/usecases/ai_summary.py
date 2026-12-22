@@ -124,9 +124,14 @@ class GenerateVideoAiSummary:
             )
         generated = yield dict(transcript=transcript, summary=None, visual_context=visual_context, template=template)
         title, content = _split_note_title(generated.content, fallback=transcript.title)
+        effective_duration = (
+            transcript.duration_seconds
+            if transcript.duration_seconds is not None
+            else max((segment.end_seconds for segment in transcript.segments), default=None)
+        )
         content = constrain_ai_note_image_markers(
             content,
-            duration_seconds=transcript.duration_seconds,
+            duration_seconds=effective_duration,
             enabled=generated.note_visual_mode == "screenshots",
             max_images=generated.note_max_images,
             min_gap_seconds=generated.note_image_min_gap_seconds,

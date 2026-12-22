@@ -150,20 +150,18 @@ def _parse_corrected_segments(
         规整后的 `TranscriptSegment` 列表。
     """
     segments = payload.segments
+    if len(segments) != len(fallback_segments):
+        return fallback_segments
     normalized_segments = []
-    for index, item in enumerate(segments):
-        fallback = fallback_segments[min(index, len(fallback_segments) - 1)]
+    for item, fallback in zip(segments, fallback_segments, strict=True):
         text = item.text.strip() or fallback.text
         normalized_segments.append(
             TranscriptSegment(
-                start_seconds=float(item.start_seconds),
-                end_seconds=float(item.end_seconds),
+                start_seconds=fallback.start_seconds,
+                end_seconds=fallback.end_seconds,
                 text=text,
             )
         )
-
-    if len(normalized_segments) != len(fallback_segments):
-        return fallback_segments
     return normalized_segments
 
 

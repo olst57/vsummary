@@ -203,11 +203,15 @@ class SeriesRetrievalService:
     def refresh_incremental(self, source_dir: Path, changes, *, progress=None, check_cancelled=None) -> None:
         """Clone the published snapshot and embed only changed video content."""
         with self._index_lock:
-            source_profile = json.loads((source_dir / "embedding-profile.json").read_text(encoding="utf-8"))
-            if not embedding_profiles_equivalent(source_profile, self._embedding_profile) or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
+            try:
+                source_profile = json.loads((source_dir / "embedding-profile.json").read_text(encoding="utf-8"))
+                if not embedding_profiles_equivalent(source_profile, self._embedding_profile) or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
+                    self._rebuild_index()
+                    return
+                signatures = _read_signature_file(str(source_dir), INDEX_TABLE_NAME)
+            except (OSError, ValueError, TypeError):
                 self._rebuild_index()
                 return
-            signatures = _read_signature_file(str(source_dir), INDEX_TABLE_NAME)
             if signatures is None:
                 self._rebuild_index()
                 return

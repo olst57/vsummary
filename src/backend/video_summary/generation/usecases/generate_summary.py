@@ -194,8 +194,12 @@ class GenerateVideoSummary:
         finally:
             if cancel_watch_task is not None:
                 cancel_watch_task.cancel()
-                with suppress(asyncio.CancelledError):
+                try:
                     await cancel_watch_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    LOGGER.warning("cancel watcher exited with non-fatal error", exc_info=True)
 
     async def _run_with_cancellation(
         self,
@@ -899,17 +903,30 @@ def _handle_transcribe_progress(progress_reporter: ProgressReporter, ratio: floa
 async def _mirror_progress_cancellation(
     progress_reporter: ProgressReporter,
     cancellation: GenerationCancellationContext,
+    *,
+    poll_interval: float = 0.5,
 ) -> None:
     """把 `progress_reporter` 的取消信号镜像到 `cancellation` 上下文。
 
-    每 50ms 轮询一次 reporter；一旦 reporter 报告取消，立即调用
-    `cancellation.request_cancel()` 并退出协程。
+    将可能访问数据库的取消查询放到工作线程中执行，按固定间隔轮询 reporter；
+    一旦 reporter 报告取消或租约丢失，立即调用 `cancellation.request_cancel()`
+    并退出协程。瞬时查询异常会被记录并继续重试。
     """
     while not cancellation.cancel_requested:
-        if progress_reporter.is_cancel_requested():
-            cancellation.request_cancel()
-            return
-        await asyncio.sleep(0.05)
+        try:
+            cancelled = await asyncio.to_thread(progress_reporter.is_cancel_requested)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if any(cls.__name__ == "JobLeaseLostError" for cls in type(error).__mro__):
+                cancellation.request_cancel()
+                return
+            LOGGER.warning("cancel watcher check failed; will retry", exc_info=True)
+        else:
+            if cancelled:
+                cancellation.request_cancel()
+                return
+        await asyncio.sleep(poll_interval)
 
 
 def _raise_if_cancelled(

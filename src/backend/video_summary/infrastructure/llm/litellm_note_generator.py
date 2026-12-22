@@ -208,9 +208,14 @@ class LiteLLMNoteGenerator:
                 note_max_images=note_max_images,
                 note_image_min_gap_seconds=note_image_min_gap_seconds,
             )
+        effective_duration = (
+            transcript.duration_seconds
+            if transcript.duration_seconds is not None
+            else max((segment.end_seconds for segment in transcript.segments), default=None)
+        )
         return _finalize_ai_summary_images(
             note=note,
-            duration_seconds=transcript.duration_seconds,
+            duration_seconds=effective_duration,
         )
 
 
@@ -319,7 +324,7 @@ async def _acomplete_with_collapsed_recovery(request_fn) -> AiSummaryPayload:
 def _finalize_ai_summary_images(
     *,
     note: GeneratedVideoAiNoteDTO,
-    duration_seconds: float,
+    duration_seconds: float | None,
 ) -> GeneratedVideoAiNoteDTO:
     content = constrain_ai_note_image_markers(
         note.content,

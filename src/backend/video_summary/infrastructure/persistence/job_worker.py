@@ -281,7 +281,7 @@ class SqlJobWorker:
                 LOGGER.debug("failed to append reasoning_stepdown progress event", exc_info=True)
 
         with bind_reasoning_stepdown_listener(_on_reasoning_stepdown):
-            await self._execute_owned_body(claim, reporter, heartbeat, cancel_watcher)
+            await self._execute_owned_body(claim, reporter, heartbeat, cancel_watcher, cancellation)
 
     async def _execute_owned_body(
         self,
@@ -289,6 +289,7 @@ class SqlJobWorker:
         reporter: SqlJobProgressReporter,
         heartbeat: asyncio.Task,
         cancel_watcher: asyncio.Task,
+        cancellation: GenerationCancellationContext | None = None,
     ) -> None:
         try:
             reporter.raise_if_cancelled()
@@ -327,6 +328,7 @@ class SqlJobWorker:
                 manual_transcript=manual_transcript,
                 use_saved_manual_transcript=bool(claim.request_payload.get("use_saved_manual_transcript", True)),
                 progress_reporter=reporter,
+                cancellation=cancellation,
                 job_id=claim.id,
                 worker_id=claim.worker_id,
                 lease_token=claim.lease_token,
@@ -391,10 +393,14 @@ class SqlJobWorker:
                     await heartbeat
                 except asyncio.CancelledError:
                     pass
+                except Exception:
+                    LOGGER.warning("job %s heartbeat exited with non-fatal error", claim.id, exc_info=True)
                 try:
                     await cancel_watcher
                 except asyncio.CancelledError:
                     pass
+                except Exception:
+                    LOGGER.warning("job %s cancel watcher exited with non-fatal error", claim.id, exc_info=True)
 
     _MAX_HEARTBEAT_FAILURES = 3
 

@@ -422,7 +422,7 @@ class SqlJobRepository:
                 for child in children:
                     self._request_cancel_locked(session, child, now)
             snapshot = self._request_cancel_locked(session, job, now)
-        self.finalize_accounting(job_id, workspace_id=workspace_id)
+        self.finalize_accounting(job_id, workspace_id=snapshot.workspace_id)
         WORKSPACE_EVENTS.notify(snapshot.workspace_id)
         return snapshot
 
@@ -809,6 +809,9 @@ class SqlJobRepository:
             terminal = {"succeeded", "failed", "cancelled"}
             if parent.status in terminal and any(job.id != parent.id for job in jobs):
                 parent.active_key = f"series:{parent.resource_id}:generate_series_batch"
+                parent.claimed_by = None
+                parent.lease_token = None
+                parent.lease_expires_at = None
                 parent.finished_at = None
                 parent.failure_code = None
                 parent.failure_detail = None
@@ -836,6 +839,8 @@ class SqlJobRepository:
             job = self._owned_job(session, claim, now, allow_cancelling=True)
             job.status = "cancelled"
             job.active_key = None
+            job.claimed_by = None
+            job.lease_token = None
             job.finished_at = now
             job.lease_expires_at = None
             self._finish_attempt(session, claim, now, outcome="cancelled")
@@ -894,6 +899,9 @@ class SqlJobRepository:
             if job.cancel_requested_at is not None:
                 job.status = "cancelled"
                 job.active_key = None
+                job.claimed_by = None
+                job.lease_token = None
+                job.lease_expires_at = None
                 job.finished_at = now
                 self._finish_attempt(session, claim, now, outcome="cancelled")
                 self._append_event(session, job.id, "cancelled", "cancelled", None, "任务已取消")
@@ -913,6 +921,8 @@ class SqlJobRepository:
                 else:
                     job.status = "failed"
                     job.active_key = None
+                    job.claimed_by = None
+                    job.lease_token = None
                     job.finished_at = now
                     self._append_event(session, job.id, "failed", "failed", None, failure_detail)
         WORKSPACE_EVENTS.notify(claim.workspace_id)

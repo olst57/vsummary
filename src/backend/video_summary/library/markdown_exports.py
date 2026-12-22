@@ -135,7 +135,11 @@ def parse_transcript_markdown(markdown: str) -> list[dict[str, object]]:
         text = "\n".join(text_lines).strip()
         if not text:
             raise ValueError(f"时间段 {match.group('start')} - {match.group('end')} 的转写不能为空。")
-        segments.append({"start_seconds": _parse_timestamp(match.group("start")), "end_seconds": _parse_timestamp(match.group("end")), "text": text})
+        start_seconds = _parse_timestamp(match.group("start"))
+        end_seconds = _parse_timestamp(match.group("end"))
+        if end_seconds < start_seconds:
+            raise ValueError(f"时间段 {match.group('start')} - {match.group('end')} 的结束时间不能早于开始时间。")
+        segments.append({"start_seconds": start_seconds, "end_seconds": end_seconds, "text": text})
     return segments
 
 

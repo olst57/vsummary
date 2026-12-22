@@ -153,7 +153,7 @@ class ExportSeriesArchive:
     def _has_video_export(self, series_id: str, video_id: str, export_kind: str) -> bool:
         if export_kind == "srt":
             transcript = self._workspace.get_video_transcript(series_id, video_id)
-            return transcript is not None and bool(transcript.segments)
+            return transcript is not None and _has_exportable_srt_segments(transcript)
         if export_kind == "mixed":
             return (
                 self._workspace.get_video_summary(series_id, video_id) is not None
@@ -167,7 +167,7 @@ class ExportSeriesArchive:
     def _render_video_export(self, series_id: str, video_id: str, export_kind: str) -> str | None:
         if export_kind == "srt":
             transcript = self._workspace.get_video_transcript(series_id, video_id)
-            if transcript is None or not transcript.segments:
+            if transcript is None or not _has_exportable_srt_segments(transcript):
                 return None
             return render_srt(transcript.segments)
 
@@ -188,6 +188,13 @@ class ExportSeriesArchive:
         if mindmap is None:
             return None
         return _render_mindmap_markdown(mindmap.mindmap).strip() + "\n"
+
+
+def _has_exportable_srt_segments(transcript: VideoTranscriptDTO) -> bool:
+    return any(
+        segment.text.strip() and segment.end_seconds > segment.start_seconds
+        for segment in transcript.segments
+    )
 
 
 def _select_videos(series: LibrarySeriesDTO, selected_ids: set[str]) -> list[LibraryVideoCardDTO]:

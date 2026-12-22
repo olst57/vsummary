@@ -11,6 +11,7 @@ from uuid import uuid4
 from backend.core.citations import CitationReference
 from backend.core.preferences import current_preferences
 from backend.video_summary.domain.models import ManualTranscriptInput
+from backend.video_summary.generation.cancellation import GenerationCancellationContext
 from backend.video_summary.generation.ports import ProgressReporter
 from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
 from backend.video_summary.infrastructure.video_summary_workflow import ConfiguredVideoSummaryWorkflow
@@ -32,6 +33,7 @@ class SqlBackedVideoSummaryGenerator:
         series_id: str,
         video_id: str,
         progress_reporter: ProgressReporter | None = None,
+        cancellation: GenerationCancellationContext | None = None,
         transcript_enhancement_enabled: bool | None = None,
         manual_transcript: ManualTranscriptInput | None = None,
         use_saved_manual_transcript: bool = True,
@@ -52,7 +54,20 @@ class SqlBackedVideoSummaryGenerator:
         output_dir = self._temp_root / "generation" / video_id / uuid4().hex
         cache_dir = self._workspace.cache_root / "generation-stages" / video_id
         try:
-            await self._workflow.run(source.source_path, output_dir, cache_dir=cache_dir, source_url=source.source_url, title=source.title, progress_reporter=progress_reporter, transcript_enhancement_enabled=transcript_enhancement_enabled, manual_transcript=manual_transcript, use_saved_manual_transcript=use_saved_manual_transcript, processing_mode=processing_mode, ai_summary_template=ai_summary_template)
+            workflow_kwargs: dict[str, object] = {
+                "cache_dir": cache_dir,
+                "source_url": source.source_url,
+                "title": source.title,
+                "progress_reporter": progress_reporter,
+                "transcript_enhancement_enabled": transcript_enhancement_enabled,
+                "manual_transcript": manual_transcript,
+                "use_saved_manual_transcript": use_saved_manual_transcript,
+                "processing_mode": processing_mode,
+                "ai_summary_template": ai_summary_template,
+            }
+            if cancellation is not None:
+                workflow_kwargs["cancellation"] = cancellation
+            await self._workflow.run(source.source_path, output_dir, **workflow_kwargs)
             transcript_path = output_dir / "transcript.cleaned.json"
             summary_path = output_dir / "summary.json"
             if not transcript_path.is_file():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from backend.shared.llm import LiteLLMCompletionGateway, build_multimodal_user_content
@@ -9,6 +10,7 @@ from backend.shared.llm.output_language import build_output_language_rule
 from backend.video_summary.domain.models import SummaryDocument, Transcript, VideoAsset
 from backend.video_summary.generation import MultimodalSummaryPayload, VisualEvidencePayload, render_markdown, summary_repair_context
 from backend.video_summary.generation.cancellation import GenerationCancellationContext, cancellable_await
+from backend.video_summary.generation.usecases.generate_summary import GenerateCancelledError
 from backend.video_summary.generation.visuals import ExtractedChapterFrame
 
 
@@ -41,6 +43,8 @@ class LiteLLMVisualSummaryEnricher:
             validation_context=summary_repair_context(video.duration_seconds))
         try:
             payload = await cancellable_await(request, cancellation) if cancellation else await request
+        except (GenerateCancelledError, asyncio.CancelledError):
+            raise
         except Exception as error:
             raise RuntimeError("多模态视觉增强失败；请确认当前模型支持图片输入。") from error
         summary_data = payload.summary.model_dump(mode="json")

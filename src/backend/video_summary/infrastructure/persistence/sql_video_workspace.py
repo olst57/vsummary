@@ -487,9 +487,16 @@ class SqlVideoWorkspace:
         return self.get_video_ai_summary(series_id, video_id)
 
     def update_video_ai_summary(self, series_id: str, video_id: str, *, title: str, content: str) -> VideoAiSummaryDTO | None:
-        if self.get_video_ai_summary(series_id, video_id) is None:
+        existing = self.get_video_ai_summary(series_id, video_id)
+        if existing is None:
             return None
-        return self.save_video_ai_summary(series_id, video_id, title=title, content=content)
+        return self.save_video_ai_summary(
+            series_id,
+            video_id,
+            title=title,
+            content=content,
+            citations=existing.citations,
+        )
 
     def save_video_ai_summary_visual_evidence(self, series_id: str, video_id: str, *, frames: list[AiSummaryVisualEvidenceDTO]) -> None:
         if self.get_video_title(series_id, video_id) is None:
@@ -1036,7 +1043,7 @@ class SqlVideoWorkspace:
                 text("""SELECT v.id,
                     EXISTS(SELECT 1 FROM summaries su WHERE su.video_id=v.id) AS has_summary,
                     EXISTS(SELECT 1 FROM transcripts t WHERE t.video_id=v.id) AS has_transcript,
-                    EXISTS(SELECT 1 FROM transcripts t JOIN transcript_segments ts ON ts.video_id=t.video_id WHERE t.video_id=v.id) AS has_srt,
+                    EXISTS(SELECT 1 FROM transcripts t JOIN transcript_segments ts ON ts.video_id=t.video_id WHERE t.video_id=v.id AND ts.end_ms > ts.start_ms AND TRIM(ts.text) <> '') AS has_srt,
                     EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
                     EXISTS(SELECT 1 FROM mindmaps mm WHERE mm.video_id=v.id) AS has_mindmap
                 FROM videos v JOIN series s ON s.id=v.series_id
@@ -1543,9 +1550,21 @@ class SqlVideoWorkspace:
     def _publish_manual_content(self, series_id: str, video_id: str, payload: dict[str, Any], operation: str) -> VideoSummaryDTO | None:
         workspace_id = self._workspace_id
         job = self._control.submit_job(workspace_id=workspace_id, resource_type="video", resource_id=video_id, operation=operation, request_payload={"video_id": video_id}, active_key=f"video:{video_id}:{operation}")
-        self._content.stage(job_id=job.id, video_id=video_id, payload=payload)
-        self._content.publish(job_id=job.id)
-        self.clear_generated_artifacts(video_id)
+        try:
+            self._content.stage(job_id=job.id, video_id=video_id, payload=payload)
+            self._content.publish(job_id=job.id)
+        except Exception as error:
+            with self._sessions.begin() as session:
+                session.execute(
+                    text("""UPDATE jobs SET status='failed', active_key=NULL, claimed_by=NULL,
+                        lease_token=NULL, lease_expires_at=NULL, finished_at=CURRENT_TIMESTAMP,
+                        failure_code='manual_edit_failed', failure_detail=:detail
+                        WHERE id=:job_id AND status NOT IN ('succeeded', 'failed', 'cancelled')"""),
+                    {"job_id": job.id, "detail": str(error)[:1000]},
+                )
+            raise
+        if operation == "generate":
+            self.clear_generated_artifacts(video_id)
         self._refresh_rag(series_id, video_id)
         return self.get_video_summary(series_id, video_id)
 

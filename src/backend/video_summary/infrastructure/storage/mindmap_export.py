@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 
 
@@ -25,13 +26,14 @@ def render_mindmap_html(node: dict, title: str = "Mindmap") -> str:
     convertToMarkmapNode() logic.
     """
     markmap_data = _convert_to_markmap_data(node)
-    data_json = json.dumps(markmap_data, ensure_ascii=False)
+    data_json = json.dumps(markmap_data, ensure_ascii=False).replace("<", "\\u003c")
+    safe_title = html.escape(title)
     return f"""<!doctype html>
 <html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>{title}</title>
+<title>{safe_title}</title>
 <style>
 * {{ margin: 0; padding: 0; }}
 #mindmap {{ display: block; width: 100vw; height: 100vh; }}

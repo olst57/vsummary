@@ -315,7 +315,15 @@ class LiteLLMCompletionGateway:
             return content.strip(), finish_reason
         log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model,
             finish_reason=finish_reason)
-        fallback_chunks = list(self.stream_text(messages, temperature=temperature))
+        fallback_chunks = list(
+            self.stream_text(
+                messages,
+                temperature=temperature,
+                response_format=response_format,
+                reasoning_effort_override=effective_reasoning_effort,
+                include_reasoning=False,
+            )
+        )
         fallback_content = "".join(fallback_chunks).strip()
         if fallback_content:
             return fallback_content, finish_reason
@@ -418,6 +426,8 @@ class LiteLLMCompletionGateway:
                 messages,
                 temperature=temperature,
                 response_format=response_format,
+                reasoning_effort_override=effective_reasoning_effort,
+                include_reasoning=False,
             )
         ]
         fallback_content = "".join(fallback_chunks).strip()
@@ -431,6 +441,8 @@ class LiteLLMCompletionGateway:
         *,
         temperature: float = 0,
         response_format: dict[str, Any] | type[BaseModel] | None = None,
+        reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+        include_reasoning: bool = True,
     ) -> Iterator[str]:
         """同步流式补全，逐个产出增量文本片段。
 
@@ -448,6 +460,11 @@ class LiteLLMCompletionGateway:
         Raises:
             RuntimeError: 模型不支持 reasoning_effort。
         """
+        effective_reasoning_effort = (
+            self._reasoning_effort
+            if reasoning_effort_override is _UNSET_REASONING_EFFORT
+            else reasoning_effort_override
+        )
         try:
             stream = self._completion(
                 **_build_stream_request(
@@ -458,33 +475,33 @@ class LiteLLMCompletionGateway:
                     api_key=self._api_key,
                     temperature=temperature,
                     response_format=response_format,
-                    reasoning_effort=self._reasoning_effort,
+                    reasoning_effort=effective_reasoning_effort,
                 ),
                 stream=True,
             )
+            in_think_block = False
+            final_usage = {}
+            for chunk in stream:
+                final_usage = _extract_usage(chunk) or final_usage
+                reasoning_delta, content_delta = _extract_stream_deltas(chunk)
+                if include_reasoning and reasoning_delta:
+                    if not in_think_block:
+                        yield "<think>"
+                        in_think_block = True
+                    yield reasoning_delta
+                if content_delta:
+                    if in_think_block:
+                        yield "</think>"
+                        in_think_block = False
+                    yield content_delta
+            if in_think_block:
+                yield "</think>"
+            if final_usage:
+                self._record_usage(final_usage)
         except Exception as error:
             if _is_unsupported_reasoning_effort_error(error):
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
-        in_think_block = False
-        final_usage = {}
-        for chunk in stream:
-            final_usage = _extract_usage(chunk) or final_usage
-            reasoning_delta, content_delta = _extract_stream_deltas(chunk)
-            if reasoning_delta:
-                if not in_think_block:
-                    yield "<think>"
-                    in_think_block = True
-                yield reasoning_delta
-            if content_delta:
-                if in_think_block:
-                    yield "</think>"
-                    in_think_block = False
-                yield content_delta
-        if in_think_block:
-            yield "</think>"
-        if final_usage:
-            self._record_usage(final_usage)
 
     def stream_text_with_metadata(
         self,
@@ -524,32 +541,32 @@ class LiteLLMCompletionGateway:
                 stream=True,
                 stream_options={"include_usage": True},
             )
+            final_usage: dict[str, int] = {}
+            in_think_block = False
+            for chunk in stream:
+                reasoning_delta, delta = _extract_stream_deltas(chunk)
+                usage = _extract_usage(chunk)
+                if usage:
+                    final_usage = usage
+                if reasoning_delta:
+                    if not in_think_block:
+                        yield ChatCompletionStreamChunk(delta="<think>")
+                        in_think_block = True
+                    yield ChatCompletionStreamChunk(delta=reasoning_delta)
+                if delta:
+                    if in_think_block:
+                        yield ChatCompletionStreamChunk(delta="</think>")
+                        in_think_block = False
+                    yield ChatCompletionStreamChunk(delta=delta)
+            if in_think_block:
+                yield ChatCompletionStreamChunk(delta="</think>")
+            if final_usage:
+                self._record_usage(final_usage)
+                yield ChatCompletionStreamChunk(usage=final_usage)
         except Exception as error:
             if _is_unsupported_reasoning_effort_error(error):
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
-        final_usage: dict[str, int] = {}
-        in_think_block = False
-        for chunk in stream:
-            reasoning_delta, delta = _extract_stream_deltas(chunk)
-            usage = _extract_usage(chunk)
-            if usage:
-                final_usage = usage
-            if reasoning_delta:
-                if not in_think_block:
-                    yield ChatCompletionStreamChunk(delta="<think>")
-                    in_think_block = True
-                yield ChatCompletionStreamChunk(delta=reasoning_delta)
-            if delta:
-                if in_think_block:
-                    yield ChatCompletionStreamChunk(delta="</think>")
-                    in_think_block = False
-                yield ChatCompletionStreamChunk(delta=delta)
-        if in_think_block:
-            yield ChatCompletionStreamChunk(delta="</think>")
-        if final_usage:
-            self._record_usage(final_usage)
-            yield ChatCompletionStreamChunk(usage=final_usage)
 
     def test_connection(self) -> str:
         """发送一条极简 prompt 以验证 LLM 连接是否畅通。
@@ -597,6 +614,8 @@ class LiteLLMCompletionGateway:
         *,
         temperature: float = 0,
         response_format: dict[str, Any] | type[BaseModel] | None = None,
+        reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+        include_reasoning: bool = True,
     ):
         """异步流式补全，逐个产出增量文本片段。
 
@@ -614,6 +633,11 @@ class LiteLLMCompletionGateway:
         Raises:
             RuntimeError: 模型不支持 reasoning_effort。
         """
+        effective_reasoning_effort = (
+            self._reasoning_effort
+            if reasoning_effort_override is _UNSET_REASONING_EFFORT
+            else reasoning_effort_override
+        )
         try:
             stream = await self._acompletion(
                 **_build_stream_request(
@@ -624,33 +648,33 @@ class LiteLLMCompletionGateway:
                     api_key=self._api_key,
                     temperature=temperature,
                     response_format=response_format,
-                    reasoning_effort=self._reasoning_effort,
+                    reasoning_effort=effective_reasoning_effort,
                 ),
                 stream=True,
             )
+            in_think_block = False
+            final_usage = {}
+            async for chunk in stream:
+                final_usage = _extract_usage(chunk) or final_usage
+                reasoning_delta, content_delta = _extract_stream_deltas(chunk)
+                if include_reasoning and reasoning_delta:
+                    if not in_think_block:
+                        yield "<think>"
+                        in_think_block = True
+                    yield reasoning_delta
+                if content_delta:
+                    if in_think_block:
+                        yield "</think>"
+                        in_think_block = False
+                    yield content_delta
+            if in_think_block:
+                yield "</think>"
+            if final_usage:
+                self._record_usage(final_usage)
         except Exception as error:
             if _is_unsupported_reasoning_effort_error(error):
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
-        in_think_block = False
-        final_usage = {}
-        async for chunk in stream:
-            final_usage = _extract_usage(chunk) or final_usage
-            reasoning_delta, content_delta = _extract_stream_deltas(chunk)
-            if reasoning_delta:
-                if not in_think_block:
-                    yield "<think>"
-                    in_think_block = True
-                yield reasoning_delta
-            if content_delta:
-                if in_think_block:
-                    yield "</think>"
-                    in_think_block = False
-                yield content_delta
-        if in_think_block:
-            yield "</think>"
-        if final_usage:
-            self._record_usage(final_usage)
 
     def complete_structured(
         self,

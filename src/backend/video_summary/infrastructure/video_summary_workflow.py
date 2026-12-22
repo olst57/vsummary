@@ -21,6 +21,7 @@ from collections.abc import Callable
 from threading import Lock
 
 from backend.video_summary.domain.models import ManualTranscriptInput
+from backend.video_summary.generation.cancellation import GenerationCancellationContext
 from backend.video_summary.generation.ports import ProgressReporter
 from backend.video_summary.infrastructure.application_builders import build_video_summary_application
 from backend.video_summary.infrastructure.subtitle_transcripts import BilibiliSubtitleFallback
@@ -65,6 +66,7 @@ class ConfiguredVideoSummaryWorkflow:
         source_path: Path,
         output_dir: Path,
         progress_reporter: ProgressReporter | None = None,
+        cancellation: GenerationCancellationContext | None = None,
         transcript_enhancement_enabled: bool | None = None,
         manual_transcript: ManualTranscriptInput | None = None,
         use_saved_manual_transcript: bool = True,
@@ -117,6 +119,8 @@ class ConfiguredVideoSummaryWorkflow:
                     "ai_summary_template": ai_summary_template,
                     "on_ai_summary_completed": on_ai_summary_completed,
                 }
+                if cancellation is not None:
+                    arguments["cancellation"] = cancellation
                 if processing_mode != "summary":
                     arguments["processing_mode"] = processing_mode
                 if title:

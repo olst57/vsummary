@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -349,6 +349,7 @@ class SqlControlPlaneRepository:
                     )
                 )
                 if idempotency_scope_id is not None and idempotency_key is not None:
+                    now = _database_now(session)
                     session.add(
                         IdempotencyKey(
                             id=new_ulid(),
@@ -356,7 +357,7 @@ class SqlControlPlaneRepository:
                             key=idempotency_key,
                             request_hash=request_hash,
                             job_id=job_id,
-                            expires_at=datetime.now(timezone.utc) + idempotency_ttl,
+                            expires_at=now + idempotency_ttl,
                         )
                     )
             return SubmittedJob(id=job_id, created=True, status="queued")
@@ -396,7 +397,7 @@ class SqlControlPlaneRepository:
         )
         if record is None:
             return None
-        if record.expires_at <= session.scalar(select(func.now())):
+        if record.expires_at <= _database_now(session):
             session.delete(record)
             session.flush()
             return None
@@ -420,7 +421,7 @@ class SqlControlPlaneRepository:
             record = session.scalar(
                 select(IdempotencyKey).where(IdempotencyKey.scope_id == scope_id, IdempotencyKey.key == key)
             )
-            if record is None or record.expires_at <= datetime.now(timezone.utc):
+            if record is None or record.expires_at <= _database_now(session):
                 return None
             if record.request_hash != request_hash:
                 raise ControlPlaneConflictError("Idempotency key was reused with a different request.")
@@ -428,6 +429,12 @@ class SqlControlPlaneRepository:
             if job is None:
                 raise RuntimeError("Idempotency record references a missing job.")
             return SubmittedJob(id=job.id, created=False, status=job.status)
+
+
+def _database_now(session: Session) -> datetime:
+    """Use the database clock for every value compared with MySQL DATETIME."""
+
+    return session.scalar(select(func.now()))
 
 
 def _request_hash(payload: dict[str, Any]) -> str:

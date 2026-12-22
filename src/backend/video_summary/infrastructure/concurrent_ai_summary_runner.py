@@ -116,9 +116,14 @@ class ConcurrentAiSummaryRunner:
             note_image_min_gap_seconds=self._note_image_min_gap_seconds,
         )
         title, content = _split_note_title(generated.content, fallback=video.title)
+        effective_duration = (
+            video.duration_seconds
+            if video.duration_seconds is not None
+            else max((segment.end_seconds for segment in transcript.segments), default=None)
+        )
         content = constrain_ai_note_image_markers(
             content,
-            duration_seconds=video.duration_seconds,
+            duration_seconds=effective_duration,
             enabled=generated.note_visual_mode == "screenshots",
             max_images=generated.note_max_images,
             min_gap_seconds=generated.note_image_min_gap_seconds,

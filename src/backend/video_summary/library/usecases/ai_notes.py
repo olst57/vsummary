@@ -492,7 +492,7 @@ _split_note_title = split_note_title
 def constrain_ai_note_image_markers(
     content: str,
     *,
-    duration_seconds: float,
+    duration_seconds: float | None,
     enabled: bool,
     max_images: int,
     min_gap_seconds: float,
@@ -506,7 +506,7 @@ def constrain_ai_note_image_markers(
     kept: set[tuple[int, int]] = set()
     for marker in markers:
         # 超时长标记仍保留在正文中，由前端呈现不可用占位；它不消耗图片配额。
-        if marker.seconds > duration_seconds:
+        if duration_seconds is not None and marker.seconds > duration_seconds:
             kept.add((marker.start, marker.end))
             continue
         if len(accepted) >= max_images:
