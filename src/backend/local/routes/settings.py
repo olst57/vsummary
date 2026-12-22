@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -248,85 +250,88 @@ async def update_workspace_settings(
     Raises:
         HTTPException(400): 配置值无效。
     """
-    try:
-        previous_settings = None
-        get_workspace_settings = getattr(container.settings_service, "get_workspace_settings", None)
-        if callable(get_workspace_settings):
-            try:
-                previous_settings = get_workspace_settings()
-            except ValueError:
-                previous_settings = None
-        settings = container.settings_service.update_workspace_settings(
-            theme=request.theme,
-            show_takeaways=request.show_takeaways,
-            transcript_enhancement_enabled=request.transcript_enhancement_enabled,
-            asr_provider=request.asr_provider,
-            asr_model_quality=request.asr_model_quality,
-            transcription_mode=request.transcription_mode,
-            asr_cloud_model=request.asr_cloud_model,
-            asr_base_url=request.asr_base_url,
-            asr_api_key=request.asr_api_key,
-            rag_embedding_provider=request.rag_embedding_provider,
-            rag_embedding_endpoint=request.rag_embedding_endpoint,
-            rag_embedding_model=request.rag_embedding_model,
-            rag_embedding_dimensions=request.rag_embedding_dimensions,
-            rag_embedding_api_key=request.rag_embedding_api_key,
-            rag_embedding_device=request.rag_embedding_device,
-            rag_max_hits=request.rag_max_hits,
-            rag_rerank_enabled=request.rag_rerank_enabled,
-            rag_rerank_provider=request.rag_rerank_provider,
-            rag_rerank_endpoint=request.rag_rerank_endpoint,
-            rag_rerank_model=request.rag_rerank_model,
-            rag_rerank_api_key=request.rag_rerank_api_key,
-            window_tokens=request.window_tokens,
-            answer_detail_level=request.answer_detail_level,
-            reasoning_effort=request.reasoning_effort,
-            talk_custom_prompt=request.talk_custom_prompt,
-            video_generation_concurrency=request.video_generation_concurrency,
-            chapter_visual_mode=request.chapter_visual_mode,
-            max_visual_input_images=request.max_visual_input_images,
-            note_visual_mode=request.note_visual_mode,
-            ai_summary_multimodal_enabled=request.ai_summary_multimodal_enabled,
-            mindmap_visual_input=request.mindmap_visual_input,
-            cards_visual_input=request.cards_visual_input,
-            note_max_images=request.note_max_images,
-            auto_generate_artifacts=request.auto_generate_artifacts,
-            web_search_enabled=request.web_search_enabled,
-            chaoxing_request_delay_seconds=request.chaoxing_request_delay_seconds,
-            chaoxing_init_course_delay_seconds=request.chaoxing_init_course_delay_seconds,
-            output_language=request.output_language,
-        )
-        services.invalidate_agent_graph_service()
-        services.invalidate_agent_workspace_indexes()
-        rag_runtime_changed = (
-            previous_settings is None
-            or _workspace_rag_runtime_signature(previous_settings) != _workspace_rag_runtime_signature(settings)
-            or request.rag_embedding_api_key is not None
-            or request.rag_rerank_api_key is not None
-        )
-        if rag_runtime_changed:
-            _invalidate_retrieval_runtime(services)
-        profile_changed = (
-            previous_settings is not None
-            and not embedding_profiles_equivalent(
-                _workspace_embedding_profile(previous_settings),
-                _workspace_embedding_profile(settings),
+    def _apply_update() -> WorkspaceSettingsResponse:
+        try:
+            previous_settings = None
+            get_workspace_settings = getattr(container.settings_service, "get_workspace_settings", None)
+            if callable(get_workspace_settings):
+                try:
+                    previous_settings = get_workspace_settings()
+                except ValueError:
+                    previous_settings = None
+            settings = container.settings_service.update_workspace_settings(
+                theme=request.theme,
+                show_takeaways=request.show_takeaways,
+                transcript_enhancement_enabled=request.transcript_enhancement_enabled,
+                asr_provider=request.asr_provider,
+                asr_model_quality=request.asr_model_quality,
+                transcription_mode=request.transcription_mode,
+                asr_cloud_model=request.asr_cloud_model,
+                asr_base_url=request.asr_base_url,
+                asr_api_key=request.asr_api_key,
+                rag_embedding_provider=request.rag_embedding_provider,
+                rag_embedding_endpoint=request.rag_embedding_endpoint,
+                rag_embedding_model=request.rag_embedding_model,
+                rag_embedding_dimensions=request.rag_embedding_dimensions,
+                rag_embedding_api_key=request.rag_embedding_api_key,
+                rag_embedding_device=request.rag_embedding_device,
+                rag_max_hits=request.rag_max_hits,
+                rag_rerank_enabled=request.rag_rerank_enabled,
+                rag_rerank_provider=request.rag_rerank_provider,
+                rag_rerank_endpoint=request.rag_rerank_endpoint,
+                rag_rerank_model=request.rag_rerank_model,
+                rag_rerank_api_key=request.rag_rerank_api_key,
+                window_tokens=request.window_tokens,
+                answer_detail_level=request.answer_detail_level,
+                reasoning_effort=request.reasoning_effort,
+                talk_custom_prompt=request.talk_custom_prompt,
+                video_generation_concurrency=request.video_generation_concurrency,
+                chapter_visual_mode=request.chapter_visual_mode,
+                max_visual_input_images=request.max_visual_input_images,
+                note_visual_mode=request.note_visual_mode,
+                ai_summary_multimodal_enabled=request.ai_summary_multimodal_enabled,
+                mindmap_visual_input=request.mindmap_visual_input,
+                cards_visual_input=request.cards_visual_input,
+                note_max_images=request.note_max_images,
+                auto_generate_artifacts=request.auto_generate_artifacts,
+                web_search_enabled=request.web_search_enabled,
+                chaoxing_request_delay_seconds=request.chaoxing_request_delay_seconds,
+                chaoxing_init_course_delay_seconds=request.chaoxing_init_course_delay_seconds,
+                output_language=request.output_language,
             )
+            services.invalidate_agent_graph_service()
+            services.invalidate_agent_workspace_indexes()
+            rag_runtime_changed = (
+                previous_settings is None
+                or _workspace_rag_runtime_signature(previous_settings) != _workspace_rag_runtime_signature(settings)
+                or request.rag_embedding_api_key is not None
+                or request.rag_rerank_api_key is not None
+            )
+            if rag_runtime_changed:
+                _invalidate_retrieval_runtime(services)
+            profile_changed = (
+                previous_settings is not None
+                and not embedding_profiles_equivalent(
+                    _workspace_embedding_profile(previous_settings),
+                    _workspace_embedding_profile(settings),
+                )
+            )
+            if profile_changed:
+                _schedule_index_refresh_if_ready(container, services, settings)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+        container.job_worker.update_concurrency(
+            settings.video_generation_concurrency
         )
-        if profile_changed:
-            _schedule_index_refresh_if_ready(container, services, settings)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        container.chaoxing_importer.configure_delays(
+            request_delay_seconds=settings.chaoxing_request_delay_seconds,
+            init_course_delay_seconds=settings.chaoxing_init_course_delay_seconds,
+        )
 
-    container.job_worker.update_concurrency(
-        settings.video_generation_concurrency
-    )
-    container.chaoxing_importer.configure_delays(
-        request_delay_seconds=settings.chaoxing_request_delay_seconds,
-        init_course_delay_seconds=settings.chaoxing_init_course_delay_seconds,
-    )
+        return _to_workspace_settings_response(settings)
 
-    return _to_workspace_settings_response(settings)
+    return await asyncio.to_thread(_apply_update)
 
 
 

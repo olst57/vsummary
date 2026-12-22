@@ -52,11 +52,15 @@ def select_local_media_paths(
     return [str(Path(path).resolve()) for path in selected_paths]
 
 
-def select_local_media_directory(*, initial_directory: Path | None = None) -> str | None:
+def select_local_media_directory(
+    *,
+    initial_directory: Path | None = None,
+    title: str = "选择媒体所在文件夹（按文件名自动匹配）",
+) -> str | None:
     """打开系统文件夹选择框，返回用户选择的文件夹绝对路径。"""
     resolved_initial = _nearest_existing_directory(initial_directory)
     if sys.platform == "darwin":
-        return _select_macos_directory(resolved_initial)
+        return _select_macos_directory(resolved_initial, prompt=title)
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -69,7 +73,7 @@ def select_local_media_directory(*, initial_directory: Path | None = None) -> st
         root.attributes("-topmost", True)
         try:
             selected_dir = filedialog.askdirectory(
-                title="选择媒体所在文件夹（按文件名自动匹配）",
+                title=title,
                 parent=root,
                 **({"initialdir": str(resolved_initial)} if resolved_initial is not None else {}),
             )
@@ -93,15 +97,20 @@ def _nearest_existing_directory(path: Path | None) -> Path | None:
         candidate = candidate.parent
 
 
-def _select_macos_directory(initial_directory: Path | None) -> str | None:
+def _select_macos_directory(
+    initial_directory: Path | None,
+    *,
+    prompt: str = "选择媒体所在文件夹",
+) -> str | None:
     script = '''
 on run argv
     try
         set folderPath to item 1 of argv
+        set promptText to item 2 of argv
         if folderPath is "" then
-            set selectedFolder to choose folder with prompt "选择媒体所在文件夹"
+            set selectedFolder to choose folder with prompt promptText
         else
-            set selectedFolder to choose folder with prompt "选择媒体所在文件夹" default location (POSIX file folderPath)
+            set selectedFolder to choose folder with prompt promptText default location (POSIX file folderPath)
         end if
         return POSIX path of selectedFolder
     on error number -128
@@ -111,7 +120,7 @@ end run
 '''
     with _PICKER_LOCK:
         result = subprocess.run(
-            ["/usr/bin/osascript", "-e", script, str(initial_directory or "")],
+            ["/usr/bin/osascript", "-e", script, str(initial_directory or ""), prompt],
             capture_output=True, text=True, check=False,
         )
     if result.returncode != 0:

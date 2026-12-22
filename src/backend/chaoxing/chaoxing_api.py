@@ -135,9 +135,20 @@ class ChaoxingDownloaderClient:
         self._init_course_delay_seconds = init_course_delay_seconds
         self._downloader_cls = downloader_cls
         self._lock = Lock()
+        self._delay_lock = Lock()
+        self._delay_generation = 0
+        self._loaded_delay_generation = -1
         self._init_cancel_event = Event()
         self._downloader = None
         self._antispider_counts: dict[str, int] = {}
+
+    def _current_delays(self) -> tuple[float, float, int]:
+        with self._delay_lock:
+            return (
+                self._request_delay_seconds,
+                self._init_course_delay_seconds,
+                self._delay_generation,
+            )
 
     @property
     def state_dir(self) -> Path:
@@ -149,10 +160,11 @@ class ChaoxingDownloaderClient:
         Returns:
             已初始化则返回 ``True``。
         """
+        request_delay, _, _ = self._current_delays()
         return bool(
             self._require_downloader_cls().is_initialized(
                 state_dir=str(self._state_dir),
-                request_delay=self._request_delay_seconds,
+                request_delay=request_delay,
             )
         )
 
@@ -173,10 +185,17 @@ class ChaoxingDownloaderClient:
         """
         with self._lock:
             self._init_cancel_event.clear()
+            request_delay, init_course_delay, generation = self._current_delays()
             try:
-                self._downloader = self._init_downloader(timeout_seconds=timeout_seconds)
+                self._downloader = self._init_downloader(
+                    timeout_seconds=timeout_seconds,
+                    request_delay=request_delay,
+                    init_course_delay=init_course_delay,
+                )
+                self._loaded_delay_generation = generation
             except ChaoxingInitCancelled:
                 self._downloader = None
+                self._loaded_delay_generation = -1
                 raise
             return self._downloader
 
@@ -185,34 +204,36 @@ class ChaoxingDownloaderClient:
         self._init_cancel_event.set()
 
     def configure_delays(self, *, request_delay_seconds: float, init_course_delay_seconds: float) -> None:
-        """更新请求延迟参数并清除现有下载器实例。
+        """更新请求延迟参数，在下一次 ``load`` 时生效。
 
-        延迟参数变更后需要重新 ``load`` 才能生效。
+        仅持有轻量级 ``_delay_lock``，不与长耗时 ``init`` / 课程导入锁互斥。
 
         Args:
             request_delay_seconds: 每次 API 请求间的延迟秒数。
             init_course_delay_seconds: 课程初始化阶段的延迟秒数。
         """
-        with self._lock:
+        with self._delay_lock:
             self._request_delay_seconds = request_delay_seconds
             self._init_course_delay_seconds = init_course_delay_seconds
-            self._downloader = None
+            self._delay_generation += 1
 
     def load(self):
         """加载（或重新加载）chaoxing-downloader 实例。
 
-        若实例为 ``None`` 则调用 ``ChaoxingDownloader.load`` 从本地 state
-        文件恢复登录态；否则直接返回已有实例。
+        若实例为 ``None`` 或延迟参数已更新，则调用 ``ChaoxingDownloader.load``
+        从本地 state 文件恢复登录态；否则直接返回已有实例。
 
         Returns:
             ``ChaoxingDownloader`` 实例。
         """
         with self._lock:
-            if self._downloader is None:
+            request_delay, _, generation = self._current_delays()
+            if self._downloader is None or self._loaded_delay_generation != generation:
                 self._downloader = self._require_downloader_cls().load(
                     state_dir=str(self._state_dir),
-                    request_delay=self._request_delay_seconds,
+                    request_delay=request_delay,
                 )
+                self._loaded_delay_generation = generation
             return self._downloader
 
     def list_courses(self):
@@ -281,7 +302,13 @@ class ChaoxingDownloaderClient:
             lambda: self.load().download_video(video_key, output_dir=output_dir, filename=filename, progress=progress)
         )
 
-    def _init_downloader(self, *, timeout_seconds: int):
+    def _init_downloader(
+        self,
+        *,
+        timeout_seconds: int,
+        request_delay: float | None = None,
+        init_course_delay: float | None = None,
+    ):
         """调用 chaoxing-downloader 的 ``init`` 方法并处理取消/异常。
 
         Args:
@@ -295,13 +322,19 @@ class ChaoxingDownloaderClient:
         """
         downloader_cls = self._require_downloader_cls()
         _validate_downloader_init_signature(downloader_cls)
+        if request_delay is None or init_course_delay is None:
+            current_request_delay, current_course_delay, _ = self._current_delays()
+            if request_delay is None:
+                request_delay = current_request_delay
+            if init_course_delay is None:
+                init_course_delay = current_course_delay
         try:
             return downloader_cls.init(
                 state_dir=str(self._state_dir),
                 timeout_seconds=timeout_seconds,
                 cancel_check=self._init_cancel_event.is_set,
-                request_delay=self._request_delay_seconds,
-                course_delay=self._init_course_delay_seconds,
+                request_delay=request_delay,
+                course_delay=init_course_delay,
             )
         except Exception as error:
             if _is_chaoxing_init_cancelled(error):
@@ -457,6 +490,7 @@ class ChaoxingDownloaderClient:
         """清空超星本地 state：清除下载器实例、反爬计数并删除 state 目录。"""
         with self._lock:
             self._downloader = None
+            self._loaded_delay_generation = -1
             self._antispider_counts.clear()
             if self._state_dir.exists():
                 shutil.rmtree(self._state_dir)
@@ -500,17 +534,16 @@ class ChaoxingCourseImporter:
         self._client.cancel_init()
 
     def configure_delays(self, *, request_delay_seconds: float, init_course_delay_seconds: float) -> None:
-        """配置请求延迟参数（导入锁保护）。
+        """配置请求延迟参数（不阻塞正在进行的登录或导入）。
 
         Args:
             request_delay_seconds: API 请求间隔（秒）。
             init_course_delay_seconds: 课程初始化延迟（秒）。
         """
-        with self._import_lock:
-            self._client.configure_delays(
-                request_delay_seconds=request_delay_seconds,
-                init_course_delay_seconds=init_course_delay_seconds,
-            )
+        self._client.configure_delays(
+            request_delay_seconds=request_delay_seconds,
+            init_course_delay_seconds=init_course_delay_seconds,
+        )
 
     def list_courses(self) -> list[ChaoxingCourseRecord]:
         """列出登录用户的所有超星课程（转为 DTO）。

@@ -50,6 +50,9 @@ class CookieRequiredError(RuntimeError):
 def requires_cookie(error: Exception) -> bool:
     if isinstance(error, CookieRequiredError):
         return True
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) == 412:
+        return True
     message = str(error).lower()
     # yt-dlp CLI exposes extractor errors as text, not structured error codes.
     return any(marker in message for marker in (
@@ -57,6 +60,7 @@ def requires_cookie(error: Exception) -> bool:
         "only available when logged in", "fresh cookies", "cookies are needed",
         "cookies are no longer valid", "cookie_required", "for the authentication",
         "only available for registered users", "http error 401", "401 unauthorized",
+        "http error 412", "412 precondition failed", "precondition failed",
     ))
 
 

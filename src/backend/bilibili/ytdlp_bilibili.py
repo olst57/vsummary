@@ -269,6 +269,10 @@ class BilibiliDownloader:
             reporter.cancelled(str(exc))
             raise
         except Exception as exc:
+            if _is_bilibili_412_error(exc):
+                cookie_error = CookieRequiredError(BILIBILI_COOKIE_REQUIRED_MESSAGE)
+                reporter.failed(str(cookie_error))
+                raise cookie_error from exc
             reporter.failed(str(exc))
             raise
 
@@ -702,10 +706,23 @@ def _extract_info(url: str, *, request_pacer: RequestPacer | None = None, select
                 attempt_options["cookiefile"] = str(cookie_file)
             with YoutubeDL(attempt_options) as ydl:
                 return ydl.extract_info(url, download=False)
-    payload = extract(selected_cookie) if selected_cookie is not None else run_with_cookie_fallback(extract, cookie)
+    try:
+        payload = extract(selected_cookie) if selected_cookie is not None else run_with_cookie_fallback(extract, cookie)
+    except Exception as error:
+        if _is_bilibili_412_error(error):
+            raise CookieRequiredError(BILIBILI_COOKIE_REQUIRED_MESSAGE) from error
+        raise
     if not isinstance(payload, dict):
         raise RuntimeError("yt-dlp 未返回有效元数据。")
     return payload
+
+
+def _is_bilibili_412_error(error: Exception) -> bool:
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) == 412:
+        return True
+    message = str(error).lower()
+    return "http error 412" in message or "412 precondition failed" in message or "precondition failed" in message
 
 
 def _extract_view_info(bvid: str, *, request_pacer: RequestPacer | None = None, selected_cookie: str | None = None) -> dict[str, object]:

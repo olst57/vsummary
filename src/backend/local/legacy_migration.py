@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.core.blob_store import BlobReference
 from backend.core.ids import new_ulid
+from backend.local.desktop_media_picker import select_local_media_directory
 from backend.video_summary.infrastructure.persistence.file_blob_store import FileBlobStore
 from backend.local.persistence.legacy_workspace_importer import LegacyWorkspaceImporter
 from backend.video_summary.infrastructure.persistence.models import LegacyMigrationRun, MediaObject, Series
@@ -30,17 +31,7 @@ class LegacyMigrationError(RuntimeError):
 
 
 def select_legacy_directory() -> str | None:
-    import tkinter as tk
-    from tkinter import filedialog
-
-    root = tk.Tk()
-    root.withdraw()
-    root.attributes("-topmost", True)
-    try:
-        selected = filedialog.askdirectory(title="选择旧版 VSummary 目录", parent=root, mustexist=True)
-    finally:
-        root.destroy()
-    return str(Path(selected).resolve()) if selected else None
+    return select_local_media_directory(title="选择旧版 VSummary 目录")
 
 
 def _looks_like_legacy_root(path: Path) -> bool:
@@ -307,7 +298,7 @@ class LegacyMigrationService:
                 media["state"] = "source_removed"
                 self._save_manifest(run_id, manifest)
         importer._import_agent_sessions(workspace_id)
-        importer._import_llm_usage()
+        importer._import_llm_usage(workspace_id)
         self._copy_data(source_root, include_data)
         videos_root = source_root / "videos"
         for item in manifest["series"]:

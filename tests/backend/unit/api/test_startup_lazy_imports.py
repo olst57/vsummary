@@ -195,26 +195,31 @@ def test_local_server_reuses_single_session_factory_wires_preload_and_disposes_i
             events.append("stop")
 
     fake_uvicorn = object()
-    with (
-        patch("backend.local.http.server.bootstrap_runtime_addons"),
-        patch("backend.local.persistence.managed_mysql.ManagedLocalMySql", _FakeManagedMySql),
-        patch(
-            "backend.video_summary.infrastructure.persistence.database.create_session_factory",
-            return_value=fake_sessions,
-        ) as create_sessions,
-        patch("backend.local.persistence.local_workspace_bootstrap.ensure_local_workspace_before_migration") as ensure_ws,
-        patch(
-            "backend.video_summary.infrastructure.persistence.sql_video_workspace.SqlVideoWorkspace.get_local_workspace_id",
-            return_value="ws-1",
-        ),
-        patch("backend.video_summary.infrastructure.persistence.sql_video_workspace.SqlVideoWorkspace"),
-        patch("backend.local.composition.build_local_container", return_value=MagicMock()),
-        patch("backend.local.http.app.create_app", return_value=MagicMock()),
-        patch.object(local_server_mod, "_build_local_uvicorn_server", return_value=fake_uvicorn),
-    ):
-        with local_server_mod.local_server(mysql_home=tmp_path / "mysql", data_root=tmp_path / "data") as srv:
-            assert srv is fake_uvicorn
-            events.append("running")
+    from backend.core.workspace_events import WORKSPACE_EVENTS
+
+    try:
+        with (
+            patch("backend.local.http.server.bootstrap_runtime_addons"),
+            patch("backend.local.persistence.managed_mysql.ManagedLocalMySql", _FakeManagedMySql),
+            patch(
+                "backend.video_summary.infrastructure.persistence.database.create_session_factory",
+                return_value=fake_sessions,
+            ) as create_sessions,
+            patch("backend.local.persistence.local_workspace_bootstrap.ensure_local_workspace_before_migration") as ensure_ws,
+            patch(
+                "backend.video_summary.infrastructure.persistence.sql_video_workspace.SqlVideoWorkspace.get_local_workspace_id",
+                return_value="ws-1",
+            ),
+            patch("backend.video_summary.infrastructure.persistence.sql_video_workspace.SqlVideoWorkspace"),
+            patch("backend.local.composition.build_local_container", return_value=MagicMock()),
+            patch("backend.local.http.app.create_app", return_value=MagicMock()),
+            patch.object(local_server_mod, "_build_local_uvicorn_server", return_value=fake_uvicorn),
+        ):
+            with local_server_mod.local_server(mysql_home=tmp_path / "mysql", data_root=tmp_path / "data") as srv:
+                assert srv is fake_uvicorn
+                events.append("running")
+    finally:
+        WORKSPACE_EVENTS.reset_shutdown()
 
     create_sessions.assert_called_once_with(db_options)
     ensure_ws.assert_called_once_with(fake_sessions)

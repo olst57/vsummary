@@ -15,6 +15,7 @@ from backend.api.dependencies import get_workspace_context
 from backend.core.context import WorkspaceContext
 from backend.core.chat_queue import ChatQueueFull
 from backend.api.adapters.chat_execution import ChatExecution
+from backend.api.adapters.job_status import durable_status
 from fastapi.responses import StreamingResponse
 
 from backend.agent.memory.context import AgentContext
@@ -151,6 +152,8 @@ def agent_chat_stream(request: AgentChatRequest, container: WorkspaceServicesDep
         except Exception as error:
             _log_agent_debug_trace(request, debug_trace)
             LOGGER.exception('Agent chat stream failed')
+            if execution is not None:
+                execution.finish('failed')
             yield encode_sse_event('error', {'message': _format_agent_error(error)})
         finally:
             if execution is not None:
@@ -211,18 +214,38 @@ def get_agent_context_usage(request: AgentContextUsageRequest, container: Worksp
 
 
 @router.get("/api/agent/memory/status")
-def get_agent_memory_status(container: WorkspaceServicesDep) -> dict[str, object]:
+def get_agent_memory_status(
+    container: WorkspaceServicesDep,
+    host: ApiContainerDep,
+) -> dict[str, object]:
     """GET /api/agent/memory/status — 查询知识记忆刷新进度。
 
-    返回后台知识记忆刷新任务的状态快照（进度百分比、状态、详情），
-    前端按需轮询此端点以展示刷新进度条。
+    优先从持久化 Job 控制面查询知识记忆刷新状态；若无持久任务记录，
+    则回退到进程内进度追踪器快照。
 
     Args:
-        container: FastAPI 依赖注入的 API 容器。
+        container: FastAPI 依赖注入的工作区服务集合。
+        host: FastAPI 依赖注入的 API 容器。
 
     Returns:
         包含 status、progress、detail 等字段的进度快照字典。
     """
+    job_repository = getattr(host, "job_repository", None)
+    workspace_id = getattr(container, "workspace_id", None)
+    if (
+        job_repository is not None
+        and hasattr(job_repository, "latest_for_resource")
+        and isinstance(workspace_id, str)
+        and workspace_id
+    ):
+        snapshot = durable_status(
+            job_repository,
+            workspace_id=workspace_id,
+            resource_id=workspace_id,
+            operations=("refresh_rag_index",),
+        )
+        if snapshot["job_id"] is not None:
+            return snapshot
     return container.knowledge_memory_progress_tracker.get_snapshot("agent-memory-refresh").to_dict()
 
 

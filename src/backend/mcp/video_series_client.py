@@ -661,5 +661,5 @@ def _resolve_local_media_paths(file_paths: list[str]) -> list[Path]:
         path = Path(file_path).expanduser()
         if not path.is_file():
             raise FileNotFoundError(f"local media file not found: {file_path}")
-        resolved.append(path)
+        resolved.append(path.resolve())
     return resolved

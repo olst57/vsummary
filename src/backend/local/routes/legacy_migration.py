@@ -44,7 +44,10 @@ LegacyMigrationServiceDep = Annotated[LegacyMigrationService, Depends(get_legacy
 
 @router.post("/api/legacy-migration/select-source")
 def select_source() -> dict[str, str | None]:
-    return {"path": select_legacy_directory()}
+    try:
+        return {"path": select_legacy_directory()}
+    except Exception as error:
+        raise HTTPException(status_code=503, detail=f"无法打开本机文件夹选择框：{error}") from error
 
 
 @router.post("/api/legacy-migration/inspect")

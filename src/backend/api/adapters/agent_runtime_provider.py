@@ -81,7 +81,6 @@ class LazyAgentRuntimeProvider:
         with self._lock:
             signature = self._build_config_signature()
             if self._cached_agent_graph_service is None or signature != self._graph_config_signature:
-                self._graph_config_signature = signature
                 env_settings = load_env_settings(self._root_dir)
                 agent_base_url = normalize_openai_base_url(env_settings.base_url)
                 _ensure_agent_api_key(env_settings.provider, env_settings.api_key, agent_base_url)
@@ -174,6 +173,7 @@ class LazyAgentRuntimeProvider:
                     memory_compactor=memory_compactor,
                     answer_stream_gateway=planner_gateway,
                 )
+                self._graph_config_signature = signature
             return self._cached_agent_graph_service
 
     def invalidate_agent_graph_service(self) -> None:

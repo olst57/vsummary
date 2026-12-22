@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 
 from backend.api.adapters.job_status import durable_status
+from backend.core.workspace_events import WORKSPACE_EVENTS
 
 from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -1184,22 +1185,68 @@ async def stream_video_generation_progress(
     series_id: str,
     video_id: str,
     container: WorkspaceServicesDep,
+    job_repository: JobRepositoryDep,
     request: Request = None,
 ) -> StreamingResponse:
     """GET /api/videos/{series_id}/{video_id}/generate/progress — 订阅单视频生成进度流（SSE）。
 
-    以 SSE 推送视频生成的状态变化、进度百分比与详情（ASR → LLM 总结 → 落盘）；
-    到达 terminal 状态后自动关闭。
+    优先从持久化 Job 控制面推送视频生成状态；若无持久任务记录，
+    回退到进程内进度追踪器；到达 terminal 状态、服务停机或客户端断开后自动关闭。
 
     Args:
         series_id: 系列 ID。
         video_id: 视频 ID。
-        container: FastAPI 依赖注入的 API 容器。
+        container: FastAPI 依赖注入的工作区服务集合。
+        job_repository: 持久化 Job 仓库。
 
     Returns:
         StreamingResponse（`text/event-stream`）。
     """
     task_id = _build_task_id(series_id, video_id)
+    has_durable_job = False
+    if job_repository is not None and hasattr(job_repository, "latest_for_resource"):
+        initial_durable = await asyncio.to_thread(
+            durable_status,
+            job_repository,
+            workspace_id=container.workspace_id,
+            resource_id=video_id,
+            operations=("generate_summary", "generate_transcript", "process_agent_video"),
+        )
+        has_durable_job = initial_durable["job_id"] is not None
+
+    if has_durable_job:
+        async def durable_events():
+            last_payload: str | None = None
+            while not WORKSPACE_EVENTS.is_shutting_down:
+                if request is not None and await request.is_disconnected():
+                    return
+                snapshot = await asyncio.to_thread(
+                    durable_status,
+                    job_repository,
+                    workspace_id=container.workspace_id,
+                    resource_id=video_id,
+                    operations=("generate_summary", "generate_transcript", "process_agent_video"),
+                )
+                if WORKSPACE_EVENTS.is_shutting_down or (request is not None and await request.is_disconnected()):
+                    return
+                encoded = json.dumps(snapshot, ensure_ascii=False)
+                if encoded != last_payload:
+                    last_payload = encoded
+                    yield f"data: {encoded}\n\n"
+                if snapshot["status"] in {"succeeded", "failed", "cancelled", "idle"}:
+                    return
+                await asyncio.sleep(0.25)
+
+        return StreamingResponse(
+            durable_events(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     return StreamingResponse(
         stream_progress_events(
             tracker=container.generation_progress_tracker,
@@ -1251,16 +1298,28 @@ def get_video_generation_status(
 
 
 @router.get("/api/series/{series_id}/generate/progress")
-async def stream_series_generation_progress(series_id: str, container: WorkspaceServicesDep, job_repository: JobRepositoryDep, job_id: str) -> StreamingResponse:
+async def stream_series_generation_progress(
+    series_id: str,
+    container: WorkspaceServicesDep,
+    job_repository: JobRepositoryDep,
+    job_id: str,
+    request: Request = None,
+) -> StreamingResponse:
     await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
+
     async def events():
-        while True:
+        while not WORKSPACE_EVENTS.is_shutting_down:
+            if request is not None and await request.is_disconnected():
+                return
             payload = await asyncio.to_thread(get_series_generation_status, series_id, container, job_repository, job_id=job_id)
+            if WORKSPACE_EVENTS.is_shutting_down or (request is not None and await request.is_disconnected()):
+                return
             yield f"event: progress\ndata: {json.dumps(payload['snapshot'], ensure_ascii=False)}\n\n"
             if payload["snapshot"]["status"] in {"succeeded", "failed", "cancelled", "idle"}:
                 return
             await asyncio.sleep(0.5)
-    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.get("/api/series/{series_id}/generate/status")

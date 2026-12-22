@@ -6,7 +6,7 @@ from backend.core.context import WorkspaceContext
 from backend.video_summary.infrastructure.import_preview import ImportPreviewStore
 from backend.api.schemas.responses import SeriesResponse
 from backend.video_summary.library.usecases.linked_videos import detect_external_provider
-from backend.external.ytdlp import ExternalVideoResolutionError
+from backend.api.routes.linked import _linked_resolution_http_error
 
 router=APIRouter()
 
@@ -25,6 +25,7 @@ def preview_store(services,context):
 
 @router.post('/api/import/linked/preview')
 async def preview_linked(data:LinkedPreviewRequest,services:WorkspaceServicesDep,context:WorkspaceContext=Depends(get_workspace_context)):
+    provider = data.provider or ""
     try:
         provider=data.provider or detect_external_provider(data.url)
         series=await services.resolve_linked_series.preview(provider=provider,url=data.url)
@@ -37,10 +38,8 @@ async def preview_linked(data:LinkedPreviewRequest,services:WorkspaceServicesDep
             'requested':bool(video.source_id) and (video.source_id in data.url or video.source_id in (series.source_url or ''))} for video in series.videos]
         return preview_store(services,context).create('linked',series.title,items,linked=series)
     except ValueError as error:raise HTTPException(422,str(error)) from error
-    except ExternalVideoResolutionError as error:
-        status_code={"cookie_required":409,"invalid_url":422,"format_unavailable":422,"failed":502}.get(error.kind,502)
-        raise HTTPException(status_code,str(error)) from error
-    except RuntimeError as error:raise HTTPException(502,str(error)) from error
+    except HTTPException:raise
+    except Exception as error:raise _linked_resolution_http_error(provider,error) from error
 
 @router.post('/api/import/linked/{token}/commit')
 def commit_linked(token:str,data:ImportSelectionRequest,services:WorkspaceServicesDep,context:WorkspaceContext=Depends(get_workspace_context)):

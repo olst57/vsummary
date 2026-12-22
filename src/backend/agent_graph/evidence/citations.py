@@ -60,7 +60,7 @@ def build_citations_from_graph_result(result: dict[str, object]) -> list[Citatio
             continue
         source_type = str(item.get("source_type", "")).strip()
         if source_type == "web_search":
-            next_id = _append_web_search_item(citations, item, next_id)
+            next_id = _append_web_search_item(citations, item, citation_id, next_id)
             continue
 
         video_id = str(item.get("video_id", "")).strip()
@@ -93,19 +93,20 @@ def build_citations_from_graph_result(result: dict[str, object]) -> list[Citatio
             continue
 
         if source_type in {"transcript_chunk", "transcript_full"}:
-            segment_citations = _transcript_segment_citations(
-                item=item,
-                citation_id=citation_id,
-                title=title,
-                used_citation_ids=used_citation_ids,
-            )
-            if segment_citations:
-                citations.extend(segment_citations)
-                next_id += 1
-                continue
             if used_citation_ids is not None:
-                next_id += 1
-                continue
+                segment_citations = _transcript_segment_citations(
+                    item=item,
+                    citation_id=citation_id,
+                    title=title,
+                    used_citation_ids=used_citation_ids,
+                )
+                if segment_citations:
+                    citations.extend(segment_citations)
+                    next_id += 1
+                    continue
+                if _has_transcript_segments(item) or citation_id not in used_citation_ids:
+                    next_id += 1
+                    continue
             slot_candidates = _to_slot_candidates(item.get("matches"))
             best_match = item.get("best_match")
             if isinstance(best_match, dict):
@@ -265,12 +266,18 @@ def _citation_id(item: dict[str, object], fallback_id: int) -> str:
     return str(fallback_id)
 
 
-def _append_web_search_item(citations: list[CitationReference], item: dict[str, object], next_id: int) -> int:
+def _append_web_search_item(
+    citations: list[CitationReference],
+    item: dict[str, object],
+    citation_id: str,
+    next_id: int,
+) -> int:
     """追加一条 web_search 类型的 citation（无 URL 时跳过）。
 
     Args:
         citations: 累积输出的 citation 列表（就地修改）。
         item: web_search 证据项。
+        citation_id: 与正文 `[N]` 对齐的稳定 citation ID。
         next_id: 当前可用的 citation ID 起点。
 
     Returns:
@@ -282,7 +289,7 @@ def _append_web_search_item(citations: list[CitationReference], item: dict[str, 
     title = _as_str(item.get("title")) or url
     citations.append(
         CitationReference(
-            id=str(next_id),
+            id=citation_id,
             label=title,
             source_type="web",
             search_scope="web",
@@ -407,6 +414,11 @@ def _append_video_graph_items(citations: list[CitationReference], items: object,
         )
         next_id += 1
     return next_id
+
+
+def _has_transcript_segments(item: dict[str, object]) -> bool:
+    raw_segments = item.get("segments")
+    return isinstance(raw_segments, list) and any(isinstance(segment, dict) for segment in raw_segments)
 
 
 def _transcript_segment_citations(

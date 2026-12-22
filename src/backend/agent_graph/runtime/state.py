@@ -58,6 +58,7 @@ class AgentGraphState(TypedDict):
     web_search_results: NotRequired[list[dict[str, object]]]
     web_search_used: NotRequired[bool]
     evidence_items: NotRequired[list[dict[str, object]]]
+    used_evidence_ids: NotRequired[list[str]]
     answer_payload: NotRequired[dict[str, object]]
     tool_calls: NotRequired[list[dict[str, object]]]
     tool_results: NotRequired[list[dict[str, object]]]

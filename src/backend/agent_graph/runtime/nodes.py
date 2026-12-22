@@ -488,6 +488,13 @@ def build_synthesize_answer_node(*, series_answer_synthesizer) -> Callable[[Agen
         )
         next_state = dict(state)
         next_state["answer_payload"] = payload.model_dump(mode="json")
+        used_evidence_ids = [
+            item.strip()
+            for item in getattr(payload, "citations", [])
+            if isinstance(item, str) and item.strip()
+        ]
+        if used_evidence_ids:
+            next_state["used_evidence_ids"] = used_evidence_ids
         return append_answer_to_state(next_state, payload.answer)
 
     return synthesize_answer

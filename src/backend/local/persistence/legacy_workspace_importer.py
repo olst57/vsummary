@@ -61,7 +61,7 @@ class LegacyWorkspaceImporter:
                         failures.append(f"{directory.name}: {error}")
         try:
             self._import_agent_sessions(workspace_id)
-            self._import_llm_usage()
+            self._import_llm_usage(workspace_id)
         except Exception as error:
             failures.append(f"agent state: {error}")
         videos_root = self._root_dir / "videos"
@@ -175,11 +175,12 @@ class LegacyWorkspaceImporter:
                 session.execute(__import__("sqlalchemy").text("INSERT INTO agent_session_snapshots (workspace_id,session_id,memory_key,payload,updated_at) VALUES (:workspace,:id,:key,CAST(:payload AS JSON),NOW()) ON DUPLICATE KEY UPDATE memory_key=VALUES(memory_key),payload=VALUES(payload),updated_at=NOW()"), {"workspace": workspace_id, "id": session_id, "key": memory_key, "payload": json.dumps(payload, ensure_ascii=False)})
             self._record("agent_session", key, "agent_session", session_id[:26], "imported", _sha256(path))
 
-    def _import_llm_usage(self) -> None:
+    def _import_llm_usage(self, workspace_id: str | None = None, *, actor_id: str = "local-user") -> None:
         path = self._root_dir / "data" / "usage" / "llm_usage.sqlite3"
         key = "llm_usage/sqlite"
         if not path.is_file() or self._mapped("llm_usage", key) is not None:
             return
+        resolved_workspace_id = workspace_id or self._workspace_id()
         connection = sqlite3.connect(path)
         try:
             rows = connection.execute("SELECT created_at,category,provider,base_url,model,prompt_tokens,completion_tokens,total_tokens FROM llm_usage").fetchall()
@@ -187,7 +188,25 @@ class LegacyWorkspaceImporter:
             connection.close()
         with self._session_factory.begin() as session:
             for row in rows:
-                session.execute(__import__("sqlalchemy").text("INSERT INTO llm_usage (id,created_at,category,provider,base_url,model,prompt_tokens,completion_tokens,total_tokens) VALUES (:id,:created,:category,:provider,:base,:model,:prompt,:completion,:total)"), {"id": new_ulid(), "created": row[0], "category": row[1], "provider": row[2], "base": row[3], "model": row[4], "prompt": row[5], "completion": row[6], "total": row[7]})
+                session.execute(
+                    __import__("sqlalchemy").text(
+                        "INSERT INTO llm_usage (id,workspace_id,actor_id,created_at,category,provider,base_url,model,prompt_tokens,completion_tokens,total_tokens) "
+                        "VALUES (:id,:workspace,:actor,:created,:category,:provider,:base,:model,:prompt,:completion,:total)"
+                    ),
+                    {
+                        "id": new_ulid(),
+                        "workspace": resolved_workspace_id,
+                        "actor": actor_id,
+                        "created": row[0],
+                        "category": row[1],
+                        "provider": row[2],
+                        "base": row[3],
+                        "model": row[4],
+                        "prompt": row[5],
+                        "completion": row[6],
+                        "total": row[7],
+                    },
+                )
         self._record("llm_usage", key, "llm_usage", "", "imported", _sha256(path))
 
     def is_completed(self) -> bool:

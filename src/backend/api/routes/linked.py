@@ -22,6 +22,7 @@ from backend.bilibili.ytdlp_bilibili import (
     BILIBILI_COOKIE_REQUIRED_MESSAGE,
 )
 from backend.external.ytdlp import ExternalVideoResolutionError
+from backend.shared.ytdlp import CookieRequiredError
 from backend.video_summary.infrastructure.persistence.control_plane_repository import ControlPlaneConflictError
 
 router = APIRouter()
@@ -52,7 +53,7 @@ async def process_agent_series(
         target_video_ids = video_ids or [
             video.id
             for video in series.videos
-            if not video.processed
+            if (not video.has_transcript if payload.processing_mode == "transcript" else not video.processed)
         ]
         if not target_video_ids:
             raise ValueError("agent series has no pending videos")
@@ -265,19 +266,31 @@ async def resolve_linked_video(
     return VideoCardResponse.from_model(video)
 
 
-def _is_bilibili_cookie_required_error(error: RuntimeError) -> bool:
+def _is_bilibili_cookie_required_error(error: Exception) -> bool:
+    if isinstance(error, CookieRequiredError):
+        return True
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) == 412:
+        return True
     message = str(error)
+    lowered = message.lower()
     return (
         BILIBILI_COOKIE_REQUIRED_MESSAGE in message
-        or "HTTP Error 412" in message
-        or "Precondition Failed" in message
+        or "http error 412" in lowered
+        or "412 precondition failed" in lowered
+        or "precondition failed" in lowered
     )
 
 
 def _linked_resolution_http_error(provider: str, error: Exception) -> HTTPException:
     message = str(error)
     if isinstance(error, ExternalVideoResolutionError):
-        status_code = {"cookie_required": 409, "invalid_url": 422, "failed": 502}.get(error.kind, 502)
+        status_code = {
+            "cookie_required": 409,
+            "invalid_url": 422,
+            "format_unavailable": 422,
+            "failed": 502,
+        }.get(error.kind, 502)
         return HTTPException(status_code=status_code, detail=message)
     if provider.lower() == "bilibili" and _is_bilibili_cookie_required_error(error):
         return HTTPException(status_code=409, detail=BILIBILI_COOKIE_REQUIRED_MESSAGE)
