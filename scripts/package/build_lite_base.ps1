@@ -251,7 +251,7 @@ foreach ($uf in @("__init__.py", "apply_and_restart.py", "update.py")) {
 if (-not [string]::IsNullOrWhiteSpace($ResolvedManifest)) {
     $DestManifest = Join-Path $DestUpdater "runtime-addons-manifest.json"
     Copy-Item -LiteralPath $ResolvedManifest -Destination $DestManifest -Force
-    $ValidateManifestCode = @"
+    $ValidateManifestCode = @'
 import json, re, sys
 from pathlib import Path
 
@@ -297,8 +297,8 @@ missing_ids = sorted(required_ids - seen)
 if missing_ids:
     raise SystemExit(f'Manifest missing required addon entries: {missing_ids}')
 print(f'[OK] Validated bundled runtime-addons-manifest.json ({len(seen)} addons, abi={expected_abi})')
-"@
-    & $StagedPython -c $ValidateManifestCode $PackRoot $DestManifest
+'@
+    $ValidateManifestCode | & $StagedPython - $PackRoot $DestManifest
     if ($LASTEXITCODE -ne 0) {
         throw "Bundled runtime-addons-manifest.json validation failed ($LASTEXITCODE)"
     }
