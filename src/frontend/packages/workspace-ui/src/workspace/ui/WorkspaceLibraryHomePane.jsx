@@ -551,6 +551,9 @@ export function WorkspaceLibraryHomePane({
   useEffect(() => {
     const available = new Set(regularSeries.map((series) => series.id));
     setSelectedIds((current) => current.filter((id) => available.has(id)));
+    if (regularSeries.length === 0) {
+      setSelecting(false);
+    }
   }, [seriesIdsKey]);
   const toggleSelected = (id) => setSelectedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
   const stopSelecting = () => {

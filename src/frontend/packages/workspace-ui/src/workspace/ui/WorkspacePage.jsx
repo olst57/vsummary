@@ -1,7 +1,7 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Captions, MonitorPlay, X } from "lucide-react";
+import { AlertTriangle, Captions, MonitorPlay, X } from "lucide-react";
 import { formatTimestamp } from "../../shared/lib/time";
 import { SERIES_TOOL_TILES, TOOL_TILES } from "./workspaceToolMeta";
 import { WorkspaceLibraryPanel } from "./WorkspaceLibraryPanel";
@@ -1759,7 +1759,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               renderCustomContentPane={b1Anchored.isDualPane ? null : () => (
                 <WorkspaceErrorBoundary
                   label="多面板视图"
-                  resetKey={`${selectedContextType}:${activeSeries?.id ?? ""}:${selectedVideo?.id ?? ""}`}
+                  resetKeys={[selectedContextType, activeSeries?.id ?? null, selectedVideo?.id ?? null]}
                 >
                   <Suspense fallback={<div className="flex h-full items-center justify-center p-8 text-xs text-muted">加载工作区面板中…</div>}>
                     <WorkspaceStudioPanels
@@ -1788,7 +1788,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           ) : (
             <WorkspaceErrorBoundary
               label="多面板视图"
-              resetKey={`${selectedContextType}:${activeSeries?.id ?? ""}:${selectedVideo?.id ?? ""}`}
+              resetKeys={[selectedContextType, activeSeries?.id ?? null, selectedVideo?.id ?? null]}
             >
               <Suspense fallback={<div className="flex h-full items-center justify-center p-8 text-xs text-muted">加载工作区面板中…</div>}>
                 <WorkspaceStudioPanels

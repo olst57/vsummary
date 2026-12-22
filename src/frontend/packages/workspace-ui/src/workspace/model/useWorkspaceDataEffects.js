@@ -2,6 +2,10 @@ import { useEffect, useMemo } from "react";
 import { buildAgentChatContextPayload } from "./workspaceChatRuntime";
 import { BACKEND_HEALTH_RETRY_DELAY_MS } from "./workspaceControllerConstants";
 import {
+  hasActiveGenerationSubscription,
+  registerActiveGenerationSubscription,
+} from "./workspaceControllerUtils";
+import {
   buildSeriesGenerationTaskKey,
   buildVideoGenerationTaskKey,
   findSeriesById,
@@ -64,14 +68,28 @@ function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch 
   if (!taskKey || !jobId) {
     return;
   }
+  const registryKey = `video:${jobId}`;
   const existing = generationSubscriptions.get(taskKey);
-  if (existing?.jobId === jobId) {
+  if (existing?.jobId === jobId || hasActiveGenerationSubscription(api, registryKey)) {
     return;
   }
   if (existing) {
     clearGenerationSubscription(taskKey);
   }
-  const unsubscribe = subscribeDurableJobProgress(jobId, (snapshot) => {
+  const releaseRegistry = registerActiveGenerationSubscription(api, registryKey);
+  let rawUnsubscribe = null;
+  let finished = false;
+  const unsubscribe = () => {
+    finished = true;
+    releaseRegistry();
+    if (typeof rawUnsubscribe === "function") {
+      const fn = rawUnsubscribe;
+      rawUnsubscribe = null;
+      fn();
+    }
+  };
+  generationSubscriptions.set(taskKey, { jobId, unsubscribe });
+  rawUnsubscribe = subscribeDurableJobProgress(jobId, (snapshot) => {
     dispatch({
       type: "generation_progress_updated",
       taskKey,
@@ -82,6 +100,7 @@ function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch 
       progress: snapshot.progress,
       snapshot,
       subscriptionActive: isGenerationSnapshotActive(snapshot),
+      contentRefreshed: snapshot.status === "completed",
     });
     if (snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "cancelled") {
       clearGenerationSubscription(taskKey);
@@ -93,16 +112,39 @@ function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch 
       dispatch({ type: "load_failed", seriesId, videoId, message: snapshot.error });
     }
   });
-  generationSubscriptions.set(taskKey, { jobId, unsubscribe });
+  if (finished && typeof rawUnsubscribe === "function") {
+    const fn = rawUnsubscribe;
+    rawUnsubscribe = null;
+    fn();
+  }
 }
 
 function ensureSeriesGenerationSubscription({ seriesId, runId, jobId, dispatch }) {
   const taskKey = buildSeriesGenerationTaskKey(seriesId);
   const subscriptionKey = `${taskKey}:${jobId}`;
-  if (!taskKey || !jobId || generationSubscriptions.has(subscriptionKey)) {
+  const registryKey = jobId ? `series:${jobId}` : null;
+  if (
+    !taskKey
+    || !jobId
+    || generationSubscriptions.has(subscriptionKey)
+    || hasActiveGenerationSubscription(api, registryKey)
+  ) {
     return;
   }
-  const unsubscribe = subscribeSeriesGenerationProgress(seriesId, jobId, (snapshot) => {
+  const releaseRegistry = registerActiveGenerationSubscription(api, registryKey);
+  let rawUnsubscribe = null;
+  let finished = false;
+  const unsubscribe = () => {
+    finished = true;
+    releaseRegistry();
+    if (typeof rawUnsubscribe === "function") {
+      const fn = rawUnsubscribe;
+      rawUnsubscribe = null;
+      fn();
+    }
+  };
+  generationSubscriptions.set(subscriptionKey, { jobId, unsubscribe });
+  rawUnsubscribe = subscribeSeriesGenerationProgress(seriesId, jobId, (snapshot) => {
     dispatch({
       type: "generation_progress_updated",
       taskKey,
@@ -127,7 +169,11 @@ function ensureSeriesGenerationSubscription({ seriesId, runId, jobId, dispatch }
       dispatch({ type: "load_failed", message: snapshot.error });
     }
   });
-  generationSubscriptions.set(subscriptionKey, { jobId, unsubscribe });
+  if (finished && typeof rawUnsubscribe === "function") {
+    const fn = rawUnsubscribe;
+    rawUnsubscribe = null;
+    fn();
+  }
 }
 
 function useWorkspaceDataEffects(state, dispatch) {
@@ -165,7 +211,7 @@ function useWorkspaceDataEffects(state, dispatch) {
   const completedContentJobs = [
     state.generationTasksByKey[buildVideoGenerationTaskKey(state.selectedSeriesId, state.selectedVideoId)],
     state.generationTasksByKey[buildSeriesGenerationTaskKey(state.selectedSeriesId)],
-  ].filter((task) => task?.snapshot?.status === "completed").map((task) => task.jobId).join("|");
+  ].filter((task) => task?.snapshot?.status === "completed" && !task?.contentRefreshed).map((task) => task.jobId).join("|");
   useEffect(() => () => {
     for (const taskKey of generationSubscriptions.keys()) {
       clearGenerationSubscription(taskKey);

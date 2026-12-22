@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Sparkles, ArrowUp, LoaderCircle, Square, ChevronLeft, ChevronRight, Wrench, Clock3, BrainCircuit, CheckCircle2, FileText, PlayCircle, Plus, MessagesSquare } from "lucide-react";
 import { isImeComposing } from "../../shared/lib/isImeComposing";
 import { formatRange } from "../../shared/lib/time";
+import { useOutsidePointerUp } from "../../shared/lib/useOutsidePointerUp";
 
 import { CopyToClipboardButton } from "./shared/CopyToClipboardButton";
 import { WorkspaceErrorBoundary } from "./shared/WorkspaceErrorBoundary";
@@ -23,14 +24,40 @@ const SUGGESTED_PROMPTS = [
 
 export function WorkspaceChatSessionManager({ chatSessions = [], activeSessionId = null, onSelectChatSession, onStartNewChat }) {
   const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+  const triggerRef = useRef(null);
+  const outsideRefs = useMemo(() => [containerRef], []);
   const chatSessionOptions = useMemo(
     () => chatSessions.map((session) => ({ id: session.id, label: session.title || "新话题" })),
     [chatSessions],
   );
 
+  useOutsidePointerUp(open, outsideRefs, () => setOpen(false));
+
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    function handleKeyDown(event) {
+      if (isImeComposing(event)) {
+        return;
+      }
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus?.({ preventScroll: true });
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [open]);
+
   return (
-    <div className="relative flex h-full items-center">
+    <div ref={containerRef} className="relative flex h-full items-center">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-label={open ? "收起对话管理" : "展开对话管理"}
@@ -359,7 +386,7 @@ export function WorkspaceChatPanel({
               />
             ))}
 
-            {chatPending && chatMessages.every((message) => message.kind == null) ? (
+            {shouldShowPendingThinkingIndicator(chatMessages, chatPending) ? (
               <div className="flex max-w-2xl items-start gap-2.5">
                 <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-accent shadow-sm">
                   <LoaderCircle size={14} className="animate-spin text-on-accent" />
@@ -424,6 +451,26 @@ export function WorkspaceChatPanel({
         )}
       </div>
     </div>
+  );
+}
+
+function shouldShowPendingThinkingIndicator(chatMessages, chatPending) {
+  if (!chatPending) {
+    return false;
+  }
+  let latestUserIndex = -1;
+  for (let index = chatMessages.length - 1; index >= 0; index -= 1) {
+    if (chatMessages[index]?.role === "user") {
+      latestUserIndex = index;
+      break;
+    }
+  }
+  if (latestUserIndex === -1) {
+    return chatMessages.length === 0 || chatMessages.every((message) => message.id === "assistant-welcome");
+  }
+  const trailingMessages = chatMessages.slice(latestUserIndex + 1);
+  return !trailingMessages.some(
+    (message) => message?.role === "assistant" || message?.kind != null,
   );
 }
 

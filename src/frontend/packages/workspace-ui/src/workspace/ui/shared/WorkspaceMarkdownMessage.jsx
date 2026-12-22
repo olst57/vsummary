@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { collectOutlineHeadings, splitThinkBlocks } from "../../model/markdownOutline";
 import { CopyToClipboardButton } from "./CopyToClipboardButton";
 
 const CITATION_PREVIEW_TEXT_MAX_LENGTH = 300;
@@ -14,7 +15,6 @@ const CITATION_PREVIEW_WIDTH = 360;
 const CITATION_PREVIEW_ESTIMATED_MAX_HEIGHT = 260;
 const CITATION_PREVIEW_GAP = 8;
 const CITATION_PREVIEW_VIEWPORT_PADDING = 16;
-const THINK_BLOCK_PATTERN = /<think>([\s\S]*?)(?:<\/think>|$)/gi;
 const NOTE_IMAGE_MARKER_PATTERN = /\[\[IMG:(\d+(?::\d{2}){1,2}(?:\.\d+)?|\d+(?:\.\d+)?)\]\]/g;
 const MarkdownRenderContext = createContext(null);
 // Hoisted so streaming updates do not recreate these arrays for every message.
@@ -167,27 +167,6 @@ function preprocessMarkdownContent(content, noteImageContext, citations) {
       citations,
     ),
   );
-}
-
-function splitThinkBlocks(content) {
-  if (typeof content !== "string" || !content) {
-    return [];
-  }
-  const parts = [];
-  let cursor = 0;
-  let match;
-  THINK_BLOCK_PATTERN.lastIndex = 0;
-  while ((match = THINK_BLOCK_PATTERN.exec(content)) !== null) {
-    if (match.index > cursor) {
-      parts.push({ type: "answer", content: content.slice(cursor, match.index) });
-    }
-    parts.push({ type: "think", content: match[1] ?? "", isOpen: !match[0].toLowerCase().endsWith("</think>") });
-    cursor = THINK_BLOCK_PATTERN.lastIndex;
-  }
-  if (cursor < content.length) {
-    parts.push({ type: "answer", content: content.slice(cursor) });
-  }
-  return parts.filter((part) => part.content.trim());
 }
 
 function formatCitationSlot(slot) {
@@ -557,13 +536,8 @@ function replaceNoteImageMarkers(content, noteImageContext) {
   });
 }
 
-function MarkdownSegment({ content, citations, headingIds, onOpenCitationReference, noteImageContext, onSeek, onOpenTranscriptAtTime }) {
+function MarkdownSegment({ renderedContent, normalizedCitations, headingIds, onOpenCitationReference, onSeek, onOpenTranscriptAtTime }) {
   const {api}=useWorkspaceRuntime();
-  const normalizedCitations = useMemo(() => normalizeCitations(citations), [citations]);
-  const renderedContent = useMemo(
-    () => preprocessMarkdownContent(content, noteImageContext, normalizedCitations),
-    [content, noteImageContext, normalizedCitations],
-  );
   const citationMap = useMemo(() => new Map(normalizedCitations.map((citation) => [citation.id, citation])), [normalizedCitations]);
   const renderContext = useMemo(
     () => ({ citationMap, headingIds, onOpenCitationReference, onSeek, onOpenTranscriptAtTime }),
@@ -587,20 +561,48 @@ function MarkdownSegment({ content, citations, headingIds, onOpenCitationReferen
 }
 
 export const WorkspaceMarkdownMessage = memo(function WorkspaceMarkdownMessage({ content, isStreaming = false, citations = null, headingIds = null, onOpenCitationReference, noteImageContext = null, onSeek = null, onOpenTranscriptAtTime = null }) {
-  const parts = useMemo(() => splitThinkBlocks(content), [content]);
+  const normalizedCitations = useMemo(() => normalizeCitations(citations), [citations]);
+  const segments = useMemo(() => {
+    const parts = splitThinkBlocks(content);
+    const resolvedParts = parts.length ? parts : [{ type: "answer", content }];
+    let headingCursor = 0;
+    const isSequentialHeadingIds = Array.isArray(headingIds) && headingIds.length > 0;
+    return resolvedParts.map((part) => {
+      if (part.type === "think") {
+        return part;
+      }
+      const renderedContent = preprocessMarkdownContent(part.content, noteImageContext, normalizedCitations);
+      let segmentHeadingIds = headingIds;
+      if (isSequentialHeadingIds) {
+        const mapped = {};
+        collectOutlineHeadings(renderedContent).forEach(({ line }) => {
+          const nextId = headingIds[headingCursor];
+          headingCursor += 1;
+          if (typeof nextId === "string" && nextId) {
+            mapped[line] = nextId;
+          }
+        });
+        segmentHeadingIds = mapped;
+      }
+      return {
+        ...part,
+        renderedContent,
+        segmentHeadingIds,
+      };
+    });
+  }, [content, noteImageContext, normalizedCitations, headingIds]);
   return (
     <div className="flex flex-col gap-4">
-      {(parts.length ? parts : [{ type: "answer", content }]).map((part, index) => (
+      {segments.map((part, index) => (
         part.type === "think" ? (
           <ThinkBlock key={`${part.type}-${index}`} content={part.content} isThinking={isStreaming && part.isOpen} />
         ) : (
           <MarkdownSegment
             key={`${part.type}-${index}`}
-            content={part.content}
-            citations={citations}
-            headingIds={headingIds}
+            renderedContent={part.renderedContent}
+            normalizedCitations={normalizedCitations}
+            headingIds={part.segmentHeadingIds}
             onOpenCitationReference={onOpenCitationReference}
-            noteImageContext={noteImageContext}
             onSeek={onSeek}
             onOpenTranscriptAtTime={onOpenTranscriptAtTime}
           />

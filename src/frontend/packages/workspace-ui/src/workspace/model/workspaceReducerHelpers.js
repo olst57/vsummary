@@ -29,7 +29,8 @@ export function buildPlayerSeekRequest(seek, videoId) {
 function hasLoadScope(action) {
   return Object.prototype.hasOwnProperty.call(action, "seriesId")
     || Object.prototype.hasOwnProperty.call(action, "videoId")
-    || Object.prototype.hasOwnProperty.call(action, "seriesScope");
+    || Object.prototype.hasOwnProperty.call(action, "seriesScope")
+    || Object.prototype.hasOwnProperty.call(action, "chatScopeKey");
 }
 
 export function matchesLoadScope(state, action) {
@@ -37,6 +38,9 @@ export function matchesLoadScope(state, action) {
     // Legacy unscoped dispatches keep working; every in-package dispatch site
     // now sends its scope so late cross-video responses can be ignored.
     return true;
+  }
+  if (Object.prototype.hasOwnProperty.call(action, "chatScopeKey")) {
+    return (state.chatScopeKey ?? null) === (action.chatScopeKey ?? null);
   }
   const seriesId = action.seriesId ?? null;
   if (action.seriesScope === true) {

@@ -19,7 +19,7 @@ export function useWorkspaceController() {
   const {host,api,useDataEffects,createContentActions}=useWorkspaceRuntime();
   const [state, dispatch] = useReducer(workspaceReducer, {storage:host.storage, ui:host.initialUi, processingMode:host.initialProcessingMode}, createInitialWorkspaceState);
   const {getVideoPreviewUrl,loadWorkspaceLibrary}=api;
-  const chatAbortControllerRef = useRef(null);
+  const chatAbortControllerRef = useRef(new Map());
 
   useDataEffects(state, dispatch);
 
@@ -47,8 +47,10 @@ export function useWorkspaceController() {
   const tools = state.tools;
   const currentGenerationTask = getGenerationTaskForSelection(state);
   const selectedNode = useMemo(
-    () => findNodeById(mindmap, state.selectedNodeId),
-    [mindmap, state.selectedNodeId],
+    () => (state.selectedContextType === "series"
+      ? findNodeById(seriesMindmap, state.seriesSelectedNodeId)
+      : findNodeById(mindmap, state.selectedNodeId)),
+    [state.selectedContextType, seriesMindmap, state.seriesSelectedNodeId, mindmap, state.selectedNodeId],
   );
   const isGeneratingSelectedVideo =
     currentGenerationTask?.mode === "video" &&
@@ -77,8 +79,17 @@ export function useWorkspaceController() {
   useEffect(() => () => {
     // Close any durable job streams and active chat streams when the workspace unmounts.
     contentActionsRef.current?.dispose?.();
-    chatAbortControllerRef.current?.controller?.abort?.();
-    chatAbortControllerRef.current = null;
+    const activeControllers = chatAbortControllerRef.current;
+    if (activeControllers instanceof Map) {
+      for (const activeRequest of activeControllers.values()) {
+        activeRequest.dropPendingDelta?.();
+        activeRequest.controller?.abort?.();
+      }
+      activeControllers.clear();
+    } else {
+      activeControllers?.controller?.abort?.();
+      chatAbortControllerRef.current = null;
+    }
   }, []);
   const chatActions = createWorkspaceChatActions({
     api,
@@ -129,7 +140,9 @@ export function useWorkspaceController() {
   }
 
   function onFocusNode(node) {
-    const chapterId = findChapterForNode(state.summary?.chapters ?? [], node)?.id ?? null;
+    const chapterId = state.selectedContextType === "video"
+      ? findChapterForNode(state.summary?.chapters ?? [], node)?.id ?? null
+      : null;
     dispatch({
       type: "node_selected",
       nodeId: node.id,
@@ -148,14 +161,13 @@ export function useWorkspaceController() {
           requestId: `${Date.now()}-${node.id}`,
         },
       });
+
+      onSeekToTime({
+        seconds: node.start_seconds,
+        endSeconds: node.end_seconds,
+        chapterTitle: node.title,
+      });
     }
-
-    onSeekToTime({
-      seconds: node.start_seconds,
-      endSeconds: node.end_seconds,
-      chapterTitle: node.title,
-    });
-
   }
 
   function onClearError() {

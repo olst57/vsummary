@@ -7,16 +7,19 @@ import {
   createWelcomeChatMessages,
   getChatMessagesForScope,
   setChatMessagesForScope,
+  setChatScopePending,
 } from "./workspaceState";
 
 function applyChatThreadUpdate(state, chatScopeKey, nextMessages, chatPending) {
   const isCurrentScope = state.chatScopeKey === chatScopeKey;
+  const nextChatPendingByScope = setChatScopePending(state.chatPendingByScope, chatScopeKey, chatPending);
   return {
     ...state,
+    chatPendingByScope: nextChatPendingByScope,
     chatPending: isCurrentScope ? chatPending : state.chatPending,
     chatMessages: isCurrentScope ? nextMessages : state.chatMessages,
     chatThreads: setChatMessagesForScope(state.chatThreads, chatScopeKey, nextMessages),
-    error: "",
+    error: isCurrentScope ? "" : state.error,
   };
 }
 

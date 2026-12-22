@@ -15,6 +15,7 @@ import {
   getContextUsageForScope,
   getGenerationTaskForKey,
   hasRecoveredChatScope,
+  isChatScopePending,
   isGenerationSnapshotActive,
   markVideoAsReady,
   normalizeUiSettings,
@@ -24,6 +25,7 @@ import {
   removeScopedValue,
   resolveChatSessionsForScope,
   setChatMessagesForScope,
+  setChatScopePending,
   setChatSessionIdForScope,
   setContextUsageForScope,
   setGenerationTaskForKey,
@@ -510,7 +512,7 @@ export function workspaceReducer(state, action) {
         chatSessionIdsByScope: chatSessionScope.chatSessionIdsByScope,
         chatSessionListsByScope: chatSessionScope.chatSessionListsByScope,
         chatMessages: getChatMessagesForScope(state.chatThreads, chatScopeKey),
-        chatPending: false,
+        chatPending: isChatScopePending(state.chatPendingByScope, chatScopeKey),
         contextUsage: getContextUsageForScope(state.contextUsageByScope, chatScopeKey),
         contextUsageLoading: false,
       };
@@ -615,7 +617,7 @@ export function workspaceReducer(state, action) {
         chatSessionIdsByScope: chatSessionScope.chatSessionIdsByScope,
         chatSessionListsByScope: chatSessionScope.chatSessionListsByScope,
         chatMessages: getChatMessagesForScope(state.chatThreads, chatScopeKey),
-        chatPending: false,
+        chatPending: isChatScopePending(state.chatPendingByScope, chatScopeKey),
         contextUsage: getContextUsageForScope(state.contextUsageByScope, chatScopeKey),
         contextUsageLoading: false,
       };
@@ -671,7 +673,7 @@ export function workspaceReducer(state, action) {
         chatSessionIdsByScope: chatSessionScope.chatSessionIdsByScope,
         chatSessionListsByScope: chatSessionScope.chatSessionListsByScope,
         chatMessages: getChatMessagesForScope(state.chatThreads, chatScopeKey),
-        chatPending: false,
+        chatPending: isChatScopePending(state.chatPendingByScope, chatScopeKey),
         contextUsage: getContextUsageForScope(state.contextUsageByScope, chatScopeKey),
         contextUsageLoading: false,
       };
@@ -946,6 +948,12 @@ export function workspaceReducer(state, action) {
         selectedChapterId: action.chapterId,
       };
     case "node_selected":
+      if (state.selectedContextType === "series") {
+        return {
+          ...state,
+          seriesSelectedNodeId: action.nodeId,
+        };
+      }
       return {
         ...state,
         selectedNodeId: action.nodeId,
@@ -1286,6 +1294,7 @@ export function workspaceReducer(state, action) {
               jobId: action.jobId ?? null,
               snapshot: action.snapshot,
               subscriptionActive: action.subscriptionActive ?? false,
+              contentRefreshed: Boolean(action.contentRefreshed),
             }),
           ),
         };
@@ -1366,6 +1375,7 @@ export function workspaceReducer(state, action) {
               jobId: action.jobId ?? existing?.jobId ?? null,
               snapshot: action.snapshot,
               subscriptionActive: Boolean(action.subscriptionActive),
+              contentRefreshed: Boolean(action.contentRefreshed),
             }),
           ),
         };
@@ -1587,11 +1597,21 @@ export function workspaceReducer(state, action) {
           },
         generatingMindmapKey: null,
       });
-    case "chat_pending_cleared":
+    case "chat_pending_cleared": {
+      const scopeKey = action.chatScopeKey;
+      if (scopeKey == null) {
+        return {
+          ...state,
+          chatPending: false,
+        };
+      }
+      const nextChatPendingByScope = setChatScopePending(state.chatPendingByScope, scopeKey, false);
       return {
         ...state,
-        chatPending: false,
+        chatPendingByScope: nextChatPendingByScope,
+        chatPending: state.chatScopeKey === scopeKey ? false : state.chatPending,
       };
+    }
     case "chat_recovery_started":
       return {
         ...state,
@@ -1650,7 +1670,7 @@ export function workspaceReducer(state, action) {
         chatBaseScopeKey: action.chatBaseScopeKey,
         chatScopeKey: action.sessionId,
         chatMessages: getChatMessagesForScope(state.chatThreads, action.sessionId),
-        chatPending: false,
+        chatPending: isChatScopePending(state.chatPendingByScope, action.sessionId),
         chatRecoveryLoading: false,
         contextUsage: getContextUsageForScope(state.contextUsageByScope, action.sessionId),
         contextUsageLoading: false,
@@ -1663,6 +1683,7 @@ export function workspaceReducer(state, action) {
         action.sessionId,
       );
       const nextChatThreads = removeScopedValue(state.chatThreads, action.sessionId);
+      const nextChatPendingByScope = removeScopedValue(state.chatPendingByScope, action.sessionId);
       const nextChatRecoveryByScope = removeScopedValue(state.chatRecoveryByScope, action.sessionId);
       const nextContextUsageByScope = removeScopedValue(state.contextUsageByScope, action.sessionId);
       const resolvedSessions = resolveChatSessionsForScope(
@@ -1673,7 +1694,8 @@ export function workspaceReducer(state, action) {
       persistChatSessionIdsByScope(resolvedSessions.chatSessionIdsByScope, resolvedSessions.chatSessionListsByScope, state.preferenceStorage);
       return {
         ...state,
-        chatPending: false,
+        chatPendingByScope: nextChatPendingByScope,
+        chatPending: isChatScopePending(nextChatPendingByScope, resolvedSessions.activeSessionId),
         chatSessionIdsByScope: resolvedSessions.chatSessionIdsByScope,
         chatSessionListsByScope: resolvedSessions.chatSessionListsByScope,
         chatScopeKey: resolvedSessions.activeSessionId,

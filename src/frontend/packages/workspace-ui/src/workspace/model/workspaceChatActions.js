@@ -2,6 +2,17 @@
 import { buildAgentChatContextPayload } from "./workspaceChatRuntime";
 import { createNextChatSessionMeta, getChatSessionListForScope } from "./workspaceState";
 
+function getAbortControllersMap(chatAbortControllerRef) {
+  if (chatAbortControllerRef?.current instanceof Map) {
+    return chatAbortControllerRef.current;
+  }
+  const map = new Map();
+  if (chatAbortControllerRef) {
+    chatAbortControllerRef.current = map;
+  }
+  return map;
+}
+
 export function createWorkspaceChatActions({
   api,
   state,
@@ -11,6 +22,7 @@ export function createWorkspaceChatActions({
   currentChatScopeKeyRef = null,
 }) {
   const {streamAgentChat,loadAgentContextUsage,clearAgentSession}=api;
+  const abortControllers = getAbortControllersMap(chatAbortControllerRef);
   async function onSubmitChat(message) {
     const trimmedMessage = message.trim();
     if (!trimmedMessage || state.chatPending) {
@@ -23,14 +35,14 @@ export function createWorkspaceChatActions({
       ? activeSeries?.videos?.some((video) => video.processed)
       : selectedVideo?.processed === true;
     if (!hasSummary) {
-      dispatch({ type: "load_failed", message: "先生成 AI 概括，再开始对话。" });
+      dispatch({ type: "load_failed", chatScopeKey: state.chatScopeKey, message: "先生成 AI 概括，再开始对话。" });
       return;
     }
 
     if (state.selectedContextType === "series") {
       const series = state.library?.series?.find((item) => item.id === state.selectedSeriesId);
       if (series && (!Array.isArray(series.videos) || series.videos.length === 0)) {
-        dispatch({ type: "load_failed", message: "此系列没有视频" });
+        dispatch({ type: "load_failed", chatScopeKey: state.chatScopeKey, message: "此系列没有视频" });
         return;
       }
     }
@@ -38,6 +50,9 @@ export function createWorkspaceChatActions({
     const sessionId = state.chatScopeKey;
     if (!sessionId) {
       throw new Error("先选一个系列或视频，再开始对话。");
+    }
+    if (abortControllers.has(sessionId)) {
+      return;
     }
     const context = buildAgentChatContextPayload(
       state.library,
@@ -93,12 +108,12 @@ export function createWorkspaceChatActions({
       }
     };
 
-    chatAbortControllerRef.current = {
+    abortControllers.set(sessionId, {
       controller: abortController,
       requestId,
       sessionId,
       dropPendingDelta,
-    };
+    });
 
     dispatch({
       type: "chat_request_started",
@@ -143,7 +158,7 @@ export function createWorkspaceChatActions({
         await applyAgentStreamSideEffects(event, sessionId, requestId);
       }, { signal: abortController.signal });
       flushPendingDelta();
-      if (chatAbortControllerRef.current?.requestId !== requestId) {
+      if (abortControllers.get(sessionId)?.requestId !== requestId) {
         return;
       }
       try {
@@ -174,25 +189,27 @@ export function createWorkspaceChatActions({
           },
         });
       }
-      dispatch({ type: "chat_pending_cleared" });
+      dispatch({ type: "chat_pending_cleared", chatScopeKey: sessionId });
       dispatch({
         type: "load_failed",
+        chatScopeKey: sessionId,
         message,
       });
     } finally {
       clearScheduledFlush();
-      if (chatAbortControllerRef.current?.requestId === requestId) {
-        chatAbortControllerRef.current = null;
+      if (abortControllers.get(sessionId)?.requestId === requestId) {
+        abortControllers.delete(sessionId);
       }
     }
   }
 
   function onCancelChat() {
-    const activeRequest = chatAbortControllerRef.current;
+    const activeSessionId = currentChatScopeKeyRef?.current ?? state.chatScopeKey;
+    const activeRequest = activeSessionId ? abortControllers.get(activeSessionId) : null;
     if (!activeRequest) {
       return;
     }
-    chatAbortControllerRef.current = null;
+    abortControllers.delete(activeSessionId);
     activeRequest.dropPendingDelta?.();
     activeRequest.controller.abort();
     dispatch({
@@ -237,6 +254,12 @@ export function createWorkspaceChatActions({
     if (!sessionId) {
       throw new Error("先选一个系列或视频，再清空对话。");
     }
+    const activeRequest = abortControllers.get(sessionId);
+    if (activeRequest) {
+      abortControllers.delete(sessionId);
+      activeRequest.dropPendingDelta?.();
+      activeRequest.controller.abort();
+    }
     const context = buildAgentChatContextPayload(
       state.library,
       state.selectedContextType,
@@ -253,6 +276,7 @@ export function createWorkspaceChatActions({
     } catch (error) {
       dispatch({
         type: "load_failed",
+        chatScopeKey: sessionId,
         message: error instanceof Error ? error.message : "清空对话失败",
       });
     }
@@ -317,7 +341,7 @@ export function createWorkspaceChatActions({
     if (event?.type !== "tool_completed") {
       return;
     }
-    if (chatAbortControllerRef.current?.requestId !== requestId) {
+    if (abortControllers.get(sessionId)?.requestId !== requestId) {
       return;
     }
     if (currentChatScopeKeyRef && currentChatScopeKeyRef.current !== sessionId) {

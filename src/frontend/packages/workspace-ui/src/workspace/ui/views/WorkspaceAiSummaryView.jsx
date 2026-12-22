@@ -32,7 +32,7 @@ export function WorkspaceAiSummaryView({
   }, [outline.items]);
 
   useEffect(() => {
-    if (!outline.items.length || typeof IntersectionObserver === "undefined") {
+    if (editing || !outline.items.length || typeof IntersectionObserver === "undefined") {
       return undefined;
     }
     const firstHeading = document.getElementById(outline.items[0].id);
@@ -49,7 +49,7 @@ export function WorkspaceAiSummaryView({
       if (heading) observer.observe(heading);
     });
     return () => observer.disconnect();
-  }, [outline.items]);
+  }, [outline.items, editing]);
 
   function startEditing() {
     if (!aiSummary) return;
@@ -58,9 +58,10 @@ export function WorkspaceAiSummaryView({
     setEditing(true);
   }
 
-  function save() {
-    if (!title.trim() || !content.trim()) return;
-    onUpdate?.({ title: title.trim(), content: content.trim() });
+  async function save() {
+    if (!title.trim() || !content.trim() || loading) return;
+    const saved = await onUpdate?.({ title: title.trim(), content: content.trim() });
+    if (saved === false) return;
     setEditing(false);
   }
 
@@ -95,7 +96,7 @@ export function WorkspaceAiSummaryView({
           {editing ? (
             <>
               <button type="button" onClick={() => setEditing(false)} className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-subtle hover:bg-muted">取消</button>
-              <button type="button" onClick={save} disabled={!title.trim() || !content.trim()} className="inline-flex items-center gap-1.5 rounded-full bg-inverse px-3 py-1.5 text-xs font-bold text-on-inverse disabled:opacity-50"><Save size={14} />保存</button>
+              <button type="button" onClick={save} disabled={Boolean(loading) || !title.trim() || !content.trim()} className="inline-flex items-center gap-1.5 rounded-full bg-inverse px-3 py-1.5 text-xs font-bold text-on-inverse disabled:opacity-50"><Save size={14} />保存</button>
             </>
           ) : (
             <>

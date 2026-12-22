@@ -93,15 +93,18 @@ export function WorkspaceNotesView({
 
   const selectedNote = notes?.notes?.find((n) => n.id === selectedNoteId);
 
-  function handleCreateNote() {
+  async function handleCreateNote() {
     if (!draftTitle.trim() || !draftContent.trim() || savingNote) {
       return;
     }
-    onCreateNote({
+    const saved = await onCreateNote({
       title: draftTitle,
       content: draftContent,
       source: "manual",
     });
+    if (saved === false) {
+      return;
+    }
     setDraftTitle("");
     setDraftContent("");
     setViewState("list");
@@ -126,14 +129,17 @@ export function WorkspaceNotesView({
     setEditingContent("");
   }
 
-  function handleSaveEdit() {
+  async function handleSaveEdit() {
     if (!selectedNoteId || !editingTitle.trim() || !editingContent.trim() || savingNote) {
       return;
     }
-    onUpdateNote(selectedNoteId, {
+    const saved = await onUpdateNote(selectedNoteId, {
       title: editingTitle,
       content: editingContent,
     });
+    if (saved === false) {
+      return;
+    }
     setIsEditing(false);
   }
 

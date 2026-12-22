@@ -16,6 +16,8 @@ export function WorkspaceContentEditorModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const backdropPointerDownRef = useRef(false);
+  const onLoadSummaryMarkdownRef = useRef(onLoadSummaryMarkdown);
+  onLoadSummaryMarkdownRef.current = onLoadSummaryMarkdown;
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -29,7 +31,7 @@ export function WorkspaceContentEditorModal({
 
   useEffect(() => {
     let cancelled = false;
-    onLoadSummaryMarkdown()
+    onLoadSummaryMarkdownRef.current()
       .then((markdown) => {
         if (!cancelled) setSummaryMarkdown(markdown);
       })
@@ -40,7 +42,7 @@ export function WorkspaceContentEditorModal({
         if (!cancelled) setLoadingSummary(false);
       });
     return () => { cancelled = true; };
-  }, [onLoadSummaryMarkdown]);
+  }, []);
 
   async function showTranscript() {
     setTab("transcript");

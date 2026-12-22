@@ -62,6 +62,7 @@ export function createGenerationTaskRecord({
   jobId = null,
   snapshot,
   subscriptionActive = false,
+  contentRefreshed = false,
 }) {
   if (!taskKey) {
     return null;
@@ -75,6 +76,7 @@ export function createGenerationTaskRecord({
     jobId,
     snapshot,
     subscriptionActive,
+    ...(contentRefreshed ? { contentRefreshed: true } : {}),
   };
 }
 
@@ -379,6 +381,26 @@ export function removeScopedValue(scopeValues, scopeKey) {
   return nextValues;
 }
 
+export function isChatScopePending(chatPendingByScope, scopeKey) {
+  if (!scopeKey) {
+    return false;
+  }
+  return Boolean(chatPendingByScope?.[scopeKey]);
+}
+
+export function setChatScopePending(chatPendingByScope, scopeKey, pending) {
+  if (!scopeKey) {
+    return { ...(chatPendingByScope ?? {}) };
+  }
+  const nextPending = { ...(chatPendingByScope ?? {}) };
+  if (pending) {
+    nextPending[scopeKey] = true;
+  } else {
+    delete nextPending[scopeKey];
+  }
+  return nextPending;
+}
+
 export function hasRecoveredChatScope(chatRecoveryByScope, scopeKey) {
   if (!scopeKey) {
     return false;
@@ -461,6 +483,7 @@ export function createInitialWorkspaceState({storage=window.localStorage,ui={},p
     downloadingRagModelKey: null,
     ui: {...resetUiSettings(),...ui},
     chatThreads: {},
+    chatPendingByScope: {},
     chatRecoveryByScope: {},
     chatScopeKey: null,
     chatBaseScopeKey: null,
