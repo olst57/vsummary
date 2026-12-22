@@ -409,6 +409,7 @@ func (a *App) EmitDroppedPaths(paths []string, source string) {
 		return
 	}
 	a.dropMu.Unlock()
+	a.showWindowIfExists()
 	a.sendDrop(payload)
 }
 

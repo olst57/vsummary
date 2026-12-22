@@ -628,6 +628,30 @@ func TestEmitDroppedPathsEmitsWhenReady(t *testing.T) {
 	}
 }
 
+func TestEmitDroppedPathsShowsWindowWhenReady(t *testing.T) {
+	app := New(Options{})
+	app.dropReady = true
+	app.win = &mygo.Window{}
+
+	shows := 0
+	app.showWindow = func() { shows++ }
+
+	var got []FileDropPayload
+	app.dropEmit = func(payload FileDropPayload) error {
+		got = append(got, payload)
+		return nil
+	}
+
+	app.EmitDroppedPaths([]string{`C:\open-with.mp4`}, "launch")
+
+	if shows != 1 {
+		t.Fatalf("showWindow calls = %d, want 1 (must restore/show hidden or minimized window on Open With)", shows)
+	}
+	if len(got) != 1 || got[0].Source != "launch" {
+		t.Fatalf("emitted = %+v, want 1 launch batch", got)
+	}
+}
+
 func TestEmitDroppedPathsEmptyDoesNotEmit(t *testing.T) {
 	app := New(Options{})
 	app.dropReady = true

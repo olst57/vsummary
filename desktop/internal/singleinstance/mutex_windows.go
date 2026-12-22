@@ -16,6 +16,16 @@ type osMutex struct {
 	handle windows.Handle
 }
 
+var (
+	user32DLL                    = windows.NewLazySystemDLL("user32.dll")
+	procAllowSetForegroundWindow = user32DLL.NewProc("AllowSetForegroundWindow")
+)
+
+func allowForeground() {
+	const asfwAny = ^uintptr(0)
+	_, _, _ = procAllowSetForegroundWindow.Call(asfwAny)
+}
+
 func acquireOSMutex(scopeKey string) (*osMutex, bool, error) {
 	name := mutexNameForScope(scopeKey)
 	ptr, err := windows.UTF16PtrFromString(name)

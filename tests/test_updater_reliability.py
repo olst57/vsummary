@@ -107,3 +107,84 @@ def test_has_active_tasks_detects_active_durable_jobs() -> None:
         job_statistics=lambda *, workspace_id=None, user_tasks=False: {"running": 0, "succeeded": 3},
     )
     assert application_update._has_active_tasks(SimpleNamespace(job_repository=idle_repo, workspace_id="ws-1")) is False
+
+
+def test_run_update_does_not_downgrade_or_request_full_package_when_installed_is_newer(tmp_path: Path) -> None:
+    root = tmp_path
+    (root / "VERSION").write_text("v0.7.0\n", encoding="utf-8")
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": "v0.6.8",
+                "app": {"version": "v0.6.8"},
+                "full": {"cpu": {"url": "https://example.test/vsummary-full-cpu-v0.6.8.7z"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = update.run_update(root=root, manifest_url=str(manifest_path), variant="cpu")
+
+    assert result.changed is False
+    assert result.requires_full_package is False
+    assert "Already on the latest available version." in result.messages
+
+
+def test_prepare_and_apply_update_fall_back_to_version_file_when_installed_json_missing(tmp_path: Path) -> None:
+    import hashlib
+    import zipfile
+
+    root = tmp_path
+    (root / "VERSION").write_text("v0.6.8\n", encoding="utf-8")
+    (root / "RUNTIME").write_text("cpu\n", encoding="utf-8")
+    target = root / "src" / "app.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("old", encoding="utf-8")
+
+    delta_path = root / "release" / "delta.zip"
+    delta_path.parent.mkdir(parents=True, exist_ok=True)
+    new_bytes = b"new"
+    changes = {
+        "from": "v0.6.8",
+        "to": "v0.6.9",
+        "added": [],
+        "modified": ["src/app.py"],
+        "deleted": [],
+        "files": {"src/app.py": hashlib.sha256(new_bytes).hexdigest()},
+    }
+    with zipfile.ZipFile(delta_path, "w") as archive:
+        archive.writestr("src/app.py", new_bytes)
+        archive.writestr("changes.json", json.dumps(changes))
+
+    delta_bytes = delta_path.read_bytes()
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": "v0.6.9",
+                "app": {"version": "v0.6.9"},
+                "deltas": {
+                    "cpu": {
+                        "v0.6.8": {
+                            "from": "v0.6.8",
+                            "to": "v0.6.9",
+                            "url": str(delta_path),
+                            "sha256": hashlib.sha256(delta_bytes).hexdigest(),
+                            "size": len(delta_bytes),
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    prepared = update.prepare_update(root=root, manifest_url=str(manifest_path))
+    assert prepared.target_version == "v0.6.9"
+
+    applied = update.apply_prepared_update(root)
+    assert applied.changed is True
+    assert applied.app_updated is True
+    assert target.read_text(encoding="utf-8") == "new"
+    assert json.loads((root / "updater" / "installed.json").read_text(encoding="utf-8"))["app_version"] == "v0.6.9"

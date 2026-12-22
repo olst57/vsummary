@@ -351,12 +351,13 @@ try {
             throw "LitePython not found for verification: $ResolvedLitePython"
         }
         Write-Host "== Verifying all 4 add-on archives against Cloud-Lite Python =="
-        $VerifyCode = @"
-import importlib, json, os, shutil, sys, tempfile, zipfile
+        $VerifyCode = @'
+import importlib, json, os, shutil, subprocess, sys, tempfile, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 repo_src = Path(sys.argv[1])
 manifest_path = Path(sys.argv[2])
+output_dir = Path(sys.argv[3])
 sys.path.insert(0, str(repo_src))
 
 from backend.local.runtime_addons_loader import addons_abi_dir, bootstrap_runtime_addons, write_installed_state
@@ -374,9 +375,13 @@ verify_map = {
 for addon in manifest['addons']:
     aid = addon['id']
     url = addon['url']
-    import urllib.parse, urllib.request
     parsed = urllib.parse.urlparse(url)
-    zip_path = Path(urllib.request.url2pathname(parsed.path)) if parsed.scheme == 'file' else Path(url)
+    if parsed.scheme == 'file':
+        zip_path = Path(urllib.request.url2pathname(parsed.path))
+    elif parsed.scheme in ('http', 'https'):
+        zip_path = output_dir / Path(urllib.parse.unquote(parsed.path)).name
+    else:
+        zip_path = Path(url)
     tmp_root = Path(tempfile.mkdtemp(prefix=f'addon-verify-{aid}-', dir=str(repo_src.parent / 'temp')))
     try:
         abi_dir = addons_abi_dir(tmp_root, abi)
@@ -390,7 +395,6 @@ for addon in manifest['addons']:
             'addons': {aid: {'id': aid, 'version': addon['version'], 'provides': addon['provides']}},
             'pending_delete': [],
         })
-        import subprocess
         mods_json = json.dumps(verify_map[aid])
         probe = f'''
 import json, sys
@@ -409,8 +413,8 @@ print('VERIFY_OK', {aid!r}, 'dll_dirs=', len(res.mounted[0].dll_dirs))
         print('[OK]', r.stdout.strip())
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
-"@
-        & $ResolvedLitePython -c $VerifyCode (Join-Path $RepoRoot "src") $ManifestPath
+'@
+        & $ResolvedLitePython -c $VerifyCode (Join-Path $RepoRoot "src") $ManifestPath $ResolvedOutputDir
         if ($LASTEXITCODE -ne 0) {
             throw "Addon verification against Cloud-Lite Python failed ($LASTEXITCODE)"
         }

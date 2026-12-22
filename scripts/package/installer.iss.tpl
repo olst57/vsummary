@@ -2,6 +2,7 @@
 ;
 ; Usage (with Inno Setup ISCC.exe):
 ;   iscc /DAppVersion=0.7.0 ^
+;        /DAddonVersion=1.0.0 ^
 ;        /DLitePackDir="D:\AiWork\Orca\vsummary\temp\packs\vsummary-lite-cloud-v0.7.0" ^
 ;        /DAddonsStageDir="D:\AiWork\Orca\vsummary\temp\addon-stage-1.0.0" ^
 ;        /DPythonAbi="cp311-win_amd64" ^
@@ -15,6 +16,9 @@
 
 #ifndef AppVersion
   #define AppVersion "0.7.0"
+#endif
+#ifndef AddonVersion
+  #define AddonVersion "1.0.0"
 #endif
 #ifndef PythonAbi
   #define PythonAbi "cp311-win_amd64"
@@ -79,33 +83,46 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Filename: "{app}\VSummary.exe"; Description: "立即启动 VSummary"; Flags: nowait postinstall skipifsilent
 
 [Code]
+procedure RemoveUnselectedAddons(const AbiDir: String);
+begin
+  if not WizardIsComponentSelected('rag\cpu') then
+    DelTree(AbiDir + '\rag-cpu', True, True, True);
+  if not WizardIsComponentSelected('rag\gpu') then
+    DelTree(AbiDir + '\rag-gpu-cu12', True, True, True);
+  if not WizardIsComponentSelected('asr\cpu') then
+    DelTree(AbiDir + '\asr-cpu', True, True, True);
+  if not WizardIsComponentSelected('asr\gpu') then
+    DelTree(AbiDir + '\asr-gpu-cu12', True, True, True);
+end;
+
 procedure WriteBundledAddonsManifest();
 var
   ManifestPath, Entries, Sep: String;
   AbiDir: String;
 begin
   AbiDir := ExpandConstant('{app}\runtime\addons\{#PythonAbi}');
+  RemoveUnselectedAddons(AbiDir);
   Entries := '';
   Sep := '';
   if WizardIsComponentSelected('rag\cpu') then begin
-    Entries := Entries + Sep + '    "rag-cpu": {"id": "rag-cpu", "version": "1.0.0", "accelerator": "cpu", "provides": ["fastembed", "onnxruntime"], "conflicts": ["rag-gpu-cu12"]}';
+    Entries := Entries + Sep + '    "rag-cpu": {"id": "rag-cpu", "version": "{#AddonVersion}", "accelerator": "cpu", "provides": ["fastembed", "onnxruntime"], "conflicts": ["rag-gpu-cu12"]}';
     Sep := ','#13#10;
   end;
   if WizardIsComponentSelected('rag\gpu') then begin
-    Entries := Entries + Sep + '    "rag-gpu-cu12": {"id": "rag-gpu-cu12", "version": "1.0.0", "accelerator": "nvidia", "provides": ["fastembed", "onnxruntime", "nvidia.cublas", "nvidia.cudnn", "nvidia.cufft", "nvidia.curand", "nvidia.cuda_nvrtc"], "conflicts": ["rag-cpu"]}';
+    Entries := Entries + Sep + '    "rag-gpu-cu12": {"id": "rag-gpu-cu12", "version": "{#AddonVersion}", "accelerator": "nvidia", "provides": ["fastembed", "onnxruntime", "nvidia.cublas", "nvidia.cudnn", "nvidia.cufft", "nvidia.curand", "nvidia.cuda_nvrtc"], "conflicts": ["rag-cpu"]}';
     Sep := ','#13#10;
   end;
   if WizardIsComponentSelected('asr\cpu') then begin
-    Entries := Entries + Sep + '    "asr-cpu": {"id": "asr-cpu", "version": "1.0.0", "accelerator": "cpu", "provides": ["faster_whisper", "ctranslate2", "av"], "conflicts": ["asr-gpu-cu12"]}';
+    Entries := Entries + Sep + '    "asr-cpu": {"id": "asr-cpu", "version": "{#AddonVersion}", "accelerator": "cpu", "provides": ["faster_whisper", "ctranslate2", "av"], "conflicts": ["asr-gpu-cu12"]}';
     Sep := ','#13#10;
   end;
   if WizardIsComponentSelected('asr\gpu') then begin
-    Entries := Entries + Sep + '    "asr-gpu-cu12": {"id": "asr-gpu-cu12", "version": "1.0.0", "accelerator": "nvidia", "provides": ["faster_whisper", "ctranslate2", "av", "nvidia.cublas", "nvidia.cudnn"], "conflicts": ["asr-cpu"]}';
+    Entries := Entries + Sep + '    "asr-gpu-cu12": {"id": "asr-gpu-cu12", "version": "{#AddonVersion}", "accelerator": "nvidia", "provides": ["faster_whisper", "ctranslate2", "av", "nvidia.cublas", "nvidia.cudnn"], "conflicts": ["asr-cpu"]}';
     Sep := ','#13#10;
   end;
+  ForceDirectories(AbiDir);
+  ManifestPath := AbiDir + '\installed.json';
   if Entries <> '' then begin
-    ForceDirectories(AbiDir);
-    ManifestPath := AbiDir + '\installed.json';
     SaveStringToFile(
       ManifestPath,
       '{'#13#10 +
@@ -116,6 +133,81 @@ begin
       '}'#13#10,
       False
     );
+  end else begin
+    SaveStringToFile(
+      ManifestPath,
+      '{'#13#10 +
+      '  "schema_version": 1,'#13#10 +
+      '  "python_abi": "{#PythonAbi}",'#13#10 +
+      '  "addons": {},'#13#10 +
+      '  "pending_delete": []'#13#10 +
+      '}'#13#10,
+      False
+    );
+  end;
+end;
+
+procedure ConfigureBundledSettings();
+var
+  PythonExe, SettingsPath, Selected, ScriptPath, ScriptContent: String;
+  ResultCode: Integer;
+begin
+  Selected := '';
+  if WizardIsComponentSelected('asr\gpu') then
+    Selected := Selected + 'asr-gpu-cu12,'
+  else if WizardIsComponentSelected('asr\cpu') then
+    Selected := Selected + 'asr-cpu,';
+  if WizardIsComponentSelected('rag\gpu') then
+    Selected := Selected + 'rag-gpu-cu12,'
+  else if WizardIsComponentSelected('rag\cpu') then
+    Selected := Selected + 'rag-cpu,';
+  if Selected = '' then
+    Exit;
+
+  PythonExe := ExpandConstant('{app}\runtime\python.exe');
+  SettingsPath := ExpandConstant('{app}\config\settings.toml');
+  if (not FileExists(PythonExe)) or (not FileExists(SettingsPath)) then
+    Exit;
+
+  ScriptPath := ExpandConstant('{tmp}\vsummary_tune_settings.py');
+  ScriptContent :=
+    'from dataclasses import replace'#13#10 +
+    'from pathlib import Path'#13#10 +
+    'import sys'#13#10 +
+    'root = Path(sys.argv[1])'#13#10 +
+    'selected = {x for x in sys.argv[2].split(",") if x}'#13#10 +
+    'sys.path.insert(0, str(root / "src"))'#13#10 +
+    'from backend.video_summary.infrastructure.config.settings import load_settings, save_settings'#13#10 +
+    'cfg_path = root / "config" / "settings.toml"'#13#10 +
+    'cfg = load_settings(cfg_path, root)'#13#10 +
+    'asr_provider = cfg.asr.provider'#13#10 +
+    'fw_device = cfg.asr.faster_whisper.device'#13#10 +
+    'fw_compute = cfg.asr.faster_whisper.compute_type'#13#10 +
+    'if "asr-gpu-cu12" in selected:'#13#10 +
+    '    asr_provider, fw_device, fw_compute = "faster_whisper", "gpu", "float16"'#13#10 +
+    'elif "asr-cpu" in selected:'#13#10 +
+    '    asr_provider, fw_device, fw_compute = "faster_whisper", "cpu", "int8"'#13#10 +
+    'rag_device = cfg.agent_retrieval.embedding_device'#13#10 +
+    'if "rag-gpu-cu12" in selected:'#13#10 +
+    '    rag_device = "gpu"'#13#10 +
+    'elif "rag-cpu" in selected:'#13#10 +
+    '    rag_device = "cpu"'#13#10 +
+    'updated = replace('#13#10 +
+    '    cfg,'#13#10 +
+    '    asr=replace(cfg.asr, provider=asr_provider, faster_whisper=replace(cfg.asr.faster_whisper, device=fw_device, compute_type=fw_compute)),'#13#10 +
+    '    agent_retrieval=replace(cfg.agent_retrieval, embedding_device=rag_device),'#13#10 +
+    ')'#13#10 +
+    'save_settings(cfg_path, updated)'#13#10;
+  if SaveStringToFile(ScriptPath, ScriptContent, False) then begin
+    Exec(
+      PythonExe,
+      '"' + ScriptPath + '" "' + ExpandConstant('{app}') + '" "' + Selected + '"',
+      ExpandConstant('{app}'),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode
+    );
+    DeleteFile(ScriptPath);
   end;
 end;
 
@@ -123,5 +215,6 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
     WriteBundledAddonsManifest();
+    ConfigureBundledSettings();
   end;
 end;

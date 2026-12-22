@@ -9,3 +9,5 @@ func acquireOSMutex(_ string) (*osMutex, bool, error) {
 }
 
 func (m *osMutex) Release() {}
+
+func allowForeground() {}

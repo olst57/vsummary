@@ -20,7 +20,7 @@ if str(SRC) not in sys.path:
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
-from agent_regression_utils import build_container
+from agent_regression_utils import open_local_workspace_services
 
 
 CASE_PRESETS: dict[str, tuple[str, str]] = {
@@ -97,23 +97,30 @@ class Profiler:
 def main() -> int:
     parser = argparse.ArgumentParser(description="对当前 graph Agent 链路做细粒度速度剖析。")
     parser.add_argument("--case", choices=sorted(CASE_PRESETS), default="series-summary")
+    parser.add_argument("--database-url", default=None, help="显式 MySQL URL（或通过 VSUMMARY_DATABASE_URL 提供）")
+    parser.add_argument("--mysql-home", type=Path, default=None, help="受管本地 MySQL 目录（或通过 VSUMMARY_MYSQL_HOME 提供）")
+    parser.add_argument("--data-root", type=Path, default=None, help="本地数据根目录（或通过 VSUMMARY_DATA 提供）")
     parser.add_argument("--save", action="store_true", help="保存 profile 到 temp/speed-traces/")
     args = parser.parse_args()
 
     session_id, message = CASE_PRESETS[args.case]
-    container = build_container()
-    service = container.get_agent_graph_service()
     profiler = Profiler()
 
-    with ExitStack() as stack:
-        _attach_service_profiling(stack, service, profiler)
-        started_at = perf_counter()
-        result = service.run_turn(
-            session_id=session_id,
-            user_message=message,
-        )
-        total_elapsed_ms = int((perf_counter() - started_at) * 1000)
-        profiler.records.append(SpanRecord(name="graph_service.total", elapsed_ms=total_elapsed_ms, meta={"case": args.case}))
+    with open_local_workspace_services(
+        database_url=args.database_url,
+        mysql_home=args.mysql_home,
+        data_root=args.data_root,
+    ) as (_container, services):
+        service = services.get_agent_graph_service()
+        with ExitStack() as stack:
+            _attach_service_profiling(stack, service, profiler)
+            started_at = perf_counter()
+            result = service.run_turn(
+                session_id=session_id,
+                user_message=message,
+            )
+            total_elapsed_ms = int((perf_counter() - started_at) * 1000)
+            profiler.records.append(SpanRecord(name="graph_service.total", elapsed_ms=total_elapsed_ms, meta={"case": args.case}))
 
     payload = {
         "case": args.case,

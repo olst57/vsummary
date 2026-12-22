@@ -218,14 +218,16 @@ try {
             }
             New-Item -ItemType Directory -Force -Path $targetAddonDir | Out-Null
 
-            $extractCode = @"
-import zipfile
+            $extractCode = @'
+import sys, zipfile
 from pathlib import Path
-with zipfile.ZipFile(r'$zipPath') as zf:
-    zf.extractall(r'$targetAddonDir')
-assert (Path(r'$targetAddonDir') / 'site-packages').is_dir(), 'missing site-packages'
-"@
-            & $BundlePython -c $extractCode
+zip_path = Path(sys.argv[1])
+target_dir = Path(sys.argv[2])
+with zipfile.ZipFile(zip_path) as zf:
+    zf.extractall(target_dir)
+assert (target_dir / 'site-packages').is_dir(), 'missing site-packages'
+'@
+            & $BundlePython -c $extractCode $zipPath $targetAddonDir
             if ($LASTEXITCODE -ne 0) {
                 throw "Failed to extract add-on '$aid' from $zipPath"
             }
@@ -416,14 +418,18 @@ print(f'BUNDLE_ZIP_FILES={count}')
         }
 
         if ($Format -in @("7z", "both")) {
-            $SevenZip = Get-Command 7z -ErrorAction SilentlyContinue
-            if (-not $SevenZip) {
+            $SevenZipExe = $null
+            $cmd = Get-Command 7z -ErrorAction SilentlyContinue
+            if ($cmd) {
+                $SevenZipExe = $cmd.Source
+            }
+            else {
                 $fallback7z = "C:\Program Files\7-Zip\7z.exe"
                 if (Test-Path -LiteralPath $fallback7z -PathType Leaf) {
-                    $SevenZip = Get-Item -LiteralPath $fallback7z
+                    $SevenZipExe = $fallback7z
                 }
             }
-            if (-not $SevenZip) {
+            if (-not $SevenZipExe) {
                 Write-Warning "7z.exe not found in PATH or Program Files; skipping .7z archive."
             }
             else {
@@ -434,7 +440,7 @@ print(f'BUNDLE_ZIP_FILES={count}')
                 Write-Host "== Archiving $SevenZipPath =="
                 Push-Location $ResolvedOutputDir
                 try {
-                    & $SevenZip.FullName a -t7z -mx=5 -mmt=on $SevenZipPath $BundleName | Out-Null
+                    & $SevenZipExe a -t7z -mx=5 -mmt=on $SevenZipPath $BundleName | Out-Null
                     if ($LASTEXITCODE -ne 0) { throw "7z archive failed ($LASTEXITCODE)" }
                 }
                 finally {

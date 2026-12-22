@@ -1101,6 +1101,36 @@ function New-AssetManifestEntry {
     return $entry
 }
 
+function ConvertTo-OrderedDictionary {
+    param([object]$Value)
+
+    if ($null -eq $Value) {
+        return $null
+    }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $result = [ordered]@{}
+        foreach ($key in $Value.Keys) {
+            $result[$key] = ConvertTo-OrderedDictionary -Value $Value[$key]
+        }
+        return $result
+    }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $result = [ordered]@{}
+        foreach ($prop in $Value.PSObject.Properties) {
+            $result[$prop.Name] = ConvertTo-OrderedDictionary -Value $prop.Value
+        }
+        return $result
+    }
+    if ($Value -is [System.Collections.IEnumerable] -and -not ($Value -is [string])) {
+        $items = New-Object System.Collections.Generic.List[object]
+        foreach ($item in $Value) {
+            $items.Add((ConvertTo-OrderedDictionary -Value $item))
+        }
+        return ,$items.ToArray()
+    }
+    return $Value
+}
+
 function Write-ReleaseManifest {
     param(
         [hashtable[]]$Variants,
@@ -1112,15 +1142,15 @@ function Write-ReleaseManifest {
     $deltaIndex = [ordered]@{ cpu = [ordered]@{}; gpu = [ordered]@{} }
 
     if (-not [string]::IsNullOrWhiteSpace($PreviousManifestPath) -and (Test-Path -LiteralPath $PreviousManifestPath -PathType Leaf)) {
-        $previousManifest = Get-Content -LiteralPath $PreviousManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
-        if ($previousManifest.deltas) {
+        $previousManifest = ConvertTo-OrderedDictionary -Value (Get-Content -LiteralPath $PreviousManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+        if ($previousManifest -is [System.Collections.IDictionary] -and $previousManifest["deltas"] -is [System.Collections.IDictionary]) {
             foreach ($kind in @("cpu", "gpu")) {
-                if ($previousManifest.deltas[$kind]) {
-                    $deltaIndex[$kind] = $previousManifest.deltas[$kind]
+                if ($previousManifest["deltas"][$kind] -is [System.Collections.IDictionary]) {
+                    $deltaIndex[$kind] = $previousManifest["deltas"][$kind]
                     foreach ($fromVersion in @($deltaIndex[$kind].Keys)) {
                         $previousDelta = $deltaIndex[$kind][$fromVersion]
-                        if ($previousDelta -is [hashtable] -and $previousDelta.name -and $previousDelta.to) {
-                            $previousDelta.url = Get-VersionedAssetUrl -FileName $previousDelta.name -Version $previousDelta.to
+                        if ($previousDelta -is [System.Collections.IDictionary] -and $previousDelta["name"] -and $previousDelta["to"]) {
+                            $previousDelta["url"] = Get-VersionedAssetUrl -FileName $previousDelta["name"] -Version $previousDelta["to"]
                         }
                     }
                 }

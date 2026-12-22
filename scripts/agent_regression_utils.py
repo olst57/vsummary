@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-import json
-import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+import json
+import os
 from pathlib import Path
+import sys
 from time import perf_counter
 
 ROOT = next(
@@ -15,7 +18,15 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from backend.api.di.bootstrap import ApiContainer, build_api_container
+from backend.api.di.bootstrap import ApiContainer
+from backend.api.di.workspace_services import WorkspaceServices
+from backend.local.composition import build_local_container
+from backend.local.persistence.local_workspace_bootstrap import ensure_local_workspace_before_migration
+from backend.local.persistence.managed_mysql import ManagedLocalMySql
+from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
+from backend.video_summary.infrastructure.persistence.database import DatabaseOptions, create_session_factory
+from backend.video_summary.infrastructure.persistence.file_blob_store import FileBlobStore
+from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
 
 
 @dataclass(frozen=True)
@@ -37,19 +48,94 @@ def should_skip_manual_only_run(manual: bool, script_label: str) -> bool:
     return True
 
 
-def build_container() -> ApiContainer:
-    return build_api_container(ROOT)
+def get_workspace_services(container: ApiContainer, *, request_id: str = "agent-regression") -> WorkspaceServices:
+    if container.context_provider is None:
+        raise RuntimeError("Local ApiContainer is missing context_provider.")
+    context = container.context_provider.get_context(request_id=request_id)
+    return container.workspace_services_provider.get_services(context)
+
+
+def build_container(*, workspace: SqlVideoWorkspace, root_dir: Path = ROOT) -> ApiContainer:
+    return build_local_container(root_dir, workspace=workspace)
+
+
+@contextmanager
+def open_local_workspace_services(
+    *,
+    root_dir: Path = ROOT,
+    database_url: str | None = None,
+    mysql_home: Path | None = None,
+    data_root: Path | None = None,
+) -> Iterator[tuple[ApiContainer, WorkspaceServices]]:
+    """Bootstrap a Local ApiContainer and its WorkspaceServices for CLI scripts."""
+    resolved_db_url = (database_url or os.environ.get("VSUMMARY_DATABASE_URL") or "").strip()
+    resolved_mysql_home = mysql_home or (
+        Path(os.environ["VSUMMARY_MYSQL_HOME"]) if os.environ.get("VSUMMARY_MYSQL_HOME") else None
+    )
+    resolved_data_root = data_root or (
+        Path(os.environ["VSUMMARY_DATA"]) if os.environ.get("VSUMMARY_DATA") else root_dir / "data" / "local"
+    )
+
+    managed_mysql: ManagedLocalMySql | None = None
+    sessions = None
+    try:
+        if resolved_db_url:
+            sessions = create_session_factory(DatabaseOptions(url=resolved_db_url))
+            active_data_root = resolved_data_root.resolve()
+        elif resolved_mysql_home is not None:
+            managed_mysql = ManagedLocalMySql(mysql_home=resolved_mysql_home, data_root=data_root)
+
+            def _prepare_workspace_before_migrate(options: DatabaseOptions) -> None:
+                nonlocal sessions
+                sessions = create_session_factory(options)
+                ensure_local_workspace_before_migration(sessions)
+
+            db_options = managed_mysql.start_and_migrate(before_migrate=_prepare_workspace_before_migrate)
+            active_data_root = managed_mysql.paths.root
+            if sessions is None:
+                sessions = create_session_factory(db_options)
+        else:
+            raise RuntimeError(
+                "Local workspace bootstrap requires database_url (or VSUMMARY_DATABASE_URL) "
+                "or mysql_home (or VSUMMARY_MYSQL_HOME)."
+            )
+
+        workspace_id = SqlVideoWorkspace.get_local_workspace_id(sessions)
+        if workspace_id is None:
+            workspace_id = SqlControlPlaneRepository(sessions).create_workspace(
+                owner_scope_id="local-installation",
+                title="VSummary",
+            )
+        workspace = SqlVideoWorkspace(
+            session_factory=sessions,
+            blob_store=FileBlobStore(active_data_root / "blobs"),
+            cache_root=active_data_root / "cache",
+            workspace_id=workspace_id,
+        )
+        container = build_local_container(root_dir, workspace=workspace)
+        services = get_workspace_services(container)
+        yield container, services
+    finally:
+        if sessions is not None:
+            sessions.kw["bind"].dispose()
+        if managed_mysql is not None:
+            managed_mysql.stop()
 
 
 def run_agent_case(
     *,
-    container: ApiContainer,
+    services: WorkspaceServices | None = None,
+    container: ApiContainer | None = None,
     session_id: str,
     message: str,
     clear_session: bool = True,
     debug_trace: bool = True,
 ) -> AgentRunResult:
-    service = container.get_agent_graph_service()
+    if services is None:
+        if container is None:
+            raise ValueError("Either services or container must be provided.")
+        services = get_workspace_services(container)
+    service = services.get_agent_graph_service()
     if clear_session:
         service.clear_session(session_id=session_id)
 

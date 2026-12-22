@@ -97,15 +97,26 @@ jobs:
         if: steps.check_assets.outputs.skip != 'true'
         shell: pwsh
         run: |
-          $candidates = @(
-            Get-ChildItem 'C:\Program Files\MySQL' -Directory -ErrorAction Stop |
-              Where-Object {
-                (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\mysqld.exe') -PathType Leaf) -and
-                (Test-Path -LiteralPath (Join-Path $_.FullName 'lib') -PathType Container) -and
-                (Test-Path -LiteralPath (Join-Path $_.FullName 'share') -PathType Container)
-              } |
-              Sort-Object Name -Descending
-          )
+          function Find-MySqlRuntime {
+            if (-not (Test-Path -LiteralPath 'C:\Program Files\MySQL' -PathType Container)) {
+              return @()
+            }
+            return @(
+              Get-ChildItem 'C:\Program Files\MySQL' -Directory -ErrorAction SilentlyContinue |
+                Where-Object {
+                  (Test-Path -LiteralPath (Join-Path $_.FullName 'bin\mysqld.exe') -PathType Leaf) -and
+                  (Test-Path -LiteralPath (Join-Path $_.FullName 'lib') -PathType Container) -and
+                  (Test-Path -LiteralPath (Join-Path $_.FullName 'share') -PathType Container)
+                } |
+                Sort-Object Name -Descending
+            )
+          }
+          $candidates = Find-MySqlRuntime
+          if ($candidates.Count -eq 0) {
+            choco install mysql --no-progress --yes
+            if ($LASTEXITCODE -ne 0) { throw "choco install mysql failed ($LASTEXITCODE)" }
+            $candidates = Find-MySqlRuntime
+          }
           if ($candidates.Count -eq 0) {
             throw 'No MySQL runtime with bin\mysqld.exe, lib, and share was found.'
           }
@@ -182,24 +193,37 @@ jobs:
               -LitePackDir $liteDir `
               -AddonsDir $addonsDir `
               -OutputDir $bundlesDir
+            if ($LASTEXITCODE -ne 0) {
+              throw "build_custom_bundle.ps1 failed for profile '$trimmed' ($LASTEXITCODE)"
+            }
           }
 
       - name: Upload modular release assets
         if: steps.check_assets.outputs.skip != 'true'
         shell: pwsh
         run: |
+          $assetDirs = @(
+            $env:PACK_ROOT,
+            (Join-Path $env:PACK_ROOT "addons"),
+            (Join-Path $env:PACK_ROOT "bundles")
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
           $assets = @(
-            Get-ChildItem -LiteralPath $env:PACK_ROOT -Recurse -File |
-              Where-Object {
-                $_.Name -like "vsummary-lite-cloud-$env:RELEASE_TAG.*" -or
-                $_.Name -like "vsummary-*-$env:RELEASE_TAG.zip" -or
-                $_.Name -like "vsummary-*-$env:RELEASE_TAG.SHA256SUMS.txt" -or
-                $_.Name -like "vsummary-addon-*.zip" -or
-                $_.Name -eq "runtime-addons-manifest.json" -or
-                $_.Name -eq "SHA256SUMS.txt"
-              }
-          )
+            foreach ($dir in $assetDirs) {
+              Get-ChildItem -LiteralPath $dir -File
+            }
+          ) | Where-Object {
+            $_.Name -like "vsummary-lite-cloud-$env:RELEASE_TAG.*" -or
+            $_.Name -like "vsummary-*-$env:RELEASE_TAG.zip" -or
+            $_.Name -like "vsummary-*-$env:RELEASE_TAG.SHA256SUMS.txt" -or
+            $_.Name -like "vsummary-addon-*.zip" -or
+            $_.Name -eq "runtime-addons-manifest.json" -or
+            $_.Name -eq "SHA256SUMS.txt"
+          }
           if ($assets.Count -eq 0) {
             throw "No release assets found under $env:PACK_ROOT"
+          }
+          $dupes = @($assets | Group-Object Name | Where-Object { $_.Count -gt 1 })
+          if ($dupes.Count -gt 0) {
+            throw "Duplicate release asset names detected: $(($dupes | ForEach-Object { $_.Name }) -join ', ')"
           }
           gh release upload $env:RELEASE_TAG @($assets.FullName) --clobber

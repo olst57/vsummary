@@ -164,12 +164,22 @@ def run_update(root: Path, manifest_url: str | None = None, variant: str | None 
 
     app = manifest.get("app") or {}
     target_version = str(app.get("version") or manifest.get("version") or "")
-    app_needs_update = target_version and target_version != installed.get("app_version")
+    current_version = str(installed.get("app_version") or _read_version_file(root) or "")
+    if not target_version:
+        app_needs_update = False
+    elif (
+        current_version
+        and RELEASE_VERSION_PATTERN.fullmatch(current_version)
+        and RELEASE_VERSION_PATTERN.fullmatch(target_version)
+    ):
+        app_needs_update = _compare_release_versions(current_version, target_version) < 0
+    else:
+        app_needs_update = target_version != current_version
     if app_needs_update:
         delta_chain = _find_delta_chain(
             manifest.get("deltas"),
             variant=selected_variant,
-            current_version=str(installed.get("app_version") or ""),
+            current_version=current_version,
             target_version=target_version,
         )
         if delta_chain:
@@ -197,7 +207,7 @@ def run_update(root: Path, manifest_url: str | None = None, variant: str | None 
         full = ((manifest.get("full") or {}).get(selected_variant)) or {}
         full_url = full.get("url") or "the latest full package"
         messages.append(
-            f"No applicable delta is available for {installed.get('app_version', 'unknown')} -> {target_version}. "
+            f"No applicable delta is available for {current_version or 'unknown'} -> {target_version}. "
             f"Download and reinstall the full package: {full_url}"
         )
         return UpdateResult(changed=False, requires_full_package=True, messages=messages)
@@ -279,7 +289,7 @@ def apply_prepared_update(root: Path) -> UpdateResult:
     if not isinstance(plan, dict):
         raise RuntimeError("Prepared update is missing.")
     installed = _read_json(root / INSTALLED_PATH, default={})
-    current_version = str(installed.get("app_version") or "")
+    current_version = str(installed.get("app_version") or _read_version_file(root) or "")
     if current_version != plan.get("current_version"):
         raise RuntimeError("Prepared update no longer matches the installed version.")
 
