@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from threading import Lock
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from backend.shared.llm import LiteLLMCompletionGateway, build_multimodal_user_content
 from backend.shared.llm.output_language import build_output_language_rule
@@ -45,6 +45,29 @@ class KnowledgeCardCollectionPayload(BaseModel):
 
     cards: list[KnowledgeCardPayload] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _validate_has_valid_cards(self) -> "KnowledgeCardCollectionPayload":
+        if not self.cards:
+            raise ValueError(
+                "知识卡片列表不能为空，请输出至少一张包含完整 id、title、kind、summary 与 details 的知识卡片。"
+            )
+        valid_count = sum(1 for card in self.cards if _is_valid_card(card))
+        if valid_count == 0:
+            raise ValueError(
+                "知识卡片缺少必要的非空字段（尤其是 details 不能为空），"
+                "请为每张卡片写出完整的 id、title、kind、summary 与 details。"
+            )
+        if len(self.cards) >= 3 and valid_count * 2 < len(self.cards):
+            raise ValueError(
+                "多数知识卡片缺少必要的非空字段（尤其是 details 不能为空），"
+                "请为每张卡片写出完整的 id、title、kind、summary 与 details。"
+            )
+        return self
+
+
+def _is_knowledge_cards_content_validation_error(error: Exception | None) -> bool:
+    return isinstance(error, ValidationError)
+
 
 class LiteLLMKnowledgeCardGenerator:
     """通过 LiteLLM 同步调用 LLM 生成知识卡片的实现。
@@ -73,7 +96,13 @@ class LiteLLMKnowledgeCardGenerator:
     def run(self, **kwargs):
         workflow = self._card_requests(**kwargs)
         messages = next(workflow)
-        payload = self._gateway.complete_structured(messages, response_model=KnowledgeCardCollectionPayload, retries=3)
+        payload = self._gateway.complete_structured(
+            messages,
+            response_model=KnowledgeCardCollectionPayload,
+            retries=3,
+            fallback_mode_on=_is_knowledge_cards_content_validation_error,
+            drop_previous_output_on=_is_knowledge_cards_content_validation_error,
+        )
         try:
             workflow.send(payload)
         except StopIteration as completed:
@@ -83,7 +112,13 @@ class LiteLLMKnowledgeCardGenerator:
     async def arun(self, **kwargs):
         workflow = self._card_requests(**kwargs)
         messages = next(workflow)
-        payload = await self._gateway.acomplete_structured(messages, response_model=KnowledgeCardCollectionPayload, retries=3)
+        payload = await self._gateway.acomplete_structured(
+            messages,
+            response_model=KnowledgeCardCollectionPayload,
+            retries=3,
+            fallback_mode_on=_is_knowledge_cards_content_validation_error,
+            drop_previous_output_on=_is_knowledge_cards_content_validation_error,
+        )
         try:
             workflow.send(payload)
         except StopIteration as completed:
