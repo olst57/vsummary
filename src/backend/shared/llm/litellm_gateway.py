@@ -59,6 +59,8 @@ STRUCTURED_RESPONSE_FORMAT_ERROR_MARKERS = (
 )
 _STRUCTURED_MODE_CACHE: dict[str, StructuredModeName] = {}
 _STRUCTURED_MODE_CACHE_LOCK = Lock()
+_UNSUPPORTED_NONE_REASONING_CACHE: set[str] = set()
+_UNSUPPORTED_NONE_REASONING_CACHE_LOCK = Lock()
 
 
 class StructuredValidationError(RuntimeError):
@@ -128,12 +130,19 @@ def _notify_reasoning_stepdown(
 
 
 def _step_down_reasoning_effort(current: str | None) -> str | None:
-    """在命中输出长度上限被截断时，逐级降低思考强度以释放有效输出额度。"""
+    """在命中输出长度上限被截断时，逐级降低思考强度以释放有效输出额度。
+
+    梯队为 ``high → medium → low → none``；若已在 ``none`` 或未配置（``None``），
+    则保持原值，避免把显式关闭（``"none"``）误退回省略参数（``None``）导致
+    默认开启思考的模型重新启用思考。
+    """
     if current == "high":
         return "medium"
     if current == "medium":
         return "low"
-    return None
+    if current == "low":
+        return "none"
+    return current
 
 
 def _extract_finish_reason(response: Any) -> str | None:
@@ -263,6 +272,18 @@ class LiteLLMCompletionGateway:
         )
         return content
 
+    def _resolve_wire_reasoning_effort(self, effective_reasoning_effort: str | None) -> str | None:
+        """将逻辑思考深度映射为实际发往上游的 reasoning_effort 参数。
+
+        当逻辑值为显式 ``"none"`` 且当前模型/端点已缓存不支持 ``"none"`` 时，
+        自动回退为省略参数（``None``）。
+        """
+        if effective_reasoning_effort == "none" and _is_none_reasoning_unsupported(
+            self._structured_mode_cache_key
+        ):
+            return None
+        return effective_reasoning_effort
+
     def _complete_text_with_meta(
         self,
         messages: Sequence[dict[str, Any]],
@@ -279,10 +300,12 @@ class LiteLLMCompletionGateway:
             if reasoning_effort_override is _UNSET_REASONING_EFFORT
             else reasoning_effort_override
         )
+        wire_reasoning_effort = self._resolve_wire_reasoning_effort(effective_reasoning_effort)
+        dumped_messages = _dump_messages(messages)
         request = _build_completion_request(
             model=self._model,
             provider=self._provider,
-            messages=_dump_messages(messages),
+            messages=dumped_messages,
             api_base=self._base_url,
             api_key=self._api_key,
             temperature=temperature,
@@ -290,28 +313,71 @@ class LiteLLMCompletionGateway:
             max_tokens=max_tokens,
             timeout=timeout,
             num_retries=num_retries,
-            reasoning_effort=effective_reasoning_effort,
+            reasoning_effort=wire_reasoning_effort,
         )
         call_id = new_ulid()
         started = perf_counter()
         log_llm_event("llm_call_started", call_id=call_id, model=self._model,
-            reasoning_effort=effective_reasoning_effort, structured=response_format is not None)
+            reasoning_effort=wire_reasoning_effort, structured=response_format is not None)
         try:
             response = self._completion(**request)
         except Exception as error:
-            log_llm_event("llm_call_failed", call_id=call_id, model=self._model,
-                elapsed_seconds=round(perf_counter() - started, 3), error_type=type(error).__name__)
-            if _is_unsupported_reasoning_effort_error(error):
-                raise RuntimeError("此模型不支持思考强度。") from error
-            raise
+            if wire_reasoning_effort == "none" and _is_unsupported_none_reasoning_effort_error(error):
+                _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                log_llm_event(
+                    "llm_reasoning_none_fallback",
+                    call_id=call_id,
+                    model=self._model,
+                    error_type=type(error).__name__,
+                    action="retry_omit",
+                )
+                wire_reasoning_effort = None
+                fallback_request = _build_completion_request(
+                    model=self._model,
+                    provider=self._provider,
+                    messages=dumped_messages,
+                    api_base=self._base_url,
+                    api_key=self._api_key,
+                    temperature=temperature,
+                    response_format=response_format,
+                    max_tokens=max_tokens,
+                    timeout=timeout,
+                    num_retries=num_retries,
+                    reasoning_effort=None,
+                )
+                try:
+                    response = self._completion(**fallback_request)
+                except Exception as retry_error:
+                    log_llm_event("llm_call_failed", call_id=call_id, model=self._model,
+                        elapsed_seconds=round(perf_counter() - started, 3), error_type=type(retry_error).__name__)
+                    if _is_unsupported_reasoning_effort_error(retry_error):
+                        raise RuntimeError("此模型不支持思考强度。") from retry_error
+                    raise
+            else:
+                log_llm_event("llm_call_failed", call_id=call_id, model=self._model,
+                    elapsed_seconds=round(perf_counter() - started, 3), error_type=type(error).__name__)
+                if _is_unsupported_reasoning_effort_error(error):
+                    raise RuntimeError("此模型不支持思考强度。") from error
+                raise
         usage = _extract_usage(response)
         finish_reason = _extract_finish_reason(response)
+        content = _extract_completion_content(response)
+        completion_tokens = usage.get("completion_tokens")
+        reasoning_tokens = usage.get("reasoning_tokens")
+        visible_tokens = (
+            max(0, completion_tokens - reasoning_tokens)
+            if isinstance(completion_tokens, int) and isinstance(reasoning_tokens, int)
+            else None
+        )
         log_llm_event("llm_call_completed", call_id=call_id, model=self._model,
             elapsed_seconds=round(perf_counter() - started, 3),
-            prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
+            visible_tokens=visible_tokens,
+            content_chars=len(content),
             finish_reason=finish_reason)
         self._record_usage(usage)
-        content = _extract_completion_content(response)
         if content.strip():
             return content.strip(), finish_reason
         log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model,
@@ -321,7 +387,7 @@ class LiteLLMCompletionGateway:
                 messages,
                 temperature=temperature,
                 response_format=response_format,
-                reasoning_effort_override=effective_reasoning_effort,
+                reasoning_effort_override=wire_reasoning_effort,
                 include_reasoning=False,
             )
         )
@@ -384,10 +450,12 @@ class LiteLLMCompletionGateway:
             if reasoning_effort_override is _UNSET_REASONING_EFFORT
             else reasoning_effort_override
         )
+        wire_reasoning_effort = self._resolve_wire_reasoning_effort(effective_reasoning_effort)
+        dumped_messages = _dump_messages(messages)
         request = _build_completion_request(
             model=self._model,
             provider=self._provider,
-            messages=_dump_messages(messages),
+            messages=dumped_messages,
             api_base=self._base_url,
             api_key=self._api_key,
             temperature=temperature,
@@ -395,28 +463,71 @@ class LiteLLMCompletionGateway:
             max_tokens=max_tokens,
             timeout=timeout,
             num_retries=num_retries,
-            reasoning_effort=effective_reasoning_effort,
+            reasoning_effort=wire_reasoning_effort,
         )
         call_id = new_ulid()
         started = perf_counter()
         log_llm_event("llm_call_started", call_id=call_id, model=self._model,
-            reasoning_effort=effective_reasoning_effort, structured=response_format is not None)
+            reasoning_effort=wire_reasoning_effort, structured=response_format is not None)
         try:
             response = await self._acompletion(**request)
         except Exception as error:
-            log_llm_event("llm_call_failed", call_id=call_id, model=self._model,
-                elapsed_seconds=round(perf_counter() - started, 3), error_type=type(error).__name__)
-            if _is_unsupported_reasoning_effort_error(error):
-                raise RuntimeError("此模型不支持思考强度。") from error
-            raise
+            if wire_reasoning_effort == "none" and _is_unsupported_none_reasoning_effort_error(error):
+                _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                log_llm_event(
+                    "llm_reasoning_none_fallback",
+                    call_id=call_id,
+                    model=self._model,
+                    error_type=type(error).__name__,
+                    action="retry_omit",
+                )
+                wire_reasoning_effort = None
+                fallback_request = _build_completion_request(
+                    model=self._model,
+                    provider=self._provider,
+                    messages=dumped_messages,
+                    api_base=self._base_url,
+                    api_key=self._api_key,
+                    temperature=temperature,
+                    response_format=response_format,
+                    max_tokens=max_tokens,
+                    timeout=timeout,
+                    num_retries=num_retries,
+                    reasoning_effort=None,
+                )
+                try:
+                    response = await self._acompletion(**fallback_request)
+                except Exception as retry_error:
+                    log_llm_event("llm_call_failed", call_id=call_id, model=self._model,
+                        elapsed_seconds=round(perf_counter() - started, 3), error_type=type(retry_error).__name__)
+                    if _is_unsupported_reasoning_effort_error(retry_error):
+                        raise RuntimeError("此模型不支持思考强度。") from retry_error
+                    raise
+            else:
+                log_llm_event("llm_call_failed", call_id=call_id, model=self._model,
+                    elapsed_seconds=round(perf_counter() - started, 3), error_type=type(error).__name__)
+                if _is_unsupported_reasoning_effort_error(error):
+                    raise RuntimeError("此模型不支持思考强度。") from error
+                raise
         usage = _extract_usage(response)
         finish_reason = _extract_finish_reason(response)
+        content = _extract_completion_content(response)
+        completion_tokens = usage.get("completion_tokens")
+        reasoning_tokens = usage.get("reasoning_tokens")
+        visible_tokens = (
+            max(0, completion_tokens - reasoning_tokens)
+            if isinstance(completion_tokens, int) and isinstance(reasoning_tokens, int)
+            else None
+        )
         log_llm_event("llm_call_completed", call_id=call_id, model=self._model,
             elapsed_seconds=round(perf_counter() - started, 3),
-            prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
+            visible_tokens=visible_tokens,
+            content_chars=len(content),
             finish_reason=finish_reason)
         self._record_usage(usage)
-        content = _extract_completion_content(response)
         if content.strip():
             return content.strip(), finish_reason
         log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model,
@@ -427,7 +538,7 @@ class LiteLLMCompletionGateway:
                 messages,
                 temperature=temperature,
                 response_format=response_format,
-                reasoning_effort_override=effective_reasoning_effort,
+                reasoning_effort_override=wire_reasoning_effort,
                 include_reasoning=False,
             )
         ]
@@ -466,20 +577,43 @@ class LiteLLMCompletionGateway:
             if reasoning_effort_override is _UNSET_REASONING_EFFORT
             else reasoning_effort_override
         )
+        wire_reasoning_effort = self._resolve_wire_reasoning_effort(effective_reasoning_effort)
+        dumped_messages = _dump_messages(messages)
+        yielded_any = False
         try:
-            stream = self._completion(
-                **_build_stream_request(
-                    model=self._model,
-                    provider=self._provider,
-                    messages=_dump_messages(messages),
-                    api_base=self._base_url,
-                    api_key=self._api_key,
-                    temperature=temperature,
-                    response_format=response_format,
-                    reasoning_effort=effective_reasoning_effort,
-                ),
-                stream=True,
-            )
+            try:
+                stream = self._completion(
+                    **_build_stream_request(
+                        model=self._model,
+                        provider=self._provider,
+                        messages=dumped_messages,
+                        api_base=self._base_url,
+                        api_key=self._api_key,
+                        temperature=temperature,
+                        response_format=response_format,
+                        reasoning_effort=wire_reasoning_effort,
+                    ),
+                    stream=True,
+                )
+            except Exception as error:
+                if wire_reasoning_effort == "none" and _is_unsupported_none_reasoning_effort_error(error):
+                    _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                    wire_reasoning_effort = None
+                    stream = self._completion(
+                        **_build_stream_request(
+                            model=self._model,
+                            provider=self._provider,
+                            messages=dumped_messages,
+                            api_base=self._base_url,
+                            api_key=self._api_key,
+                            temperature=temperature,
+                            response_format=response_format,
+                            reasoning_effort=None,
+                        ),
+                        stream=True,
+                    )
+                else:
+                    raise
             in_think_block = False
             final_usage = {}
             for chunk in stream:
@@ -487,19 +621,36 @@ class LiteLLMCompletionGateway:
                 reasoning_delta, content_delta = _extract_stream_deltas(chunk)
                 if include_reasoning and reasoning_delta:
                     if not in_think_block:
+                        yielded_any = True
                         yield "<think>"
                         in_think_block = True
+                    yielded_any = True
                     yield reasoning_delta
                 if content_delta:
                     if in_think_block:
                         yield "</think>"
                         in_think_block = False
+                    yielded_any = True
                     yield content_delta
             if in_think_block:
                 yield "</think>"
             if final_usage:
                 self._record_usage(final_usage)
         except Exception as error:
+            if (
+                not yielded_any
+                and wire_reasoning_effort == "none"
+                and _is_unsupported_none_reasoning_effort_error(error)
+            ):
+                _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                yield from self.stream_text(
+                    messages,
+                    temperature=temperature,
+                    response_format=response_format,
+                    reasoning_effort_override=None,
+                    include_reasoning=include_reasoning,
+                )
+                return
             if _is_unsupported_reasoning_effort_error(error):
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
@@ -527,21 +678,45 @@ class LiteLLMCompletionGateway:
         Raises:
             RuntimeError: 模型不支持 reasoning_effort。
         """
+        wire_reasoning_effort = self._resolve_wire_reasoning_effort(self._reasoning_effort)
+        dumped_messages = _dump_messages(messages)
+        yielded_any = False
         try:
-            stream = self._completion(
-                **_build_stream_request(
-                    model=self._model,
-                    provider=self._provider,
-                    messages=_dump_messages(messages),
-                    api_base=self._base_url,
-                    api_key=self._api_key,
-                    temperature=temperature,
-                    response_format=response_format,
-                    reasoning_effort=self._reasoning_effort,
-                ),
-                stream=True,
-                stream_options={"include_usage": True},
-            )
+            try:
+                stream = self._completion(
+                    **_build_stream_request(
+                        model=self._model,
+                        provider=self._provider,
+                        messages=dumped_messages,
+                        api_base=self._base_url,
+                        api_key=self._api_key,
+                        temperature=temperature,
+                        response_format=response_format,
+                        reasoning_effort=wire_reasoning_effort,
+                    ),
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+            except Exception as error:
+                if wire_reasoning_effort == "none" and _is_unsupported_none_reasoning_effort_error(error):
+                    _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                    wire_reasoning_effort = None
+                    stream = self._completion(
+                        **_build_stream_request(
+                            model=self._model,
+                            provider=self._provider,
+                            messages=dumped_messages,
+                            api_base=self._base_url,
+                            api_key=self._api_key,
+                            temperature=temperature,
+                            response_format=response_format,
+                            reasoning_effort=None,
+                        ),
+                        stream=True,
+                        stream_options={"include_usage": True},
+                    )
+                else:
+                    raise
             final_usage: dict[str, int] = {}
             in_think_block = False
             for chunk in stream:
@@ -551,13 +726,16 @@ class LiteLLMCompletionGateway:
                     final_usage = usage
                 if reasoning_delta:
                     if not in_think_block:
+                        yielded_any = True
                         yield ChatCompletionStreamChunk(delta="<think>")
                         in_think_block = True
+                    yielded_any = True
                     yield ChatCompletionStreamChunk(delta=reasoning_delta)
                 if delta:
                     if in_think_block:
                         yield ChatCompletionStreamChunk(delta="</think>")
                         in_think_block = False
+                    yielded_any = True
                     yield ChatCompletionStreamChunk(delta=delta)
             if in_think_block:
                 yield ChatCompletionStreamChunk(delta="</think>")
@@ -565,6 +743,18 @@ class LiteLLMCompletionGateway:
                 self._record_usage(final_usage)
                 yield ChatCompletionStreamChunk(usage=final_usage)
         except Exception as error:
+            if (
+                not yielded_any
+                and wire_reasoning_effort == "none"
+                and _is_unsupported_none_reasoning_effort_error(error)
+            ):
+                _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                yield from self.stream_text_with_metadata(
+                    messages,
+                    temperature=temperature,
+                    response_format=response_format,
+                )
+                return
             if _is_unsupported_reasoning_effort_error(error):
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
@@ -639,20 +829,43 @@ class LiteLLMCompletionGateway:
             if reasoning_effort_override is _UNSET_REASONING_EFFORT
             else reasoning_effort_override
         )
+        wire_reasoning_effort = self._resolve_wire_reasoning_effort(effective_reasoning_effort)
+        dumped_messages = _dump_messages(messages)
+        yielded_any = False
         try:
-            stream = await self._acompletion(
-                **_build_stream_request(
-                    model=self._model,
-                    provider=self._provider,
-                    messages=_dump_messages(messages),
-                    api_base=self._base_url,
-                    api_key=self._api_key,
-                    temperature=temperature,
-                    response_format=response_format,
-                    reasoning_effort=effective_reasoning_effort,
-                ),
-                stream=True,
-            )
+            try:
+                stream = await self._acompletion(
+                    **_build_stream_request(
+                        model=self._model,
+                        provider=self._provider,
+                        messages=dumped_messages,
+                        api_base=self._base_url,
+                        api_key=self._api_key,
+                        temperature=temperature,
+                        response_format=response_format,
+                        reasoning_effort=wire_reasoning_effort,
+                    ),
+                    stream=True,
+                )
+            except Exception as error:
+                if wire_reasoning_effort == "none" and _is_unsupported_none_reasoning_effort_error(error):
+                    _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                    wire_reasoning_effort = None
+                    stream = await self._acompletion(
+                        **_build_stream_request(
+                            model=self._model,
+                            provider=self._provider,
+                            messages=dumped_messages,
+                            api_base=self._base_url,
+                            api_key=self._api_key,
+                            temperature=temperature,
+                            response_format=response_format,
+                            reasoning_effort=None,
+                        ),
+                        stream=True,
+                    )
+                else:
+                    raise
             in_think_block = False
             final_usage = {}
             async for chunk in stream:
@@ -660,19 +873,37 @@ class LiteLLMCompletionGateway:
                 reasoning_delta, content_delta = _extract_stream_deltas(chunk)
                 if include_reasoning and reasoning_delta:
                     if not in_think_block:
+                        yielded_any = True
                         yield "<think>"
                         in_think_block = True
+                    yielded_any = True
                     yield reasoning_delta
                 if content_delta:
                     if in_think_block:
                         yield "</think>"
                         in_think_block = False
+                    yielded_any = True
                     yield content_delta
             if in_think_block:
                 yield "</think>"
             if final_usage:
                 self._record_usage(final_usage)
         except Exception as error:
+            if (
+                not yielded_any
+                and wire_reasoning_effort == "none"
+                and _is_unsupported_none_reasoning_effort_error(error)
+            ):
+                _remember_unsupported_none_reasoning(self._structured_mode_cache_key)
+                async for fallback_chunk in self.astream_text(
+                    messages,
+                    temperature=temperature,
+                    response_format=response_format,
+                    reasoning_effort_override=None,
+                    include_reasoning=include_reasoning,
+                ):
+                    yield fallback_chunk
+                return
             if _is_unsupported_reasoning_effort_error(error):
                 raise RuntimeError("此模型不支持思考强度。") from error
             raise
@@ -727,9 +958,14 @@ class LiteLLMCompletionGateway:
         validation_failures: list[tuple[str, ValidationError]] = []
         excluded_modes: set[StructuredModeName] = set()
 
+        response_model_cache_key = _build_response_model_cache_key(
+            self._structured_mode_cache_key,
+            response_model,
+        )
+
         for attempt_index in range(retries + 1):
             modes = _build_structured_request_modes(
-                cache_key=self._structured_mode_cache_key,
+                cache_key=response_model_cache_key,
                 messages=messages,
                 response_model=response_model,
                 validation_error=validation_error,
@@ -741,7 +977,7 @@ class LiteLLMCompletionGateway:
             for mode_name, structured_messages, response_format in modes:
                 log_llm_event("structured_round_started", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name,
-                    reasoning_effort=current_reasoning_effort)
+                    reasoning_effort=self._resolve_wire_reasoning_effort(current_reasoning_effort))
                 try:
                     last_raw_text, last_finish_reason = self._complete_text_with_meta(
                         structured_messages,
@@ -750,8 +986,6 @@ class LiteLLMCompletionGateway:
                         reasoning_effort_override=current_reasoning_effort,
                     )
                     used_mode = mode_name
-                    if not excluded_modes:
-                        _remember_structured_mode(self._structured_mode_cache_key, mode_name)
                     break
                 except Exception as error:
                     log_llm_event("structured_mode_failed", model=self._model,
@@ -772,6 +1006,8 @@ class LiteLLMCompletionGateway:
                     response_model=response_model,
                     context=validation_context,
                 )
+                if used_mode:
+                    _remember_structured_mode(response_model_cache_key, used_mode)
                 log_llm_event("structured_validation_passed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
                     mode=used_mode, finish_reason=last_finish_reason)
@@ -894,9 +1130,14 @@ class LiteLLMCompletionGateway:
         validation_failures: list[tuple[str, ValidationError]] = []
         excluded_modes: set[StructuredModeName] = set()
 
+        response_model_cache_key = _build_response_model_cache_key(
+            self._structured_mode_cache_key,
+            response_model,
+        )
+
         for attempt_index in range(retries + 1):
             modes = _build_structured_request_modes(
-                cache_key=self._structured_mode_cache_key,
+                cache_key=response_model_cache_key,
                 messages=messages,
                 response_model=response_model,
                 validation_error=validation_error,
@@ -908,7 +1149,7 @@ class LiteLLMCompletionGateway:
             for mode_name, structured_messages, response_format in modes:
                 log_llm_event("structured_round_started", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1, mode=mode_name,
-                    reasoning_effort=current_reasoning_effort)
+                    reasoning_effort=self._resolve_wire_reasoning_effort(current_reasoning_effort))
                 try:
                     last_raw_text, last_finish_reason = await self._acomplete_text_with_meta(
                         structured_messages,
@@ -919,8 +1160,6 @@ class LiteLLMCompletionGateway:
                         reasoning_effort_override=current_reasoning_effort,
                     )
                     used_mode = mode_name
-                    if not excluded_modes:
-                        _remember_structured_mode(self._structured_mode_cache_key, mode_name)
                     break
                 except Exception as error:
                     log_llm_event("structured_mode_failed", model=self._model,
@@ -941,6 +1180,8 @@ class LiteLLMCompletionGateway:
                     response_model=response_model,
                     context=validation_context,
                 )
+                if used_mode:
+                    _remember_structured_mode(response_model_cache_key, used_mode)
                 log_llm_event("structured_validation_passed", model=self._model,
                     response_model=response_model.__name__, round=attempt_index + 1,
                     mode=used_mode, finish_reason=last_finish_reason)
@@ -1247,8 +1488,10 @@ def _build_stream_request(
 def _normalize_reasoning_effort(value: str | None) -> str | None:
     """校验并归一化 reasoning_effort 参数。
 
-    仅接受 ``"low"``、``"medium"``、``"high"`` 三个有效值；
-    ``None``、空字符串或 ``"none"`` 统一返回 ``None``（不启用思考强度）。
+    区分两类“关闭/未设置”语义：
+    - ``None`` 或空字符串：返回 ``None``（不传 ``reasoning_effort`` 字段）；
+    - ``"none"``：保留为 ``"none"``（显式告知上游关闭思考；若上游不支持则自动回退省略并缓存）；
+    - ``"low"`` / ``"medium"`` / ``"high"``：原样小写返回。
 
     Args:
         value: 用户配置的 reasoning_effort 字符串。
@@ -1264,9 +1507,7 @@ def _normalize_reasoning_effort(value: str | None) -> str | None:
     normalized = value.strip().lower()
     if not normalized:
         return None
-    if normalized == "none":
-        return None
-    if normalized not in {"low", "medium", "high"}:
+    if normalized not in {"none", "low", "medium", "high"}:
         raise RuntimeError(f"unsupported reasoning_effort '{value}'")
     return normalized
 
@@ -1289,6 +1530,33 @@ def _is_unsupported_reasoning_effort_error(error: Exception) -> bool:
         or "does not support" in message
         or "not support" in message
         or "unsupportedparams" in message
+    )
+
+
+def _is_unsupported_none_reasoning_effort_error(error: Exception) -> bool:
+    """判断异常是否明确因上游拒收 ``reasoning_effort="none"`` 引起。
+
+    严格要求错误文本包含 ``"reasoning_effort"`` 以及不支持/非法取值标记，
+    防止把无关的 400/422 错误误判并污染能力缓存。
+    """
+    if _is_unsupported_reasoning_effort_error(error):
+        return True
+    message = str(error).lower()
+    if "reasoning_effort" not in message:
+        return False
+    return any(
+        marker in message
+        for marker in (
+            "invalid",
+            "supported values",
+            "allowed values",
+            "must be one of",
+            "enum",
+            "unknown",
+            "unrecognized",
+            "extra_forbidden",
+            "unexpected",
+        )
     )
 
 
@@ -1567,11 +1835,16 @@ def _build_structured_mode_cache_key(
     return "|".join([provider.strip(), base_url.rstrip("/"), model.strip(), key_hash])
 
 
+def _build_response_model_cache_key(base_cache_key: str, response_model: type[BaseModel]) -> str:
+    """将结构化模式缓存键细化到 response_model 维度，避免跨载荷互相污染。"""
+    return f"{base_cache_key}|{response_model.__name__}"
+
+
 def _lookup_structured_mode(cache_key: str) -> StructuredModeName | None:
     """线程安全地查询结构化模式缓存。
 
     Args:
-        cache_key: 由 ``_build_structured_mode_cache_key`` 生成的缓存键。
+        cache_key: 由 ``_build_response_model_cache_key`` 生成的缓存键。
 
     Returns:
         缓存的成功模式名（如 ``"json_object"``）；若未命中则返回 ``None``。
@@ -1581,7 +1854,7 @@ def _lookup_structured_mode(cache_key: str) -> StructuredModeName | None:
 
 
 def _remember_structured_mode(cache_key: str, mode_name: StructuredModeName) -> None:
-    """线程安全地将成功的结构化模式写入缓存。
+    """线程安全地将通过完整校验的结构化模式写入缓存。
 
     Args:
         cache_key: 缓存键。
@@ -1595,6 +1868,22 @@ def clear_structured_mode_cache() -> None:
     """清空全局结构化模式缓存（供测试环境使用）。"""
     with _STRUCTURED_MODE_CACHE_LOCK:
         _STRUCTURED_MODE_CACHE.clear()
+
+
+def _is_none_reasoning_unsupported(cache_key: str) -> bool:
+    with _UNSUPPORTED_NONE_REASONING_CACHE_LOCK:
+        return cache_key in _UNSUPPORTED_NONE_REASONING_CACHE
+
+
+def _remember_unsupported_none_reasoning(cache_key: str) -> None:
+    with _UNSUPPORTED_NONE_REASONING_CACHE_LOCK:
+        _UNSUPPORTED_NONE_REASONING_CACHE.add(cache_key)
+
+
+def clear_reasoning_effort_cache() -> None:
+    """清空全局 reasoning_effort=\"none\" 降级能力缓存（供测试环境使用）。"""
+    with _UNSUPPORTED_NONE_REASONING_CACHE_LOCK:
+        _UNSUPPORTED_NONE_REASONING_CACHE.clear()
 
 
 def _extract_completion_content(response: Any) -> str:
@@ -1664,13 +1953,14 @@ def _extract_stream_deltas(chunk: Any) -> tuple[str, str]:
 
 
 def _extract_usage(chunk: Any) -> dict[str, int]:
-    """从流式 chunk 中提取 token 用量信息。
+    """从响应或流式 chunk 中提取 token 用量信息。
 
-    提取 ``prompt_tokens``、``completion_tokens``、``total_tokens``
-    三个字段（仅当值为 int 时）、忽略非整数值。
+    提取 ``prompt_tokens``、``completion_tokens``、``total_tokens``，
+    并在上游返回 ``completion_tokens_details.reasoning_tokens``（或顶层
+    ``reasoning_tokens``）时一并提取，供诊断日志拆分思考与正文开销。
 
     Args:
-        chunk: litellm 流式数据块。
+        chunk: litellm 完成响应或流式数据块。
 
     Returns:
         以 token 类别为键的用量字典；若无用量信息则返回空字典。
@@ -1681,8 +1971,14 @@ def _extract_usage(chunk: Any) -> dict[str, int]:
     normalized: dict[str, int] = {}
     for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
         value = _lookup(usage, key)
-        if isinstance(value, int):
+        if isinstance(value, int) and not isinstance(value, bool):
             normalized[key] = value
+    details = _lookup(usage, "completion_tokens_details")
+    reasoning_tokens = _lookup(details, "reasoning_tokens") if details is not None else None
+    if not (isinstance(reasoning_tokens, int) and not isinstance(reasoning_tokens, bool)):
+        reasoning_tokens = _lookup(usage, "reasoning_tokens")
+    if isinstance(reasoning_tokens, int) and not isinstance(reasoning_tokens, bool):
+        normalized["reasoning_tokens"] = reasoning_tokens
     return normalized
 
 

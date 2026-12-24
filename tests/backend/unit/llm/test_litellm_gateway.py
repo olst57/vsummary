@@ -13,6 +13,7 @@ from backend.shared.llm.litellm_gateway import (
     LOCAL_KEYLESS_API_KEY_PLACEHOLDER,
     LiteLLMCompletionGateway,
     allows_empty_api_key,
+    clear_reasoning_effort_cache,
     clear_structured_mode_cache,
     resolve_effective_api_key,
 )
@@ -44,6 +45,7 @@ def test_worker_cleanup_closes_only_the_current_loops_clients():
 class LiteLLMCompletionGatewayStructuredModeTests(unittest.TestCase):
     def setUp(self) -> None:
         clear_structured_mode_cache()
+        clear_reasoning_effort_cache()
 
     def test_uses_litellm_pydantic_schema_first_for_openai_models(self) -> None:
         completion = CapturingCompletion(
@@ -146,7 +148,26 @@ class LiteLLMCompletionGatewayStructuredModeTests(unittest.TestCase):
 
         self.assertEqual(completion.allowed_openai_params, [["reasoning_effort"]])
 
-    def test_omits_reasoning_effort_when_disabled(self) -> None:
+    def test_omits_reasoning_effort_when_unset_or_empty(self) -> None:
+        for raw_value in (None, "", "   "):
+            with self.subTest(raw_value=raw_value):
+                completion = CapturingCompletion("ok")
+                gateway = LiteLLMCompletionGateway(
+                    provider="openai",
+                    model="test-model",
+                    base_url="https://example.invalid/v1",
+                    api_key="test-key",
+                    reasoning_effort=raw_value,
+                    completion_fn=completion,
+                    acompletion_fn=unused_async_completion,
+                )
+
+                gateway.complete_text([{"role": "user", "content": "ping"}])
+
+                self.assertEqual(completion.reasoning_efforts, [None])
+                self.assertEqual(completion.allowed_openai_params, [None])
+
+    def test_passes_explicit_none_reasoning_effort_to_litellm_requests(self) -> None:
         completion = CapturingCompletion("ok")
         gateway = LiteLLMCompletionGateway(
             provider="openai",
@@ -160,7 +181,237 @@ class LiteLLMCompletionGatewayStructuredModeTests(unittest.TestCase):
 
         gateway.complete_text([{"role": "user", "content": "ping"}])
 
-        self.assertEqual(completion.reasoning_efforts, [None])
+        self.assertEqual(completion.reasoning_efforts, ["none"])
+        self.assertEqual(completion.allowed_openai_params, [["reasoning_effort"]])
+
+    def test_none_reasoning_effort_auto_falls_back_to_omit_and_caches_with_key_hash(self) -> None:
+        seen_efforts: list[object] = []
+
+        def reject_none_completion(**kwargs):
+            effort = kwargs.get("reasoning_effort")
+            seen_efforts.append(effort)
+            if effort == "none":
+                raise RuntimeError("Invalid value for reasoning_effort: 'none'. Supported values are: 'low', 'medium', 'high'.")
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        gateway_a = LiteLLMCompletionGateway(
+            provider="openai",
+            model="strict-model",
+            base_url="https://example.invalid/v1",
+            api_key="key-a",
+            reasoning_effort="none",
+            completion_fn=reject_none_completion,
+            acompletion_fn=unused_async_completion,
+        )
+
+        # 首次调用：先试显式 "none"，被拒后自动回退省略并缓存
+        self.assertEqual(gateway_a.complete_text([{"role": "user", "content": "1"}]), "ok")
+        self.assertEqual(seen_efforts, ["none", None])
+
+        # 第二次调用（相同 key-a）：命中能力缓存，直接省略 reasoning_effort，不再白撞
+        self.assertEqual(gateway_a.complete_text([{"role": "user", "content": "2"}]), "ok")
+        self.assertEqual(seen_efforts, ["none", None, None])
+
+        # 不同 API Key（key-b）：缓存键含 key_hash，不会误用 key-a 的降级缓存
+        gateway_b = LiteLLMCompletionGateway(
+            provider="openai",
+            model="strict-model",
+            base_url="https://example.invalid/v1",
+            api_key="key-b",
+            reasoning_effort="none",
+            completion_fn=reject_none_completion,
+            acompletion_fn=unused_async_completion,
+        )
+        self.assertEqual(gateway_b.complete_text([{"role": "user", "content": "3"}]), "ok")
+        self.assertEqual(seen_efforts, ["none", None, None, "none", None])
+
+    def test_unrelated_bad_request_does_not_trigger_none_fallback_or_poison_cache(self) -> None:
+        calls: list[object] = []
+
+        def failing_completion(**kwargs):
+            calls.append(kwargs.get("reasoning_effort"))
+            raise RuntimeError("Invalid value: 'bad-param' for parameter 'temperature'")
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="unrelated-err-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="none",
+            completion_fn=failing_completion,
+            acompletion_fn=unused_async_completion,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "temperature"):
+            gateway.complete_text([{"role": "user", "content": "1"}])
+        self.assertEqual(calls, ["none"])
+
+        # 第二次仍应尝试显式 "none"，说明未被无关错误污染缓存
+        with self.assertRaisesRegex(RuntimeError, "temperature"):
+            gateway.complete_text([{"role": "user", "content": "2"}])
+        self.assertEqual(calls, ["none", "none"])
+
+    def test_async_and_stream_none_reasoning_effort_auto_fallback(self) -> None:
+        async_seen: list[object] = []
+
+        async def reject_none_async(**kwargs):
+            effort = kwargs.get("reasoning_effort")
+            async_seen.append(effort)
+            if effort == "none":
+                raise RuntimeError("reasoning_effort must be one of low, medium, high")
+            return {"choices": [{"message": {"content": "async-ok"}}]}
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="async-strict-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="none",
+            completion_fn=CapturingCompletion("unused"),
+            acompletion_fn=reject_none_async,
+        )
+        self.assertEqual(asyncio.run(gateway.acomplete_text([{"role": "user", "content": "1"}])), "async-ok")
+        self.assertEqual(asyncio.run(gateway.acomplete_text([{"role": "user", "content": "2"}])), "async-ok")
+        self.assertEqual(async_seen, ["none", None, None])
+
+        stream_seen: list[object] = []
+
+        def reject_none_stream(**kwargs):
+            effort = kwargs.get("reasoning_effort")
+            stream_seen.append(effort)
+            if effort == "none":
+                raise RuntimeError("openai does not support parameters: ['reasoning_effort']")
+            return iter([{"choices": [{"delta": {"content": "stream-ok"}}]}])
+
+        stream_gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="stream-strict-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="none",
+            completion_fn=reject_none_stream,
+            acompletion_fn=unused_async_completion,
+        )
+        self.assertEqual("".join(stream_gateway.stream_text([{"role": "user", "content": "1"}])), "stream-ok")
+        self.assertEqual("".join(stream_gateway.stream_text([{"role": "user", "content": "2"}])), "stream-ok")
+        self.assertEqual(stream_seen, ["none", None, None])
+
+        meta_seen: list[object] = []
+
+        def reject_none_meta_stream(**kwargs):
+            effort = kwargs.get("reasoning_effort")
+            meta_seen.append(effort)
+            if effort == "none":
+                raise RuntimeError("Invalid value for reasoning_effort: 'none'")
+            return iter(
+                [
+                    {"choices": [{"delta": {"content": "chat-ok"}}]},
+                    {"choices": [{"delta": {}}], "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}},
+                ]
+            )
+
+        meta_gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="chat-meta-strict-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="none",
+            completion_fn=reject_none_meta_stream,
+            acompletion_fn=unused_async_completion,
+        )
+        first_chunks = list(meta_gateway.stream_text_with_metadata([{"role": "user", "content": "1"}]))
+        second_chunks = list(meta_gateway.stream_text_with_metadata([{"role": "user", "content": "2"}]))
+        self.assertEqual("".join(c.delta for c in first_chunks if c.delta), "chat-ok")
+        self.assertEqual("".join(c.delta for c in second_chunks if c.delta), "chat-ok")
+        self.assertEqual(meta_seen, ["none", None, None])
+
+    def test_step_down_reasoning_effort_low_to_none_and_none_stays_none(self) -> None:
+        calls: list[dict[str, object]] = []
+        responses = iter([
+            {"choices": [{"message": {"content": '{"answer": "cut-1'}, "finish_reason": "length"}]},
+            {"choices": [{"message": {"content": '{"answer": "cut-2'}, "finish_reason": "length"}]},
+            {
+                "choices": [
+                    {
+                        "message": {"content": '{"answer": "ok", "citations": [], "used_source_types": []}'},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        ])
+
+        def fake_completion(**kwargs):
+            calls.append(dict(kwargs))
+            return next(responses)
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="stepdown-low-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="low",
+            completion_fn=fake_completion,
+            acompletion_fn=unused_async_completion,
+        )
+        from backend.shared.llm.litellm_gateway import bind_reasoning_stepdown_listener
+
+        stepdowns: list[tuple] = []
+        with bind_reasoning_stepdown_listener(lambda prev, nxt, model, reason: stepdowns.append((prev, nxt, model, reason))):
+            result = gateway.complete_structured(
+                [{"role": "user", "content": "hi"}],
+                response_model=SeriesAnswerPayload,
+                retries=2,
+            )
+
+        self.assertEqual(result.answer, "ok")
+        # Round 1: low -> Round 2: none (1 次降档通知) -> Round 3: 仍为 none（不退回 None 省略，不发重复降档通知）
+        self.assertEqual([call.get("reasoning_effort") for call in calls], ["low", "none", "none"])
+        self.assertEqual(stepdowns, [("low", "none", "SeriesAnswerPayload", "length")])
+
+    def test_llm_call_completed_logs_reasoning_tokens_visible_tokens_and_content_chars(self) -> None:
+        import logging
+
+        records: list[dict[str, object]] = []
+
+        class _CaptureHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                try:
+                    records.append(json.loads(record.getMessage()))
+                except Exception:
+                    pass
+
+        diag_logger = logging.getLogger("backend.shared.llm.diagnostics")
+        handler = _CaptureHandler()
+        diag_logger.addHandler(handler)
+        prev_level = diag_logger.level
+        diag_logger.setLevel(logging.INFO)
+        try:
+            usage_payload = {
+                "prompt_tokens": 100,
+                "completion_tokens": 500,
+                "total_tokens": 600,
+                "completion_tokens_details": {"reasoning_tokens": 420},
+            }
+            gateway = LiteLLMCompletionGateway(
+                provider="openai",
+                model="diag-model",
+                base_url="https://example.invalid/v1",
+                api_key="test-key",
+                completion_fn=CapturingCompletionWithUsage("hello world", usage_payload),
+                acompletion_fn=unused_async_completion,
+            )
+            gateway.complete_text([{"role": "user", "content": "ping"}])
+        finally:
+            diag_logger.removeHandler(handler)
+            diag_logger.setLevel(prev_level)
+
+        completed = [item for item in records if item.get("event") == "llm_call_completed"]
+        self.assertEqual(len(completed), 1)
+        self.assertEqual(completed[0]["prompt_tokens"], 100)
+        self.assertEqual(completed[0]["completion_tokens"], 500)
+        self.assertEqual(completed[0]["reasoning_tokens"], 420)
+        self.assertEqual(completed[0]["visible_tokens"], 80)
+        self.assertEqual(completed[0]["content_chars"], len("hello world"))
 
     def test_raises_clear_error_when_reasoning_effort_is_not_supported(self) -> None:
         gateway = LiteLLMCompletionGateway(
@@ -872,7 +1123,7 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
         self.assertEqual(async_calls, 1)
         self.assertEqual(async_ctx.exception.attempts, 1)
 
-    def test_structured_fallback_mode_and_drop_previous_output_do_not_poison_cache(self) -> None:
+    def test_structured_fallback_mode_caches_per_response_model_after_validation_passes(self) -> None:
         from backend.shared.llm import StructuredValidationError
 
         for is_async in (False, True):
@@ -880,9 +1131,18 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
                 calls: list[dict[str, object]] = []
                 responses = iter([
                     {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]},
-                    {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]},
                     {"choices": [{"message": {"content": '{"value": "ok"}'}, "finish_reason": "stop"}]},
-                    {"choices": [{"message": {"content": '{"value": "ok"}'}, "finish_reason": "stop"}]},
+                    {"choices": [{"message": {"content": '{"value": "ok-next"}'}, "finish_reason": "stop"}]},
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": '{"answer": "isolated", "citations": [], "used_source_types": []}'
+                                },
+                                "finish_reason": "stop",
+                            }
+                        ]
+                    },
                 ])
 
                 def fake_sync(**kwargs):
@@ -912,10 +1172,16 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
                             drop_previous_output_on=lambda _err: True,
                         )
                     )
-                    followup = asyncio.run(
+                    followup_same_model = asyncio.run(
                         gateway.acomplete_structured(
                             [{"role": "user", "content": "next"}],
                             response_model=ValueCheckedPayload,
+                        )
+                    )
+                    followup_other_model = asyncio.run(
+                        gateway.acomplete_structured(
+                            [{"role": "user", "content": "other"}],
+                            response_model=SeriesAnswerPayload,
                         )
                     )
                 else:
@@ -926,22 +1192,29 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
                         fallback_mode_on=lambda _err: True,
                         drop_previous_output_on=lambda _err: True,
                     )
-                    followup = gateway.complete_structured(
+                    followup_same_model = gateway.complete_structured(
                         [{"role": "user", "content": "next"}],
                         response_model=ValueCheckedPayload,
                     )
+                    followup_other_model = gateway.complete_structured(
+                        [{"role": "user", "content": "other"}],
+                        response_model=SeriesAnswerPayload,
+                    )
 
                 self.assertEqual(result.value, "ok")
-                self.assertEqual(followup.value, "ok")
+                self.assertEqual(followup_same_model.value, "ok-next")
+                self.assertEqual(followup_other_model.answer, "isolated")
+                # Round 1 (schema) 业务校验失败未写缓存，Round 2 (json_object) 校验通过后写入 ValueCheckedPayload 缓存
                 self.assertEqual(
-                    [call["response_format"] for call in calls[:3]],
-                    [ValueCheckedPayload, {"type": "json_object"}, None],
+                    [call["response_format"] for call in calls[:2]],
+                    [ValueCheckedPayload, {"type": "json_object"}],
                 )
-                # 第二轮与第三轮均未回塞坏的 assistant 输出
-                for retry_call in calls[1:3]:
-                    self.assertNotIn("assistant", [msg["role"] for msg in retry_call["messages"]])
-                # 全局缓存仍保留 schema 模式，不被临时降级污染
-                self.assertEqual(calls[3]["response_format"], ValueCheckedPayload)
+                # 第二轮未回塞坏的 assistant 输出
+                self.assertNotIn("assistant", [msg["role"] for msg in calls[1]["messages"]])
+                # 后续同 response_model 直接复用 json_object，避免重复白跑失败的 schema Round 1
+                self.assertEqual(calls[2]["response_format"], {"type": "json_object"})
+                # 另一个 response_model 不受影响，仍优先走 schema
+                self.assertEqual(calls[3]["response_format"], SeriesAnswerPayload)
 
         # 验证所有失败轮次均记录在 validation_failures 中
         fail_responses = iter([

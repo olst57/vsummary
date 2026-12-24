@@ -40,6 +40,7 @@ _REASONING_EFFORT_LABELS: dict[str | None, str] = {
     "high": "高",
     "medium": "中",
     "low": "低",
+    "none": "关闭",
     None: "关闭",
 }
 

@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from backend.shared.llm.litellm_gateway import clear_reasoning_effort_cache, clear_structured_mode_cache
 from backend.video_summary.infrastructure.llm.litellm_note_generator import LiteLLMNoteGenerator, _resolve_visual_evidence_timestamp
 from backend.video_summary.infrastructure.llm.litellm_note_generator import (
     AiSummaryCitationPayload,
@@ -13,6 +14,15 @@ from backend.video_summary.infrastructure.llm.litellm_note_generator import (
 )
 from backend.video_summary.library.models import AiSummaryVisualEvidenceDTO, TranscriptSegmentDTO, VideoAiNoteVisualContextDTO, VideoTranscriptDTO
 from backend.video_summary.library.note_images import parse_note_image_markers
+
+
+@pytest.fixture(autouse=True)
+def _reset_gateway_caches():
+    clear_structured_mode_cache()
+    clear_reasoning_effort_cache()
+    yield
+    clear_structured_mode_cache()
+    clear_reasoning_effort_cache()
 
 
 def test_resolves_second_precision_grid_label_to_real_frame_timestamp() -> None:
