@@ -50,6 +50,8 @@ export function WorkspacePlayerColumn({
   subtitleSource = null,
   playerSeekRequest = null,
   resumeSeconds = null,
+  playerRef = null,
+  onReady = null,
   playbackTime = null,
   onTimeUpdate = null,
   onPlaybackEnded = null,
@@ -384,6 +386,8 @@ export function WorkspacePlayerColumn({
             subtitleSource,
             playerSeekRequest,
             resumeSeconds,
+            playerRef,
+            onReady,
             onTimeUpdate,
             onPlaybackEnded,
             subtitlesEnabled,
@@ -411,6 +415,8 @@ export function WorkspacePlayerColumn({
         playerSeekRequest={playerSeekRequest}
         videoSourceType={selectedVideo?.sourceType}
         resumeSeconds={resumeSeconds}
+        playerRef={playerRef}
+        onReady={onReady}
         onTimeUpdate={onTimeUpdate}
         onDurationChange={setMediaDuration}
         onPlaybackEnded={onPlaybackEnded}

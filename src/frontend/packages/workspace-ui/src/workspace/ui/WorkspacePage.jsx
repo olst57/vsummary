@@ -55,7 +55,7 @@ import {
 } from "./WorkspaceNativeSubtitleSettings";
 import { clampChatDrawerWidth, clampPlayerWidth, clampSidebarWidth, createB1DefaultLayout, createFocusSinglePaneLayout, createPanelId, createPureContentDualPaneLayout, detectActiveLayoutPreset, extractContentDualPaneSnapshot, getB1AnchoredParts, getPanelType, getStudioPanelIds, isB1DualPaneLayout, isPanelAllowedForScope, loadWorkspaceLayout, persistWorkspaceLayout, removeStudioPanel, resolveEffectivePlayerWidth, splitStudioPanel, STUDIO_PANEL_TYPES, WORKSPACE_LAYOUT_LIMITS } from "./workspaceLayout";
 import { buildWorkspaceToolExportActions } from "./workspaceToolExports";
-import { isPlaygroundSeries } from "../model/workspaceControllerConstants";
+import { isPlaygroundSeries, isSpecialSeries } from "../model/workspaceControllerConstants";
 
 const WorkspaceLibraryHomePane = lazy(() =>
   import("./WorkspaceLibraryHomePane").then((module) => ({
@@ -95,7 +95,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     mindmap,
     seriesMindmap,
     seriesMindmapAvailable,
-    seriesOverviewSummariesByVideoId,
     knowledgeCards,
     knowledgeCardsGenerating,
     knowledgeCardsFeedback,
@@ -225,6 +224,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
   const [renamePending, setRenamePending] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [b1ActivePane, setB1ActivePane] = useState("content");
+  const playerRef = useRef(null);
   const [playbackTime, setPlaybackTime] = useState(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const prevPreviewPlayingRef = useRef(false);
@@ -491,6 +491,10 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     selectedVideoKey,
     state.preferenceStorage,
   );
+  const handlePlaybackTime = (seconds) => {
+    setPlaybackTime(seconds);
+    saveProgress(seconds);
+  };
 
   useEffect(() => {
     const startedPlaying = previewPlaying && !prevPreviewPlayingRef.current;
@@ -506,6 +510,15 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     setFollowOverviewPlayback(false);
     setCitationLocateToast(null);
   }, [selectedVideoKey]);
+
+  const keepPlayhead = isPlayerPaneShown || (isNarrow && mediaPreviewOnDemand);
+  useEffect(() => {
+    if (!keepPlayhead) {
+      setPlaybackTime(null);
+    } else if (playerRef.current && playerRef.current.readyState >= 1) {
+      setPlaybackTime(playerRef.current.currentTime);
+    }
+  }, [keepPlayhead]);
 
   useEffect(() => {
     if (isPlayerPaneShown) {
@@ -628,7 +641,6 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     setPreviewPlaybackRate(snapped);
     writePreferenceValue(state.preferenceStorage, PLAYER_PLAYBACK_RATE_KEY, snapped);
   }
-
   function beginResize(startEvent) {
     startEvent.preventDefault();
     startEvent.stopPropagation();
@@ -1237,11 +1249,10 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             playerSeekRequest={activeSeekRequest}
             preferenceStorage={state.preferenceStorage}
             resumeSeconds={resumeSeconds}
+            playerRef={playerRef}
+            onReady={setPlaybackTime}
             playbackTime={playbackTime}
-            onTimeUpdate={(seconds) => {
-              setPlaybackTime(seconds);
-              saveProgress(seconds);
-            }}
+            onTimeUpdate={handlePlaybackTime}
             onPlaybackEnded={clearProgress}
             onPlaybackStateChange={setPreviewPlaying}
             playbackRate={previewPlaybackRate}
@@ -1273,7 +1284,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                 panelToolId="knowledge-cards"
                 embeddedInStudioPanel
                 showPanelToolBar={false}
-                playbackTime={playbackTime}
+                playbackTime={keepPlayhead ? playbackTime : null}
+                playerRef={playerRef}
                 followOverviewPlayback={followOverviewPlayback}
                 onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
               />
@@ -1284,7 +1296,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                 panelToolId="notes"
                 embeddedInStudioPanel
                 showPanelToolBar={false}
-                playbackTime={playbackTime}
+                playbackTime={keepPlayhead ? playbackTime : null}
+                playerRef={playerRef}
                 followOverviewPlayback={followOverviewPlayback}
                 onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
               />
@@ -1390,7 +1403,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
         onPanelSelectTool={(nextTool) => setPanelTool(panelId, nextTool)}
         embeddedInStudioPanel
         onOpenSeriesStudyPlan={openSeriesStudyPlan}
-        playbackTime={playbackTime}
+        playbackTime={keepPlayhead ? playbackTime : null}
+        playerRef={playerRef}
         followOverviewPlayback={followOverviewPlayback}
         onFollowOverviewPlaybackChange={setFollowOverviewPlayback}
         {...toolbarProps}
@@ -1936,7 +1950,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                     actions?.closeSettingsPanel?.();
                   }
                 }}
-                className="fixed inset-0 z-[60] bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
+                className="fixed inset-0 z-[60] bg-black/40 flex justify-center items-center p-4 md:p-8"
               >
                 <WorkspaceErrorBoundary
                   label="设置面板"
@@ -1977,7 +1991,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
                     actions?.closeUsagePage?.();
                   }
                 }}
-                className="fixed inset-0 z-[60] bg-black/20 backdrop-blur-md flex justify-center items-center p-4 md:p-8"
+                className="fixed inset-0 z-[60] bg-black/40 flex justify-center items-center p-4 md:p-8"
               >
                 <WorkspaceErrorBoundary
                   label="用量统计"

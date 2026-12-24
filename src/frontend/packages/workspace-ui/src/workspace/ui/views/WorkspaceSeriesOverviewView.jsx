@@ -1,142 +1,118 @@
-import { useEffect, useState } from "react";
-import { ExternalLink, Sparkles } from "lucide-react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { ChevronDown, ExternalLink } from "lucide-react";
 
+import { useWorkspaceRuntime } from "../../../runtime/WorkspaceProvider";
+import { sortVideos } from "../sortVideos";
 import { WorkspaceOverviewContent } from "./WorkspaceOverviewContent";
+import { SeriesDigest } from "./SeriesDigest";
 import { WorkspaceStateBlock } from "../shared/WorkspaceStateBlock";
 import { WorkspaceVideoScopePicker } from "../shared/WorkspaceVideoScopePicker";
 
-export function WorkspaceSeriesOverviewView({
-  activeSeries,
-  ui,
-  summariesByVideoId,
-  loading,
-  citationFocus,
-  onOpenVideoOverview,
-}) {
-  const [selectedVideoId, setSelectedVideoId] = useState("all");
-  const seriesVideos = activeSeries?.videos ?? [];
-  const showingAll = selectedVideoId === "all";
-  const visibleVideos = showingAll
-    ? seriesVideos
-    : seriesVideos.filter((video) => video.id === selectedVideoId);
+const SeriesOverviewContent = memo(WorkspaceOverviewContent);
+
+function Episode({ seriesId, video, ui, expanded, onToggle, onOpen, citationFocus }) {
+  const { api } = useWorkspaceRuntime();
+  const [result, setResult] = useState(null);
+  const { id, processed } = video;
+  const updatedAt = video.summaryVersion ?? video.updatedAt;
+  const current = result?.updatedAt === updatedAt ? result : null;
 
   useEffect(() => {
-    if (!citationFocus?.videoId) {
-      return;
-    }
-    setSelectedVideoId(citationFocus.videoId);
-  }, [citationFocus]);
-
-  useEffect(() => {
-    if (!citationFocus?.videoId || loading || selectedVideoId !== citationFocus.videoId) {
-      return;
-    }
-    document.getElementById(`series-overview-${citationFocus.videoId}`)?.scrollIntoView?.({
-      behavior: "smooth",
-      block: "center",
+    if (!processed || !expanded || current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    api.loadVideoSummary(seriesId, id, signal).then((summary) => {
+      if (!signal.aborted) setResult({ summary, updatedAt });
+    }).catch((error) => {
+      if (!signal.aborted) setResult({ error: error.message || "读取视频概括失败", updatedAt });
     });
-  }, [citationFocus, loading, selectedVideoId]);
+    return () => controller.abort();
+  }, [api, seriesId, id, updatedAt, processed, expanded, current]);
 
-  if (loading) {
-    return (
-      <WorkspaceStateBlock
-        title="正在读取视频概括"
-        description="正在汇总 AI 概括…"
-        loading
-      />
-    );
+  useEffect(() => {
+    if (citationFocus && expanded) {
+      document.getElementById(`series-overview-${id}`)?.scrollIntoView?.({ block: "start" });
+    }
+  }, [citationFocus, expanded, id]);
+
+  return (
+    <section id={`series-overview-${id}`} style={{ "--content-sticky-top": "3.5rem" }}
+      className={expanded ? "border-b border-line pb-8" : "max-w-3xl border-b border-line/70"}>
+      <div className={`flex items-center justify-between gap-2 ${expanded ? "sticky top-0 z-30 h-14 border-b border-line bg-surface" : ""}`}>
+        <h3 className="min-w-0 flex-1">
+          <button type="button" disabled={!processed} aria-expanded={expanded} onClick={onToggle}
+            className="flex w-full items-center gap-2 py-4 text-left text-strong enabled:hover:text-accent">
+            {processed && <ChevronDown size={16} className={`shrink-0 text-faint transition-transform ${expanded ? "" : "-rotate-90"}`} />}
+            <span className="min-w-0">
+              <span className="block truncate font-semibold">{video.title}</span>
+              {!expanded && (video.coreProblem || !processed) && (
+                <span className="mt-1 block truncate text-sm text-subtle">
+                  {processed ? video.coreProblem : "尚未生成 AI 概括"}
+                </span>
+              )}
+            </span>
+          </button>
+        </h3>
+        <button type="button" onClick={onOpen}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-subtle hover:bg-soft hover:text-accent">
+          {processed ? "进入视频概括" : "去生成概括"}<ExternalLink size={14} />
+        </button>
+      </div>
+      {expanded && <div className="pt-6">
+        {current?.error ? (
+          <WorkspaceStateBlock title={video.title} description={current.error}
+            actionLabel="重新读取概括" onAction={() => setResult(null)} />
+        ) : current?.summary ? (
+          <SeriesOverviewContent ui={ui} summary={current.summary} citationFocus={citationFocus}
+            sectionHeadingLevel={3} contentScopeId={id} />
+        ) : <WorkspaceStateBlock title="正在读取视频概括" loading />}
+      </div>}
+    </section>
+  );
+}
+
+export function WorkspaceSeriesOverviewView({ activeSeries, ui, citationFocus, onOpenVideoOverview }) {
+  const { host } = useWorkspaceRuntime();
+  const [scope, setScope] = useState("all");
+  const [expanded, setExpanded] = useState(new Set());
+  const videos = useMemo(() => sortVideos(activeSeries.videos, "episode"), [activeSeries.videos]);
+  const selected = videos.find((video) => video.id === scope);
+
+  function selectVideo(id) {
+    setScope(id);
+    if (id !== "all") setExpanded((current) => new Set(current).add(id));
   }
 
-  if (!seriesVideos.length) {
-    return (
-      <WorkspaceStateBlock
-        title="系列暂无视频"
-        description="汇总系列内各视频的 AI 概括。"
-        dashed
-      />
-    );
+  useEffect(() => {
+    if (citationFocus?.videoId) selectVideo(citationFocus.videoId);
+  }, [citationFocus]);
+
+  function toggle(id) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  if (!videos.length) {
+    return <WorkspaceStateBlock title="系列暂无视频" description="添加视频后可在这里阅读系列概括。" dashed />;
   }
 
   return (
-    // Same width and right alignment as WorkspaceContentOutline's two-column grid (48rem text + outline + gap),
-    // so each video's summary gets the single-video width instead of being squeezed into max-w-3xl.
-    // The reading pane removes its top padding for this view (so the sticky title meets the panel header);
-    // --content-sticky-gap gives the desktop outline that space back.
-    <div style={{ "--content-sticky-gap": "1rem" }} className="ml-auto flex w-full max-w-[calc(48rem+11rem+10rem)] flex-col gap-8 pb-24">
-      {/* z-40 keeps the scope dropdown above the sticky z-30 video titles below. */}
-      <div className="relative z-40 flex border-b border-line/80 pb-5">
-        <WorkspaceVideoScopePicker
-          videos={seriesVideos}
-          value={selectedVideoId}
-          onChange={setSelectedVideoId}
-        />
+    <div style={{ "--content-sticky-gap": "1rem" }} className="ml-auto w-full max-w-[calc(48rem+11rem+10rem)] pb-24">
+      {host.features?.seriesDigest && <SeriesDigest key={activeSeries.id} series={activeSeries} />}
+      <div className="relative z-40 mt-8 flex max-w-3xl flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+        <h2 className="text-base font-bold text-strong">各集概括</h2>
+        <WorkspaceVideoScopePicker videos={videos} value={selected?.id ?? "all"} onChange={selectVideo} />
       </div>
-
-      {visibleVideos.map((video) => {
-        const summary = summariesByVideoId?.[video.id] ?? null;
-
-        if (!summary) {
-          return (
-            <article
-              id={`series-overview-${video.id}`}
-              key={video.id}
-              className="workspace-muted-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4"
-            >
-              <div className="min-w-0">
-                <h2 className="truncate text-base font-bold text-strong">{video.title}</h2>
-                <p className="mt-1 text-sm text-subtle">尚未生成 AI 概括</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenVideoOverview?.(video.id)}
-                className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-accent/25 bg-accent/5 px-3 py-2 text-sm font-semibold text-accent transition-colors hover:bg-accent/10"
-              >
-                <Sparkles size={15} aria-hidden="true" />
-                去生成概括
-              </button>
-            </article>
-          );
-        }
-
-        const title = summary.title ?? video.title;
-
-        return (
-          <section
-            id={`series-overview-${video.id}`}
-            key={video.id}
-            // The sticky title below is h-14; the outline and chapter jumps offset by it.
-            style={showingAll ? { "--content-sticky-top": "3.5rem" } : undefined}
-            className={`flex flex-col gap-6 border-b border-line/80 pb-10 last:border-b-0 ${
-              citationFocus?.videoId === video.id ? "rounded-2xl ring-2 ring-accent/20" : ""
-            }`}
-          >
-            <div
-              className={`flex items-center justify-between gap-4 ${
-                showingAll
-                  ? "sticky top-0 z-30 h-14 border-b border-line/70 bg-surface/85 backdrop-blur"
-                  : ""
-              }`}
-            >
-              <h2 className="min-w-0 truncate text-xl font-bold text-strong">{title}</h2>
-              <button
-                type="button"
-                onClick={() => onOpenVideoOverview?.(video.id)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-sm font-medium text-subtle transition-colors hover:bg-soft hover:text-strong"
-              >
-                进入视频概括
-                <ExternalLink size={14} aria-hidden="true" />
-              </button>
-            </div>
-            <WorkspaceOverviewContent
-              ui={ui}
-              summary={summary}
-              citationFocus={citationFocus?.videoId === video.id ? citationFocus : null}
-              sectionHeadingLevel={3}
-              contentScopeId={video.id}
-            />
-          </section>
-        );
-      })}
+      {(selected ? [selected] : videos).map((video) => (
+        <Episode key={video.id} seriesId={activeSeries.id} video={video} ui={ui}
+          expanded={video.processed && expanded.has(video.id)} onToggle={() => toggle(video.id)}
+          onOpen={() => onOpenVideoOverview?.(video.id)}
+          citationFocus={citationFocus?.videoId === video.id ? citationFocus : null} />
+      ))}
     </div>
   );
 }

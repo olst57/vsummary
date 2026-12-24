@@ -18,7 +18,8 @@
         "src/testing/renderWorkspace.jsx"
       ],
       "ignoreDependencies": [
-        "@testing-library/react"
+        "@testing-library/react",
+        "react-markdown"
       ]
     },
     "packages/workspace-ui": {

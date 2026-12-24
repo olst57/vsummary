@@ -200,127 +200,23 @@ describe("narrowed data effect dependencies", () => {
 });
 
 describe("series overview loading", () => {
-  it("bounds concurrency to four and keeps partial successes", async () => {
-    const videoIds = Array.from({ length: 9 }, (_, index) => `video-${index + 1}`);
-    const library = libraryWithVideos(videoIds);
-    const requests = [];
-    let active = 0;
-    let maxActive = 0;
+  it("defers episode summary loading to on-demand expansion instead of prefetching on series selection", async () => {
+    const library = libraryWithVideos(["video-1", "video-2", "video-3"]);
     const api = createApi({
       loadWorkspaceLibrary: vi.fn().mockResolvedValue(library),
-      loadVideoSummary: vi.fn((seriesId, videoId) => {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        const request = { seriesId, videoId, ...deferred() };
-        request.promise = request.promise.finally(() => {
-          active -= 1;
-        });
-        requests.push(request);
-        return request.promise;
-      }),
-    });
-    const state = {
-      ...createInitialWorkspaceState(),
-      library,
-      selectedContextType: "series",
-      selectedSeriesId: "series-a",
-    };
-
-    const hook = setupEffects(api, state);
-    await waitFor(() => expect(requests).toHaveLength(4));
-    expect(maxActive).toBe(4);
-    expect(requests.map((request) => request.videoId)).toEqual([
-      "video-1",
-      "video-2",
-      "video-3",
-      "video-4",
-    ]);
-    expect(hook.result.current.state.seriesOverviewLoading).toBe(true);
-
-    await act(async () => {
-      requests[0].reject(new Error("summary failed"));
-      requests[1].resolve({ title: "Summary 2", chapters: [] });
-      requests[2].resolve({ title: "Summary 3", chapters: [] });
-      requests[3].resolve({ title: "Summary 4", chapters: [] });
-    });
-    await waitFor(() => expect(requests).toHaveLength(8));
-    expect(maxActive).toBe(4);
-
-    await act(async () => {
-      for (const request of requests.slice(4, 8)) {
-        request.resolve({ title: `Summary ${request.videoId}`, chapters: [] });
-      }
-    });
-    await waitFor(() => expect(requests).toHaveLength(9));
-    expect(maxActive).toBe(4);
-
-    await act(async () => {
-      requests[8].resolve({ title: "Summary 9", chapters: [] });
-    });
-    await waitFor(() => expect(hook.result.current.state.seriesOverviewLoading).toBe(false));
-
-    expect(api.loadVideoSummary).toHaveBeenCalledTimes(9);
-    expect(maxActive).toBeLessThanOrEqual(4);
-    expect(hook.result.current.state.seriesOverviewSummariesByVideoId).toEqual({
-      "video-2": { title: "Summary 2", chapters: [] },
-      "video-3": { title: "Summary 3", chapters: [] },
-      "video-4": { title: "Summary 4", chapters: [] },
-      "video-5": { title: "Summary video-5", chapters: [] },
-      "video-6": { title: "Summary video-6", chapters: [] },
-      "video-7": { title: "Summary video-7", chapters: [] },
-      "video-8": { title: "Summary video-8", chapters: [] },
-      "video-9": { title: "Summary 9", chapters: [] },
-    });
-    expect(hook.result.current.state.error).toBe("");
-  });
-
-  it("surfaces an error when every overview summary fails", async () => {
-    const library = libraryWithVideos(["video-1", "video-2"]);
-    const api = createApi({
-      loadWorkspaceLibrary: vi.fn().mockResolvedValue(library),
-      loadVideoSummary: vi.fn().mockRejectedValue(new Error("overview unavailable")),
-    });
-    const state = {
-      ...createInitialWorkspaceState(),
-      library,
-      selectedContextType: "series",
-      selectedSeriesId: "series-a",
-    };
-
-    const hook = setupEffects(api, state);
-    await waitFor(() => expect(hook.result.current.state.error).toContain("overview unavailable"));
-    expect(hook.result.current.state.seriesOverviewLoading).toBe(false);
-    expect(hook.result.current.state.seriesOverviewSummariesByVideoId).toEqual({});
-  });
-
-  it("reloads when the processed video list changes", async () => {
-    const initialLibrary = libraryWithVideos(["video-1", "video-2"]);
-    const api = createApi({
-      loadWorkspaceLibrary: vi.fn().mockResolvedValue(initialLibrary),
       loadVideoSummary: vi.fn(async (seriesId, videoId) => ({ title: `Summary ${videoId}`, chapters: [] })),
     });
     const state = {
       ...createInitialWorkspaceState(),
-      library: initialLibrary,
+      backendReady: true,
+      library,
       selectedContextType: "series",
       selectedSeriesId: "series-a",
     };
 
-    const hook = setupEffects(api, state);
-    await waitFor(() => expect(api.loadVideoSummary).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(hook.result.current.state.seriesOverviewLoading).toBe(false));
-
-    const expandedLibrary = libraryWithVideos(["video-1", "video-2", "video-3"]);
-    await act(async () => {
-      hook.result.current.dispatch({ type: "workspace_loaded", library: expandedLibrary });
-    });
-
-    await waitFor(() => expect(api.loadVideoSummary).toHaveBeenCalledTimes(5));
-    await waitFor(() => expect(hook.result.current.state.seriesOverviewSummariesByVideoId).toEqual({
-      "video-1": { title: "Summary video-1", chapters: [] },
-      "video-2": { title: "Summary video-2", chapters: [] },
-      "video-3": { title: "Summary video-3", chapters: [] },
-    }));
+    setupEffects(api, state);
+    await waitFor(() => expect(api.loadWorkspaceLibrary).toHaveBeenCalledTimes(1));
+    expect(api.loadVideoSummary).not.toHaveBeenCalled();
   });
 });
 

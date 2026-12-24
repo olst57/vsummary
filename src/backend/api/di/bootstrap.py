@@ -43,9 +43,7 @@ from backend.external.f2_douyin import F2DouyinClient, F2DouyinDownloader, F2Dou
 from backend.video_summary.infrastructure.asr.faster_whisper_models import FasterWhisperModelManager
 from backend.video_summary.infrastructure.asr.whisper_cpp_models import WhisperCppModelManager
 from backend.video_summary.infrastructure.in_memory_progress_tracker import InMemoryProgressTracker
-from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor
 from backend.video_summary.infrastructure.visual_frame_pool import build_or_load_visual_frame_pool
-from backend.video_summary.library.note_images import materialize_note_frames, parse_note_image_markers, format_note_image_timestamp
 from backend.video_summary.infrastructure.persistence.sql_video_workspace import SqlVideoWorkspace
 from backend.video_summary.infrastructure.persistence.sql_generation_adapters import (
     SqlBackedSeriesMindmapGenerator,
@@ -54,6 +52,9 @@ from backend.video_summary.infrastructure.persistence.sql_generation_adapters im
 )
 from backend.video_summary.infrastructure.series_mindmap_workflow import ConfiguredSeriesMindmapWorkflow
 from backend.video_summary.infrastructure.llm.litellm_knowledge_card_generator import ConfiguredKnowledgeCardGenerator
+from backend.shared.llm.usage import LlmUsageCategory
+from backend.video_summary.infrastructure.video_summary_runtime import build_litellm_completion_gateway
+from backend.video_summary.infrastructure.llm.series_digest import generate_series_digest
 from backend.video_summary.infrastructure.llm.litellm_study_plan_generator import ConfiguredStudyPlanGenerator
 from backend.video_summary.library.usecases.study_plan import GenerateStudyPlan, validate_daily_minutes
 from backend.video_summary.infrastructure.courseware_extractor import FfmpegCoursewareExtractor
@@ -317,8 +318,16 @@ def build_workspace_services(
         if mindmap is None:
             raise LookupError("Series has no generated summaries; cannot generate a mindmap.")
 
+    async def run_series_digest_job(claim, reporter) -> None:
+        effective = load_effective_settings(config_path, root_dir)
+        gateway = build_litellm_completion_gateway(
+            effective, usage_recorder=usage_store, usage_category=LlmUsageCategory.GENERATION,
+        )
+        await generate_series_digest(workspace, claim.resource_id, gateway, effective.agent_context, reporter)
+
     operation_handlers = {
         "generate_video_mindmap": run_video_mindmap_job,
+        "generate_series_digest": run_series_digest_job,
         "generate_series_mindmap": run_series_mindmap_job,
     }
     resolved_knowledge_card_generator = knowledge_card_generator or ConfiguredKnowledgeCardGenerator(
@@ -422,21 +431,6 @@ def build_workspace_services(
     operation_handlers["generate_series_study_plan"] = run_series_study_plan_job
     operation_handlers["generate_video_ai_summary"] = run_video_ai_summary_job
     operation_handlers["generate_video_courseware"] = run_video_courseware_job
-    def materialize_ai_summary_frames(*, video_id, video_path, output_dir, content):
-        materialized = materialize_note_frames(
-            video_path=video_path,
-            output_dir=output_dir,
-            content=content,
-            frame_extractor=FfmpegMediaProcessor(),
-        )
-        if materialized is False:
-            return False
-        for marker in parse_note_image_markers(content):
-            frame = output_dir / "frames" / f"{format_note_image_timestamp(marker.seconds)}.jpg"
-            if frame.is_file():
-                workspace.save_binary_artifact(video_id=video_id, kind="note_frame", source_path=frame)
-        return True
-
     ai_summary_use_case = GenerateVideoAiSummary(
         workspace,
         resolved_note_generator,
@@ -448,7 +442,7 @@ def build_workspace_services(
         saved_visual_context=workspace.get_saved_visual_context,
         frame_pool_builder=build_or_load_visual_frame_pool,
         frame_pool_output_dir=lambda video_id: workspace.cache_root / "generation-stages" / video_id,
-        note_frame_materializer=materialize_ai_summary_frames,
+        note_frame_materializer=workspace.save_note_frames,
     )
 
     auto_artifacts = AutoGenerateVideoArtifacts(

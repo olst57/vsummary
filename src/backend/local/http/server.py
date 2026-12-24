@@ -7,6 +7,7 @@ import asyncio
 import os
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 # Prevent OpenBLAS (pulled in transitively by numpy/lancedb/llama-index) from
@@ -134,9 +135,17 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
     sessions = None
     workspace_events = None
     try:
+        def _pooled_database_options(options):
+            # 并发转写和进度订阅会反复用到峰值连接。按需建立并保留它们，避免每轮轮询重新握手。
+            return replace(
+                options,
+                pool_size=options.pool_size + options.max_overflow,
+                max_overflow=0,
+            )
+
         def _prepare_workspace_before_migrate(options) -> None:
             nonlocal sessions
-            sessions = create_session_factory(options)
+            sessions = create_session_factory(_pooled_database_options(options))
             ensure_local_workspace_before_migration(sessions)
 
         database_options = managed_mysql.start_and_migrate(
@@ -145,7 +154,7 @@ def local_server(*, mysql_home: Path, data_root: Path | None = None,
         )
         data_root = managed_mysql.paths.root
         if sessions is None:
-            sessions = create_session_factory(database_options)
+            sessions = create_session_factory(_pooled_database_options(database_options))
 
         from backend.core.workspace_events import WORKSPACE_EVENTS
         from backend.local.composition import build_local_container

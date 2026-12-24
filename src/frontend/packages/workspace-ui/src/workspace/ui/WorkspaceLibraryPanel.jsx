@@ -52,56 +52,15 @@ import {
   renameSeriesFolder,
   toggleSeriesFolderCollapsed,
 } from "./seriesFolderGroups";
+import { sortVideos } from "./sortVideos";
 import { WorkspaceProviderSelect } from "./shared/WorkspaceSettingsControls";
 
 const slideTransition = { type: "spring", stiffness: 350, damping: 25, mass: 0.8 };
-const videoTitleOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 const VIDEO_SORT_OPTIONS = [
   { id: "episode", label: "按集数" },
   { id: "title", label: "按标题" },
   { id: "recent", label: "最近更新" },
 ];
-
-// "第38集" → [38], "EP2" → [2], "4.10 连接查询" → [4, 10].
-function episodeKey(title) {
-  const text = String(title ?? "").normalize("NFKC");
-  const match = text.match(/第\s*(\d+)\s*[集话期讲课章节回]/)
-    ?? text.match(/(?:^|[^a-z])(?:ep|p)\.?\s*(\d+)/i)
-    ?? text.match(/^\s*(\d+(?:[.\-_]\d+)*)/);
-  return match ? match[1].split(/[.\-_]/).map(Number) : null;
-}
-
-function compareEpisodeKeys(left, right) {
-  if (!left || !right) return (left ? 0 : 1) - (right ? 0 : 1);
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    const difference = (left[index] ?? -1) - (right[index] ?? -1);
-    if (difference) return difference;
-  }
-  return 0;
-}
-
-// "按集数" follows the source's part order when every video carries one, otherwise the episode
-// number in the titles. Mixed lists (B站导入, unrelated uploads) keep the order they came in.
-function sortVideos(videos, mode) {
-  const sorted = [...videos];
-  if (mode === "title") {
-    return sorted.sort((left, right) => videoTitleOrder.compare(left.title ?? "", right.title ?? ""));
-  }
-  if (mode === "recent") {
-    return sorted.sort((left, right) => (Date.parse(right.updatedAt) || 0) - (Date.parse(left.updatedAt) || 0));
-  }
-  const sourceId = videos[0]?.sourceId;
-  if (sourceId && videos.every((video) => video.sourceId === sourceId && video.itemIndex > 0)) {
-    return sorted.sort((left, right) => left.itemIndex - right.itemIndex);
-  }
-  const keys = new Map(videos.map((video) => [video.id, episodeKey(video.title)]));
-  const numberedCount = [...keys.values()].filter(Boolean).length;
-  if (numberedCount < 2 || numberedCount * 2 < videos.length) {
-    return sorted;
-  }
-  return sorted.sort((left, right) => compareEpisodeKeys(keys.get(left.id), keys.get(right.id)));
-}
-
 
 function AiSummaryTemplateMenu({ value, onChange, disabled = false }) {
   const [open, setOpen] = useState(false);
@@ -1110,7 +1069,7 @@ export function WorkspaceLibraryPanel({
     setEditingFolderName("");
   };
 
-  const renderVideoRow = (video, index) => {
+  const renderVideoRow = (video) => {
     const isActive = video.id === selectedVideo?.id && selectedContextType !== "series";
     const indexState = indexSnapshot?.seriesId === activeSeries?.id ? indexSnapshot.videoStates?.[video.id] : null;
     const selected = selectedVideoSet.has(video.id);
@@ -1120,14 +1079,13 @@ export function WorkspaceLibraryPanel({
         role="button"
         tabIndex={0}
         title={getVideoMediaIdentifier(video) || undefined}
-        className={`group/video motion-stagger relative z-10 flex cursor-pointer gap-3 rounded-xl px-2.5 py-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent/30 ${
+        className={`group/video [content-visibility:auto] [contain-intrinsic-height:auto_45px] relative z-10 flex cursor-pointer gap-3 rounded-xl px-2.5 py-2 text-left outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent/30 ${
           isActive
             ? ""
             : selected
               ? "bg-accent/8 hover:bg-accent/12"
               : "hover:bg-soft/70"
         }`}
-        style={{ "--stagger-index": index }}
         onClick={(event) => handleVideoRowClick(event, video)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -1577,7 +1535,7 @@ export function WorkspaceLibraryPanel({
                 {!folder.collapsed ? (
                   <div className="flex flex-col gap-0.5 border-t border-line-soft/70 px-1.5 py-1">
                     {folderVideos.length > 0 ? (
-                      folderVideos.map((video, index) => renderVideoRow(video, index))
+                      folderVideos.map(renderVideoRow)
                     ) : (
                       <p className="px-3 py-2 text-xs text-faint">暂无视频，勾选视频后可点击底栏“分组”移入</p>
                     )}
@@ -1591,7 +1549,7 @@ export function WorkspaceLibraryPanel({
             <p className="mb-1 mt-1 px-2.5 text-xs font-semibold text-faint">未分组</p>
           ) : null}
 
-          {ungroupedVideos.map((video, index) => renderVideoRow(video, index))}
+          {ungroupedVideos.map(renderVideoRow)}
 
           {!isPlayground && filteredVideos.length === 0 ? (
             <div className="workspace-elevated-panel rounded-2xl border border-dashed border-line/80 px-4 py-8 text-center text-sm text-subtle">

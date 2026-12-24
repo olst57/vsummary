@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import mimetypes
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import Any
 from uuid import uuid4
@@ -32,8 +34,10 @@ from backend.video_summary.infrastructure.persistence.models import Artifact, Ex
 from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor
 from backend.video_summary.infrastructure.persistence.sql_rag_source import SqlRagSourceRepository
 from backend.video_summary.generation.renderers import parse_markdown
+from backend.video_summary.library.note_images import materialize_note_frames, parse_note_image_markers
 from backend.video_summary.library.markdown_exports import parse_transcript_markdown
 from backend.video_summary.library.models import (
+    SeriesDigestSource,
     AiSummaryVisualEvidenceDTO, ChapterCardDTO, KnowledgeCardDTO, LibrarySeriesDTO, LibraryVideoCardDTO, TranscriptSegmentDTO,
     VideoChapterCardsDTO, VideoKnowledgeCardsDTO, VideoMindmapDTO, VideoNoteDTO,
     VideoAiSummaryDTO, VideoAiSummaryVisualEvidenceDTO, VideoNotesDTO, VideoSourceDTO, VideoSummaryDTO, VideoTranscriptDTO, VideoWorkspaceToolsDTO, WorkspaceDTO, WorkspaceToolDTO,
@@ -84,6 +88,8 @@ class SqlVideoWorkspace:
         cache_root: Path,
         workspace_id: str,
         media_processor: FfmpegMediaProcessor | None = None,
+        manual_note_frames_enabled: bool = True,
+        manual_note_capture=None,
         media_preview_enabled: bool = True,
     ) -> None:
         if not workspace_id.strip():
@@ -96,6 +102,8 @@ class SqlVideoWorkspace:
         self._content = SqlCurrentContentRepository(session_factory)
         self._rag_source = SqlRagSourceRepository(session_factory)
         self._media_processor = media_processor or FfmpegMediaProcessor()
+        self._manual_note_frames_enabled = manual_note_frames_enabled
+        self._manual_note_capture = manual_note_capture
         self._media_preview_enabled = media_preview_enabled
         self._preview_locks: dict[str, Lock] = {}
         self._preview_locks_guard = Lock()
@@ -140,12 +148,13 @@ class SqlVideoWorkspace:
             series = session.execute(text("""SELECT s.id,s.title,s.source_kind,s.external_source_url,m.payload AS linked_payload
                 FROM series s LEFT JOIN linked_series_metadata m ON m.series_id=s.id
                 WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 ORDER BY s.position,s.created_at"""), {"workspace": self._workspace_id}).mappings().all()
-            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id
+            videos = session.execute(text("""SELECT v.id,v.series_id,v.title,v.source_kind,v.external_source_id,v.content_version,v.updated_at,m.blob_key,e.source_path AS external_path,t.video_id AS transcript_video_id,t.duration_ms,su.video_id AS summary_video_id,su.content_version AS summary_version,
+                JSON_UNQUOTE(JSON_EXTRACT(su.payload, '$.core_problem')) AS core_problem
                 FROM videos v JOIN series s ON s.id=v.series_id LEFT JOIN media_objects m ON m.video_id=v.id AND m.state='ready'
                 LEFT JOIN external_media_references e ON e.video_id=v.id
                 LEFT JOIN transcripts t ON t.video_id=v.id
                 LEFT JOIN summaries su ON su.video_id=v.id
-                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL ORDER BY v.created_at"""), {"workspace": self._workspace_id}).mappings().all()
+                WHERE s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1 AND v.deleted_at IS NULL ORDER BY v.created_at,v.id"""), {"workspace": self._workspace_id}).mappings().all()
             # A stored platform cover wins; otherwise the first chapter screenshot stands in.
             covers: dict[str, tuple[str, str]] = {}
             for row in session.execute(text("""SELECT a.video_id,a.kind,a.sha256 FROM artifacts a
@@ -165,6 +174,8 @@ class SqlVideoWorkspace:
             source_type = ("audio" if Path(video["external_path"]).suffix.lower() in AUDIO_SUFFIXES else "video") if video["external_path"] is not None else ("video" if linked or source is not None else video["source_kind"])
             by_series.setdefault(video["series_id"], []).append(LibraryVideoCardDTO(
                 id=video["id"], title=video["title"], source_name=Path(video["external_path"] or video["blob_key"] or "media").name,
+                summary_version=video["summary_version"],
+                core_problem=video["core_problem"] or "",
                 processed=video["summary_video_id"] is not None, status="source_missing" if missing_external else ("ready" if video["content_version"] > 0 else ("linked" if linked else "pending")),
                 has_transcript=video["transcript_video_id"] is not None, source_type=source_type,
                 is_linked=linked,
@@ -391,14 +402,57 @@ class SqlVideoWorkspace:
                 session.execute(text("INSERT INTO artifacts (id,workspace_id,video_id,content_version,kind,blob_key,sha256,byte_size,media_type,created_at,updated_at) VALUES (:id,:workspace,:video,:version,:kind,:key,:sha,:size,:type,NOW(),NOW())"), {"id": new_ulid(), "workspace": self._workspace_id, "video": video_id, "version": version, "kind": kind, "key": reference.key, "sha": reference.sha256, "size": reference.byte_size, "type": reference.content_type})
         WORKSPACE_EVENTS.notify(self._workspace_id)
 
+    def save_note_frames(self, *, video_id: str, video_path: Path, output_dir: Path, content: str) -> bool:
+        materialized = materialize_note_frames(video_path=video_path, output_dir=output_dir, content=content,
+                                               frame_extractor=self._media_processor)
+        if materialized is False:
+            return False
+        for filename in {marker.filename for marker in parse_note_image_markers(content)}:
+            frame = output_dir / "frames" / filename
+            if frame.is_file():
+                self.save_binary_artifact(video_id=video_id, kind="note_frame", source_path=frame)
+        return True
+
+    def _manual_note_frames(self, series_id: str, video_id: str, content: str) -> str | None:
+        markers = {marker.filename: marker for marker in parse_note_image_markers(content)}
+        if markers and self._manual_note_frames_enabled and self._manual_note_capture is not None:
+            # Hosted sources can require request-scoped access and coordinate with media cleanup.
+            return self._manual_note_capture(self, series_id, video_id, markers)
+        missing = {name: marker.raw for name, marker in markers.items()
+                   if self.materialize_artifact(video_id=video_id, kind="note_frame", filename=name) is None}
+        if not missing:
+            return None
+        if not self._manual_note_frames_enabled:
+            return "笔记文字已保存。当前工作区未启用手写笔记截帧。"
+        source = self.get_video_source(series_id, video_id)
+        if source is None:
+            return "笔记文字已保存。找不到原视频，无法提取新画面。恢复视频后可重新保存笔记。"
+        with TemporaryDirectory(prefix="note-frames-") as directory:
+            output = Path(directory)
+            try:
+                self.save_note_frames(video_id=video_id, video_path=source.source_path,
+                                      output_dir=output, content="\n".join(missing.values()))
+            except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError):
+                LOGGER.exception("Failed to capture manual note frames for video %s", video_id)
+                return "笔记文字已保存。画面保存失败，请检查视频、FFmpeg 与存储空间后重试。"
+            if any(not (output / "frames" / name).is_file() for name in missing):
+                return "笔记文字已保存。部分时间点超出视频时长或没有可用画面。"
+        return None
+
     def clear_generated_artifacts(self, video_id: str) -> None:
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
-            rows = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
+            # A summary refresh must not invalidate screenshots referenced by personal notes.
+            contents = session.scalars(text("""SELECT content FROM notes WHERE video_id=:video
+                AND deleted_at IS NULL AND source='manual'"""), {"video": video_id})
+            keep = {marker.filename for content in contents for marker in parse_note_image_markers(content)}
+            records = session.execute(text("""SELECT a.id,a.kind,a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND s.workspace_id=:workspace AND a.kind IN ('screenshot','note_frame')"""), {"video": video_id, "workspace": self._workspace_id}).mappings().all()
-            session.execute(text("""DELETE a FROM artifacts a JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND s.workspace_id=:workspace AND a.kind IN ('screenshot','note_frame')"""), {"video": video_id, "workspace": self._workspace_id})
+                WHERE a.video_id=:video AND s.workspace_id=:workspace AND a.kind IN ('screenshot','note_frame')"""),
+                {"video": video_id, "workspace": self._workspace_id}).mappings()
+            rows = [row for row in records if row["kind"] != "note_frame" or Path(row["blob_key"]).name not in keep]
+            if rows:
+                session.execute(Artifact.__table__.delete().where(Artifact.id.in_([row["id"] for row in rows])))
         for row in rows:
             self._blobs.delete(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]))
 
@@ -704,6 +758,40 @@ class SqlVideoWorkspace:
                 raise LookupError("Series does not exist.")
             session.execute(text("""INSERT INTO series_catalogs (series_id,payload,created_at,updated_at) VALUES (:series,CAST(:payload AS JSON),NOW(),NOW())
                 ON DUPLICATE KEY UPDATE payload=VALUES(payload),updated_at=NOW()"""), {"series": series_id, "payload": json.dumps(payload, ensure_ascii=False)})
+
+    def series_digest_source(self, series_id: str, *, include_summaries: bool = False) -> SeriesDigestSource | None:
+        """Read a consistent input snapshot. Unprocessed videos also count for change detection."""
+        with self._sessions() as session:
+            series = session.execute(text("""SELECT s.title,d.content,d.versions FROM series s
+                LEFT JOIN series_digests d ON d.series_id=s.id
+                WHERE s.id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL AND s.import_published=1"""),
+                {"series": series_id, "workspace": self._workspace_id}).mappings().first()
+            if series is None:
+                return None
+            fields = ",v.title,su.payload" if include_summaries else ""
+            rows = session.execute(text(f"""SELECT v.id,su.content_version{fields} FROM videos v
+                LEFT JOIN summaries su ON su.video_id=v.id
+                WHERE v.series_id=:series AND v.deleted_at IS NULL ORDER BY v.created_at,v.id"""),
+                {"series": series_id}).mappings().all()
+        versions = {row["id"]: row["content_version"] for row in rows}
+        summaries = [
+            {**_json_object(row["payload"]), "title": row["title"]}
+            for row in rows if include_summaries and row["content_version"] is not None
+        ]
+        return SeriesDigestSource(
+            title=series["title"], content=series["content"], versions=versions, summaries=summaries,
+            stale=series["versions"] is not None and _json_object(series["versions"]) != versions,
+        )
+
+    def save_series_digest(self, series_id: str, *, content: str, versions: dict[str, int | None]) -> None:
+        with self._sessions.begin() as session:
+            require_execution_lease(session, self._workspace_id)
+            session.execute(text("""SELECT id FROM series WHERE id=:series AND workspace_id=:workspace
+                AND deleted_at IS NULL FOR UPDATE"""), {"series": series_id, "workspace": self._workspace_id}).scalar_one()
+            session.execute(text("""INSERT INTO series_digests (series_id,content,versions)
+                VALUES (:series,:content,CAST(:versions AS JSON))
+                ON DUPLICATE KEY UPDATE content=VALUES(content),versions=VALUES(versions)"""),
+                {"series": series_id, "content": content, "versions": json.dumps(versions)})
 
     def save_series_mindmap(self, series_id: str, *, mindmap: dict[str, Any]) -> None:
         with self._sessions.begin() as session:
@@ -1440,7 +1528,15 @@ class SqlVideoWorkspace:
             if title is None:
                 return None
             rows = session.execute(text("SELECT id,title,content,source,created_at,updated_at FROM notes WHERE video_id=:video AND deleted_at IS NULL AND source='manual' ORDER BY updated_at DESC"), {"video": video_id}).mappings().all()
-        return VideoNotesDTO(series_id=series_id, video_id=video_id, title=title, notes=[VideoNoteDTO(id=row["id"], title=row["title"], content=row["content"], source=row["source"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat()) for row in rows])
+        return VideoNotesDTO(series_id=series_id, video_id=video_id, title=title, notes=[self._stored_note(row) for row in rows])
+
+    @staticmethod
+    def _stored_note(row) -> VideoNoteDTO:
+        return VideoNoteDTO(
+            id=row["id"], title=row["title"], content=row["content"], source=row["source"],
+            created_at=row["created_at"].replace(tzinfo=timezone.utc).isoformat(),
+            updated_at=row["updated_at"].replace(tzinfo=timezone.utc).isoformat(),
+        )
 
     def get_series_notes(self, series_id: str) -> list[VideoNotesDTO] | None:
         """Manual notes of every video in a series, one query; `None` when the series does not exist."""
@@ -1456,8 +1552,7 @@ class SqlVideoWorkspace:
         grouped: dict[str, VideoNotesDTO] = {}
         for row in rows:
             entry = grouped.setdefault(row["video_id"], VideoNotesDTO(series_id=series_id, video_id=row["video_id"], title=row["video_title"], notes=[]))
-            entry.notes.append(VideoNoteDTO(id=row["id"], title=row["title"], content=row["content"], source=row["source"],
-                created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat()))
+            entry.notes.append(self._stored_note(row))
         return list(grouped.values())
 
     def create_video_note(self, series_id: str, video_id: str, *, title: str, content: str, source: str) -> VideoNoteDTO | None:
@@ -1465,7 +1560,7 @@ class SqlVideoWorkspace:
             raise ValueError("Invalid note payload.")
         if self.get_video_title(series_id, video_id) is None:
             return None
-        note_id, now = new_ulid(), datetime.now(timezone.utc)
+        note_id, now = new_ulid(), datetime.now(timezone.utc).replace(microsecond=0)
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
             session.execute(text("INSERT INTO notes (id,video_id,title,content,source,row_version,created_at,updated_at) VALUES (:id,:video,:title,:content,:source,1,:now,:now)"), {"id": note_id, "video": video_id, "title": title.strip(), "content": content.strip(), "source": source, "now": now})
@@ -1479,12 +1574,14 @@ class SqlVideoWorkspace:
                 occurred_at=now,
             )
         self._refresh_rag(series_id, video_id)
-        return VideoNoteDTO(id=note_id, title=title.strip(), content=content.strip(), source=source, created_at=now.isoformat(), updated_at=now.isoformat())
+        return VideoNoteDTO(id=note_id, title=title.strip(), content=content.strip(), source=source,
+                            created_at=now.isoformat(), updated_at=now.isoformat(),
+                            frame_warning=self._manual_note_frames(series_id, video_id, content) if source == "manual" else None)
 
     def update_video_note(self, series_id: str, video_id: str, note_id: str, *, title: str, content: str) -> VideoNoteDTO | None:
         if not title.strip() or not content.strip() or self.get_video_title(series_id, video_id) is None:
             return None
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
             result = session.execute(text("UPDATE notes SET title=:title,content=:content,row_version=row_version+1,updated_at=:now WHERE id=:id AND video_id=:video AND deleted_at IS NULL"), {"id": note_id, "video": video_id, "title": title.strip(), "content": content.strip(), "now": now})
@@ -1504,7 +1601,9 @@ class SqlVideoWorkspace:
                 occurred_at=now,
             )
         self._refresh_rag(series_id, video_id)
-        return VideoNoteDTO(id=note_id, title=title.strip(), content=content.strip(), source="manual", created_at=created_at.isoformat(), updated_at=now.isoformat())
+        return VideoNoteDTO(id=note_id, title=title.strip(), content=content.strip(), source="manual",
+                            created_at=created_at.replace(tzinfo=timezone.utc).isoformat(), updated_at=now.isoformat(),
+                            frame_warning=self._manual_note_frames(series_id, video_id, content))
 
     def delete_video_note(self, series_id: str, video_id: str, note_id: str) -> bool | None:
         if self.get_video_title(series_id, video_id) is None:

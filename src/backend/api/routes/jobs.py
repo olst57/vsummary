@@ -152,24 +152,23 @@ async def stream_job_events(
 ) -> StreamingResponse:
     if after_sequence < 0:
         raise HTTPException(status_code=400, detail="after_sequence cannot be negative")
-    initial_snapshot = await asyncio.to_thread(job_repository.get, job_id, workspace_id=context.workspace_id)
-    if initial_snapshot is None:
+    def read_progress(sequence: int):
+        # 先读任务状态再取事件，保证看到终态时也已读到同一事务里的完成事件。
+        snapshot = job_repository.get(job_id, workspace_id=context.workspace_id)
+        if snapshot is None:
+            return None, []
+        events = job_repository.events(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
+        return snapshot, events
+
+    first_snapshot, first_events = await asyncio.to_thread(read_progress, after_sequence)
+    if first_snapshot is None:
         raise HTTPException(status_code=404, detail="job not found")
 
-    async def event_stream():
+    async def event_stream(snapshot, events):
         sequence = after_sequence
-        while not WORKSPACE_EVENTS.is_shutting_down:
+        while snapshot is not None and not WORKSPACE_EVENTS.is_shutting_down:
             if request is not None and await request.is_disconnected():
                 break
-            snapshot = await asyncio.to_thread(job_repository.get, job_id, workspace_id=context.workspace_id)
-            if snapshot is None:
-                break
-            events = await asyncio.to_thread(
-                job_repository.events,
-                job_id,
-                after_sequence=sequence,
-                workspace_id=context.workspace_id,
-            )
             for event in events:
                 sequence = event.sequence
                 occurred_at = (
@@ -197,13 +196,15 @@ async def stream_job_events(
                     "started_at": started_at_utc.timestamp() if started_at_utc is not None else None,
                 }
                 yield f"id: {event.sequence}\nevent: progress\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            # 先读任务状态再取事件，保证看到终态时也已读到同一事务里的完成事件。
             if snapshot.status in _TERMINAL_STATUSES:
                 break
             await asyncio.sleep(0.25)
+            if WORKSPACE_EVENTS.is_shutting_down or (request is not None and await request.is_disconnected()):
+                break
+            snapshot, events = await asyncio.to_thread(read_progress, sequence)
 
     return StreamingResponse(
-        event_stream(),
+        event_stream(first_snapshot, first_events),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )

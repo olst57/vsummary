@@ -2,6 +2,7 @@ import {createBrowserTransport,createWorkspaceApi,createScopedStorage} from '@al
 import {createLocalWorkspaceApi} from '../api/localWorkspaceApi';
 import {createLocalWorkspaceEffects} from './model/LocalWorkspaceEffects';
 import {createDesktopShellBridgeEffects} from './ui/DesktopShellBridgeEffects';
+import {createApplicationUpdateStore} from './model/applicationUpdate';
 import {createLocalImportActions} from './model/localImportActions';
 import {createWorkspaceSettingsActions} from './model/workspaceSettingsActions';
 import {defaultLocalUiSettings} from './model/localUiSettings';
@@ -25,7 +26,8 @@ export function createLocalHost() {
   const SettingsPanel=(props)=><LocalSettingsPanel {...props} onChangeSettings={(patch)=>actionsRef.current?.onChangeSettings?.(patch)}/>;
   return {
     api:coreApi,
-    features:{liveLibrarySync:true},
+    features:{liveLibrarySync:true,seriesDigest:true,noteFrames:true},
+    applicationUpdate:createApplicationUpdateStore(),
     storage:createScopedStorage('vsummary:local-installation'),
     initialUi:defaultLocalUiSettings,
     Effects,
@@ -48,9 +50,10 @@ export function createLocalHost() {
     renderToolbar(controller){return (
       <div className="flex items-center gap-1.5 sm:gap-2">
         <LocalHealthBadge state={controller.state} onOpenSetup={()=>controller.onOpenSettingsPanel('setup')}/>
-        <span className="hidden sm:inline-flex">
-          <LocalVersionBadge api={api} onOpenUpdate={()=>controller.onOpenSettingsPanel('system')}/>
-        </span>
+        <LocalVersionBadge
+          settingsOpen={controller.state.settingsPanelOpen}
+          onOpenUpdate={()=>controller.onOpenSettingsPanel('system')}
+        />
       </div>
     );},
   };

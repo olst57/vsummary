@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { evaluateLocalSetupHealth } from "../model/localSetupHealth";
+import { useApplicationUpdate } from "../model/applicationUpdate";
 import { desktopBridge } from "../../desktop/desktopBridge";
 import {
   FLAT_SETTINGS_TABS,
@@ -161,13 +162,14 @@ export function WorkspaceSettingsPanel({
 
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [confirmDownloadModelId, setConfirmDownloadModelId] = useState(null);
-  const [applicationUpdate, setApplicationUpdate] = useState({
+  const { snapshot: sharedApplicationUpdate, store: applicationUpdateStore } = useApplicationUpdate();
+  const [localApplicationUpdate, setLocalApplicationUpdate] = useState({
     status: "checking",
     detail: "正在检查应用版本...",
     data: null,
   });
+  const applicationUpdate = applicationUpdateStore ? sharedApplicationUpdate : localApplicationUpdate;
   const [showUpdateConfirm, setShowUpdateConfirm] = useState(false);
-  const [restartCountdown, setRestartCountdown] = useState(null);
   const [runtimeAddonsState, setRuntimeAddonsState] = useState({
     loading: false,
     data: null,
@@ -534,7 +536,11 @@ export function WorkspaceSettingsPanel({
     if (typeof checkFn !== "function") {
       return;
     }
-    setApplicationUpdate((current) => ({
+    if (applicationUpdateStore) {
+      await applicationUpdateStore.check(checkFn);
+      return;
+    }
+    setLocalApplicationUpdate((current) => ({
       ...current,
       status: "checking",
       detail: "正在检查应用版本...",
@@ -544,9 +550,10 @@ export function WorkspaceSettingsPanel({
       if (!panelMountedRef.current) {
         return;
       }
-      setApplicationUpdate({
-        status:
-          data.installationKind === "source"
+      setLocalApplicationUpdate({
+        status: data.checkFailed
+          ? "failed"
+          : data.installationKind === "source"
             ? "source"
             : data.updateAvailable
               ? "available"
@@ -558,47 +565,45 @@ export function WorkspaceSettingsPanel({
       if (!panelMountedRef.current) {
         return;
       }
-      setApplicationUpdate({
+      setLocalApplicationUpdate({
         status: "failed",
         detail: error instanceof Error ? error.message : "检查更新失败",
         data: null,
       });
     }
-  }, []);
+  }, [applicationUpdateStore]);
 
   useEffect(() => {
-    void checkApplicationUpdate();
-  }, [checkApplicationUpdate]);
-
-  useEffect(() => {
-    if (!Number.isInteger(restartCountdown) || restartCountdown <= 0) {
-      return undefined;
+    if (!applicationUpdateStore) {
+      void checkApplicationUpdate();
     }
-    const timer = window.setTimeout(() => setRestartCountdown((seconds) => seconds - 1), 1000);
-    return () => window.clearTimeout(timer);
-  }, [restartCountdown]);
+  }, [applicationUpdateStore, checkApplicationUpdate]);
 
   const confirmApplicationUpdate = async () => {
     if (typeof onScheduleApplicationUpdate !== "function") {
       return;
     }
     setShowUpdateConfirm(false);
-    setApplicationUpdate((current) => ({
+    if (applicationUpdateStore) {
+      await applicationUpdateStore.apply(onScheduleApplicationUpdate);
+      return;
+    }
+    setLocalApplicationUpdate((current) => ({
       ...current,
       status: "applying",
       detail: "正在准备更新文件...",
     }));
     try {
       const result = await onScheduleApplicationUpdate();
-      setRestartCountdown(result.restartAfterSeconds);
-      setApplicationUpdate((current) => ({
+      setLocalApplicationUpdate((current) => ({
         ...current,
         status: "completed",
         detail: `更新文件已准备，${result.restartAfterSeconds}s 后重启应用。`,
+        restartAt: Date.now() + result.restartAfterSeconds * 1000,
         data: { ...current.data, latestVersion: result.targetVersion },
       }));
     } catch (error) {
-      setApplicationUpdate((current) => ({
+      setLocalApplicationUpdate((current) => ({
         ...current,
         status: "failed",
         detail: error instanceof Error ? error.message : "更新安排失败",
@@ -658,7 +663,7 @@ export function WorkspaceSettingsPanel({
     if (!scroller) {
       return;
     }
-    scroller.scrollTo({ top: 0, behavior: "instant" });
+    scroller.scrollTo?.({ top: 0, behavior: "instant" });
     if (document.activeElement === document.body) {
       scroller.focus({ preventScroll: true });
     }
@@ -908,7 +913,7 @@ export function WorkspaceSettingsPanel({
         className="relative flex flex-1 flex-col overflow-y-auto bg-surface scroll-smooth [scroll-padding-top:6.5rem] focus:outline-none"
       >
         {/* 统一紧凑吸顶头部：标题与关闭按钮同行，避免滚动遮挡子导航并释放首屏空间 */}
-        <div className="sticky top-0 z-30 border-b border-line/60 bg-surface/95 px-10 pb-4 pt-6 backdrop-blur-md">
+        <div className="sticky top-0 z-30 border-b border-line/60 bg-surface px-10 pb-4 pt-6">
           <div className="flex max-w-3xl items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
               <PageHeading title={meta.title} subtitle={meta.subtitle} />
@@ -1119,7 +1124,6 @@ export function WorkspaceSettingsPanel({
             {activeTab === "system" ? (
               <SystemTab
                 applicationUpdate={applicationUpdate}
-                restartCountdown={restartCountdown}
                 onCheckUpdate={checkApplicationUpdate}
                 onRequestUpdateConfirm={() => setShowUpdateConfirm(true)}
                 onSelectLegacyMigrationSource={onSelectLegacyMigrationSource}
@@ -1142,7 +1146,7 @@ export function WorkspaceSettingsPanel({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="absolute inset-0 z-[100] flex items-center justify-center bg-surface/60 p-6 backdrop-blur-sm"
+            className="absolute inset-0 z-[100] flex items-center justify-center bg-surface/90 p-6"
           >
             <motion.div
               ref={resetConfirmRef}
@@ -1194,7 +1198,7 @@ export function WorkspaceSettingsPanel({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="absolute inset-0 z-[100] flex items-center justify-center bg-surface/60 p-6 backdrop-blur-sm"
+            className="absolute inset-0 z-[100] flex items-center justify-center bg-surface/90 p-6"
           >
             <motion.div
               ref={updateConfirmRef}

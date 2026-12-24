@@ -765,9 +765,9 @@ describe("P2-3: note and AI summary save actions return boolean and keep drafts 
     };
     const actions = createWorkspaceContentActionFactory(api)({ state, dispatch, selectedVideo });
 
-    await expect(actions.onCreateNote({ title: "T", content: "C" })).resolves.toBe(true);
+    await expect(actions.onCreateNote({ title: "T", content: "C" })).resolves.toEqual({ id: "n1", title: "T", content: "C" });
     await expect(actions.onCreateNote({ title: "T", content: "C" })).resolves.toBe(false);
-    await expect(actions.onUpdateNote("n1", { title: "T2", content: "C2" })).resolves.toBe(true);
+    await expect(actions.onUpdateNote("n1", { title: "T2", content: "C2" })).resolves.toEqual({ id: "n1", title: "T2", content: "C2" });
     await expect(actions.onUpdateNote("n1", { title: "T2", content: "C2" })).resolves.toBe(false);
     await expect(actions.onUpdateAiSummary({ title: "S", content: "Body" })).resolves.toBe(true);
     await expect(actions.onUpdateAiSummary({ title: "S", content: "Body" })).resolves.toBe(false);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { buildAgentChatContextPayload } from "./workspaceChatRuntime";
 import { BACKEND_HEALTH_RETRY_DELAY_MS } from "./workspaceControllerConstants";
 import {
@@ -15,30 +15,9 @@ import {
   isGenerationSnapshotActive,
 } from "./workspaceState";
 
-const SERIES_OVERVIEW_CONCURRENCY = 4;
 const MEMORY_STATUS_POLL_RUNNING_MS = 1000;
 const MEMORY_STATUS_POLL_IDLE_MS = 5000;
 const MEMORY_STATUS_POLL_MAX_BACKOFF_MS = 60000;
-
-async function loadSeriesOverviewSummaries(seriesId, videoIds, loadSummary, concurrency = SERIES_OVERVIEW_CONCURRENCY) {
-  const summaries = [];
-  const failures = [];
-  let cursor = 0;
-  const runWorker = async () => {
-    while (cursor < videoIds.length) {
-      const videoId = videoIds[cursor];
-      cursor += 1;
-      try {
-        summaries.push([videoId, await loadSummary(seriesId, videoId)]);
-      } catch (reason) {
-        failures.push({ videoId, reason });
-      }
-    }
-  };
-  const workerCount = Math.min(concurrency, videoIds.length);
-  await Promise.allSettled(Array.from({ length: workerCount }, () => runWorker()));
-  return { summaries, failures };
-}
 export function createWorkspaceDataEffects(api){
 const {checkBackendHealth,loadAgentContextUsage,loadAgentMemoryStatus,loadAgentSessionRecovery,loadSeriesGenerationStatus,loadSeriesMindmap,loadVideoKnowledgeCards,loadVideoAiSummary,loadVideoGenerationStatus,loadVideoMindmap,loadVideoNotes,loadVideoSummary,loadVideoTools,loadWorkspaceLibrary,subscribeSeriesGenerationProgress,subscribeDurableJobProgress}=api;
 const generationSubscriptions = new Map();
@@ -193,16 +172,6 @@ function useWorkspaceDataEffects(state, dispatch) {
     selectedVideo?.title ?? "",
   ].join("|");
   const chatRecoveryLoaded = hasRecoveredChatScope(state.chatRecoveryByScope, state.chatScopeKey);
-  const processedVideoIdsKey = useMemo(
-    () => (state.selectedContextType === "series"
-      ? JSON.stringify(
-          (findSeriesById(state.library, state.selectedSeriesId)?.videos ?? [])
-            .filter((video) => video.processed)
-            .map((video) => video.id),
-        )
-      : ""),
-    [state.library, state.selectedSeriesId, state.selectedContextType],
-  );
   const selectedGenerationTask = getGenerationTaskForSelection(state);
   const selectedGenerationRunId = selectedGenerationTask?.mode === "series"
     && state.seriesGenerationQueue?.seriesId === selectedGenerationTask.seriesId
@@ -736,56 +705,6 @@ function useWorkspaceDataEffects(state, dispatch) {
 
     return () => { cancelled = true; };
   }, [dispatch, state.selectedSeriesId, state.selectedContextType]);
-
-  useEffect(() => {
-    if (state.selectedContextType !== "series") {
-      dispatch({ type: "series_overview_cleared" });
-      return;
-    }
-
-    const seriesId = state.selectedSeriesId;
-    const videoIds = processedVideoIdsKey ? JSON.parse(processedVideoIdsKey) : [];
-    if (!videoIds.length) {
-      dispatch({ type: "series_overview_loaded", summariesByVideoId: {}, seriesId, seriesScope: true });
-      return;
-    }
-
-    let cancelled = false;
-    dispatch({ type: "series_overview_loading_started" });
-    loadSeriesOverviewSummaries(seriesId, videoIds, loadVideoSummary)
-      .then(({ summaries, failures }) => {
-        if (cancelled) {
-          return;
-        }
-        if (!summaries.length && failures.length > 0) {
-          dispatch({
-            type: "load_failed",
-            seriesId,
-            seriesScope: true,
-            message: failures[0].reason instanceof Error ? failures[0].reason.message : "加载系列概览失败",
-          });
-          return;
-        }
-        dispatch({
-          type: "series_overview_loaded",
-          seriesId,
-          seriesScope: true,
-          summariesByVideoId: Object.fromEntries(summaries),
-        });
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          dispatch({
-            type: "load_failed",
-            seriesId,
-            seriesScope: true,
-            message: error instanceof Error ? error.message : "加载系列概览失败",
-          });
-        }
-      });
-
-    return () => { cancelled = true; };
-  }, [dispatch, state.selectedSeriesId, state.selectedContextType, processedVideoIdsKey]);
 
   useEffect(() => {
     if (

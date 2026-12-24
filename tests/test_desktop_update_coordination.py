@@ -146,7 +146,7 @@ def test_schedule_update_browser_mode_waits_for_own_pid_and_forces_exit(pack_tmp
 
     with (
         patch.dict(os.environ, {}, clear=False),
-        patch.object(application_update, "_load_pack_update_preparer", return_value=prepare),
+        patch.object(application_update, "_load_pack_updater", return_value=MagicMock(prepare_update=prepare)),
         patch.object(application_update.subprocess, "Popen", popen),
         patch.object(application_update, "Thread") as thread,
         patch.object(application_update, "_exit_after_delay") as exit_after_delay,
@@ -186,7 +186,7 @@ def test_schedule_update_desktop_mode_targets_shell_pid_and_skips_forced_exit(pa
             {DESKTOP_PID_ENV: "918273", DESKTOP_EXE_ENV: str(desktop_exe)},
             clear=False,
         ),
-        patch.object(application_update, "_load_pack_update_preparer", return_value=MagicMock()),
+        patch.object(application_update, "_load_pack_updater", return_value=MagicMock(prepare_update=MagicMock())),
         patch.object(application_update.subprocess, "Popen", popen),
         patch.object(application_update, "Thread") as thread,
         patch.object(application_update, "_exit_after_delay") as exit_after_delay,
@@ -213,7 +213,7 @@ def test_schedule_update_desktop_mode_without_exe_still_waits_for_shell_pid(pack
 
     with (
         patch.dict(os.environ, {DESKTOP_PID_ENV: "555"}, clear=False),
-        patch.object(application_update, "_load_pack_update_preparer", return_value=MagicMock()),
+        patch.object(application_update, "_load_pack_updater", return_value=MagicMock(prepare_update=MagicMock())),
         patch.object(application_update.subprocess, "Popen", popen),
         patch.object(application_update, "Thread") as thread,
     ):
@@ -232,7 +232,7 @@ def test_schedule_update_rejects_a_second_schedule(pack_tmp: Path) -> None:
 
     with (
         patch.dict(os.environ, {}, clear=False),
-        patch.object(application_update, "_load_pack_update_preparer", return_value=MagicMock()),
+        patch.object(application_update, "_load_pack_updater", return_value=MagicMock(prepare_update=MagicMock())),
         patch.object(application_update.subprocess, "Popen", MagicMock()),
         patch.object(application_update, "Thread"),
     ):

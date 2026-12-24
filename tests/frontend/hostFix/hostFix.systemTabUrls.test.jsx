@@ -2,7 +2,8 @@ import { render } from "@src/testing/renderWorkspace";
 import { screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { safeHttpUrl, SystemTab } from "@src/local-features/workspace/ui/settings/SystemTab";
+import { safeHttpUrl } from "@src/local-features/workspace/ui/ApplicationUpdatePanel";
+import { SystemTab } from "@src/local-features/workspace/ui/settings/SystemTab";
 
 function renderSystemTab(applicationUpdate) {
   return render(
@@ -49,7 +50,7 @@ describe("SystemTab update links", () => {
       },
     });
 
-    expect(screen.getByRole("button", { name: "更新" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "立即更新" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "或下载完整安装包" })).not.toBeInTheDocument();
   });
 

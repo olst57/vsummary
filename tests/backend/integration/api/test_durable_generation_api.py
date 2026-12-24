@@ -172,3 +172,117 @@ def test_agent_video_job_can_be_recovered_and_cancelled_by_id(generation_client)
     after_cancel = client.get(f"/api/videos/{series_id}/{video_id}/generate/status")
     assert after_cancel.json()["job_id"] == job_id
     assert after_cancel.json()["snapshot"]["status"] == "cancelled"
+
+
+def test_digest_job_publishes_only_on_success_and_tracks_inputs(generation_client, stored_video, mysql_sessions):
+    from unittest.mock import AsyncMock, Mock
+    from backend.video_summary.infrastructure.llm.series_digest import generate_series_digest
+    from backend.video_summary.infrastructure.persistence.models import Summary
+    from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
+
+    client, workspace_id, series_id, video_id = generation_client
+    workspace = stored_video[0]
+    path = f"/api/series/{series_id}/digest"
+    assert client.post(path + "/generate").status_code == 400
+    with mysql_sessions.begin() as session:
+        session.add(Summary(video_id=video_id, content_version=1, title="Lecture", markdown="", content_format_version=1,
+                            payload={"core_problem": "why?", "chapters": [{"title": "intro", "summary": "excluded"}]}))
+    assert workspace.list_series()[0].videos[0].core_problem == "why?"
+    control = SqlControlPlaneRepository(mysql_sessions)
+    control.create_video(series_id=series_id, title="unfinished", source_kind="local")
+    response = client.post(path + "/generate")
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert client.post(path + "/generate").json()["job_id"] == job_id
+    assert client.get(path).json()["job_id"] == job_id
+    repo = SqlJobRepository(mysql_sessions)
+    operation = "generate_series_digest"
+    gateway = SimpleNamespace(output_language="en", acomplete_text=AsyncMock(return_value="**Digest** <script>"))
+    context = SimpleNamespace(window_tokens=4096, reserved_output_tokens=512, direct_summary_threshold_ratio=0.8)
+
+    async def execute(claim, reporter):
+        await generate_series_digest(workspace, claim.resource_id, gateway, context, reporter)
+
+    worker = SqlJobWorker(repository=repo, get_execution_services=lambda _: SimpleNamespace(
+        job_operation_handlers={operation: execute}), options=WorkerOptions(worker_id="digest"))
+    claim = repo.claim(worker_id="digest", lease_seconds=120, operations=frozenset({operation}))
+    assert claim.id == job_id
+    asyncio.run(worker._execute(claim))
+    assert client.get(f"/api/jobs/{job_id}").json()["status"] == "succeeded"
+    messages = gateway.acomplete_text.await_args.args[0]
+    assert "in English" in messages[0]["content"]
+    assert "why?" in messages[1]["content"] and "excluded" not in messages[1]["content"]
+    assert "unfinished" not in messages[1]["content"]
+    assert client.get(path).json()["stale"] is False
+    assert client.get(path + "/export").text == "**Digest** <script>"
+    html = client.get(path + "/export?format=html").text
+    assert "<strong>Digest</strong>" in html and "<script>" not in html
+    with mysql_sessions.begin() as session:
+        session.get(Summary, video_id).content_version += 1
+    assert client.get(path).json()["stale"] is True
+    gateway.acomplete_text.side_effect = RuntimeError("model failed")
+    with pytest.raises(RuntimeError, match="model failed"):
+        asyncio.run(execute(claim, Mock()))
+    assert client.get(path).json()["content"] == "**Digest** <script>"
+    gateway.acomplete_text.side_effect = None
+    asyncio.run(execute(claim, Mock()))
+    assert client.get(path).json()["stale"] is False
+    control.create_video(series_id=series_id, title="new", source_kind="local")
+    assert client.get(path).json()["stale"] is True
+    pending = client.post(path + "/generate").json()["job_id"]
+    assert client.post(f"/api/jobs/{pending}/cancel").is_success
+    assert client.get(path).json()["content"] == "**Digest** <script>"
+
+
+def test_digest_uses_library_titles_instead_of_upload_positions(stored_video, mysql_sessions):
+    from unittest.mock import AsyncMock, Mock
+    from backend.video_summary.infrastructure.llm.series_digest import generate_series_digest
+    from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
+    from backend.video_summary.infrastructure.persistence.models import Summary
+
+    workspace, series_id, _ = stored_video
+    control = SqlControlPlaneRepository(mysql_sessions)
+    titles = ["第100集 开放问题", "第38集 应用", "第9集 概念"]
+    for title in titles:
+        video_id = control.create_video(series_id=series_id, title=title, source_kind="local")
+        with mysql_sessions.begin() as session:
+            session.add(Summary(video_id=video_id, content_version=1, title="模型生成的标题", markdown="",
+                                content_format_version=1, payload={"title": "旧标题", "core_problem": "示例问题"}))
+
+    gateway = SimpleNamespace(output_language="auto", acomplete_text=AsyncMock(return_value="摘要"))
+    context = SimpleNamespace(window_tokens=4096, reserved_output_tokens=512, direct_summary_threshold_ratio=0.8)
+    asyncio.run(generate_series_digest(workspace, series_id, gateway, context, Mock()))
+
+    gateway.acomplete_text.assert_awaited_once()
+    records = [json.loads(line) for line in gateway.acomplete_text.await_args.args[0][1]["content"].splitlines()]
+    assert {record["title"] for record in records} == set(titles)
+    assert all("episode" not in record for record in records)
+
+
+def test_digest_reduces_batches_and_stops_before_publishing_on_cancel():
+    from unittest.mock import AsyncMock, Mock
+    from backend.video_summary.infrastructure.llm.series_digest import generate_series_digest
+    from backend.video_summary.generation.usecases.generate_summary import GenerateCancelledError
+
+    workspace = Mock()
+    titles = ["第38集 应用", "第9集 概念", "第100集 问题", "第22集 方法", "附录"]
+    workspace.series_digest_source.return_value = SimpleNamespace(
+        title="Series", versions={},
+        summaries=[{"title": title, "core_problem": "题" * 300} for title in titles],
+    )
+    workspace.series_digest_source.return_value.summaries[0]["core_problem"] = "题" * 1200
+    gateway = SimpleNamespace(output_language="auto", acomplete_text=AsyncMock(return_value="short"))
+    context = SimpleNamespace(window_tokens=1000, reserved_output_tokens=100, direct_summary_threshold_ratio=0.8)
+    reporter = Mock()
+    asyncio.run(generate_series_digest(workspace, "s", gateway, context, reporter))
+    assert gateway.acomplete_text.await_count > 2
+    chunks = [call.args[0][1]["content"] for call in gateway.acomplete_text.await_args_list[:-1]]
+    assert sum(titles[0] in chunk for chunk in chunks) > 1
+    assert all(any(title in chunk for title in titles) for chunk in chunks)
+    final_input = gateway.acomplete_text.await_args.args[0][1]["content"]
+    assert final_input.count("short") >= 2
+    assert all(title in final_input for title in titles)
+    reporter.raise_if_cancelled.side_effect = [None, GenerateCancelledError("cancelled")]
+    with pytest.raises(GenerateCancelledError):
+        asyncio.run(generate_series_digest(workspace, "s", gateway, context, reporter))
+    workspace.save_series_digest.assert_called_once()

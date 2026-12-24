@@ -21,7 +21,8 @@ export function useNativeFullscreenSubtitles({
 
   useLayoutEffect(() => {
     const video = videoRef.current;
-    if (!video || !subtitleSource) {
+    const track = subtitleTrackRef.current?.track;
+    if (!video || !track) {
       setNativeFullscreen(false);
       return undefined;
     }

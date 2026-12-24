@@ -24,7 +24,7 @@ export {staggerContainer} from "./lib/animations";
 export {fadeUpVariant} from "./lib/animations";
 export {popScaleVariant} from "./lib/animations";
 export {blurVariant} from "./lib/animations";
-export {WorkspaceProvider,useWorkspaceRuntime} from "./runtime/WorkspaceProvider";
+export {WorkspaceProvider,useOptionalWorkspaceRuntime,useWorkspaceRuntime} from "./runtime/WorkspaceProvider";
 export {createBrowserTransport,createScopedStorage} from "./runtime/browserTransport";
 export {WorkspaceApp,WorkspaceApplication} from "./runtime/WorkspaceApplication";
 

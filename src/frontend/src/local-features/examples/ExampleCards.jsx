@@ -30,7 +30,7 @@ export function ExampleCards() {
                   className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04] motion-reduce:transform-none motion-reduce:transition-none"
                 />
               ) : null}
-              <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-lg bg-black/70 px-2 py-0.5 text-xs font-semibold tabular-nums text-white backdrop-blur">
+              <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-lg bg-black/75 px-2 py-0.5 text-xs font-semibold tabular-nums text-white">
                 <Play size={11} fill="currentColor" aria-hidden="true" />
                 {formatDuration(example.duration_seconds)}
               </span>

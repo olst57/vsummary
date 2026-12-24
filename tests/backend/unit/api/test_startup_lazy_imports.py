@@ -169,6 +169,7 @@ print(json.dumps({{
 
 
 def test_local_server_reuses_single_session_factory_wires_preload_and_disposes_in_order(tmp_path: Path) -> None:
+    from dataclasses import replace
     from backend.local.http import server as local_server_mod
     from backend.video_summary.infrastructure.persistence.database import DatabaseOptions
 
@@ -221,6 +222,8 @@ def test_local_server_reuses_single_session_factory_wires_preload_and_disposes_i
     finally:
         WORKSPACE_EVENTS.reset_shutdown()
 
-    create_sessions.assert_called_once_with(db_options)
+    create_sessions.assert_called_once_with(
+        replace(db_options, pool_size=db_options.pool_size + db_options.max_overflow, max_overflow=0)
+    )
     ensure_ws.assert_called_once_with(fake_sessions)
     assert events == ["preload", "running", "dispose", "stop"]

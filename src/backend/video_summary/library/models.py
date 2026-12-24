@@ -98,6 +98,7 @@ class LibraryVideoCardDTO:
     cover_url: str = ""
     duration_seconds: float | None = None
     updated_at: str = ""
+    summary_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -401,6 +402,7 @@ class VideoNoteDTO:
     source: str
     created_at: str
     updated_at: str
+    frame_warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -496,3 +498,12 @@ class VideoWorkspaceToolsDTO:
     ai_summary: WorkspaceToolDTO | None = None
     study_plan: WorkspaceToolDTO | None = None
     courseware: WorkspaceToolDTO | None = None
+
+
+@dataclass(frozen=True)
+class SeriesDigestSource:
+    title: str
+    content: str | None
+    versions: dict[str, int | None]
+    summaries: list[dict[str, object]]
+    stale: bool

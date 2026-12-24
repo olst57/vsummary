@@ -88,7 +88,7 @@ export const TOOL_TILES = {
 export const SERIES_TOOL_TILES = {
   "series-overview": {
     label: "全局 AI 概括",
-    description: "各视频 AI 概括汇总",
+    description: "阅读系列重点与各集概括",
     icon: FileText,
     ...SHARED_TOOL_VISUALS,
   },
@@ -197,6 +197,66 @@ export function getToolState(tools, toolId) {
     return tools.studyPlan ?? null;
   }
   return tools[toolId] ?? null;
+}
+
+export function resolveSeriesToolStatus({ toolId, processedVideoCount, totalVideoCount }) {
+  if (toolId === "series-overview") {
+    return totalVideoCount === 0
+      ? { label: "暂无视频", tone: "pending" }
+      : processedVideoCount > 0 && processedVideoCount < totalVideoCount
+        ? { label: `已生成 ${processedVideoCount} / ${totalVideoCount}`, tone: "pending" }
+        : null;
+  }
+  return null;
+}
+
+export function buildStudioToolOptions({
+  selectedContextType,
+  activeSeries,
+  selectedVideo,
+  tools,
+  seriesMindmapAvailable,
+  mediaPreviewEnabled = true,
+  hasHostVideoPlayer = false,
+  isSpecialSeriesFlag = false,
+}) {
+  const isSeries = selectedContextType === "series";
+  const sourceMissing = selectedVideo?.status === "source_missing";
+  const seriesVideos = activeSeries?.videos ?? [];
+  const processedSeriesCount = seriesVideos.filter((video) => video.processed).length;
+
+  return Object.entries(isSeries ? SERIES_STUDIO_TOOL_TILES : TOOL_TILES)
+    .filter(([toolId]) => toolId !== "preview" || mediaPreviewEnabled)
+    .filter(([toolId]) => toolId !== "study-plan" || !isSpecialSeriesFlag)
+    .map(([toolId, meta]) => {
+      if (toolId === "preview" && hasHostVideoPlayer && !isSeries) {
+        return { id: toolId, meta, disabled: false, status: null };
+      }
+      const toolState = getToolState(tools, toolId);
+      const requiresSourceMedia =
+        toolId === "preview" ||
+        (toolId !== "notes" && toolId !== "ai-chat" && !toolState?.generated);
+      const blockedByMissingSource = !isSeries && sourceMissing && requiresSourceMedia;
+      return {
+        id: toolId,
+        meta,
+        description: isSeries && toolId === "ai-chat" ? "就整个系列提问" : undefined,
+        disabled: blockedByMissingSource || (isSeries
+          ? (toolId === "series-mindmap" || toolId === "series-study-plan") && !seriesMindmapAvailable
+          : toolState?.available === false),
+        status: blockedByMissingSource
+          ? SOURCE_MISSING_STATUS
+          : isSeries
+            ? resolveSeriesToolStatus({
+                toolId,
+                processedVideoCount: processedSeriesCount,
+                totalVideoCount: seriesVideos.length,
+              })
+            : toolId === "study-plan"
+              ? null
+              : describeToolState(toolId, toolState),
+      };
+    });
 }
 
 export function getToolMeta(toolId) {

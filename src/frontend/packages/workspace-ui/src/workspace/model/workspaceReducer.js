@@ -451,7 +451,6 @@ export function workspaceReducer(state, action) {
         generationMode: null,
         generatingMindmapKey: null,
         seriesMindmapLoading: false,
-        seriesOverviewLoading: false,
         generatingSeriesMindmap: false,
         generationProgress: null,
         generationSnapshot: null,
@@ -731,29 +730,6 @@ export function workspaceReducer(state, action) {
         summary: null,
         summaryLoading: false,
         selectedChapterId: null,
-      };
-    case "series_overview_loading_started":
-      return {
-        ...state,
-        seriesOverviewSummariesByVideoId: {},
-        seriesOverviewLoading: true,
-        error: "",
-      };
-    case "series_overview_loaded":
-      if (!matchesLoadScope(state, action)) {
-        return state;
-      }
-      return {
-        ...state,
-        seriesOverviewSummariesByVideoId: action.summariesByVideoId,
-        seriesOverviewLoading: false,
-        error: "",
-      };
-    case "series_overview_cleared":
-      return {
-        ...state,
-        seriesOverviewSummariesByVideoId: {},
-        seriesOverviewLoading: false,
       };
     case "mindmap_loading_started":
       return {

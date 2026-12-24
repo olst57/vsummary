@@ -12,6 +12,7 @@ from threading import Event, Lock, Thread
 from typing import Protocol
 from uuid import uuid4
 from backend.core.context import WorkspaceContext
+from backend.shared.llm.litellm_gateway import close_loop_clients
 from backend.core.errors import TemporaryServiceError, UserVisibleError
 from backend.core.request_context import bind_workspace_context
 from backend.core.preferences import bind_user_preferences
@@ -94,7 +95,7 @@ class WorkerOptions:
     def local(cls, *, concurrency: int = 1) -> "WorkerOptions":
         return cls(
             worker_id=f"local-{uuid4().hex}",
-            operation_filter=frozenset({"generate_summary", "generate_transcript", "generate_series_batch", "generate_video_mindmap", "generate_series_mindmap", "generate_video_knowledge_cards", "generate_video_ai_summary", "generate_video_study_plan", "generate_series_study_plan", "generate_video_courseware", "download_linked_video", "process_agent_video", "import_chaoxing_course", "prepare_asr_model", "prepare_rag_model", "refresh_rag_index"}),
+            operation_filter=frozenset({"generate_summary", "generate_transcript", "generate_series_batch", "generate_video_mindmap", "generate_series_mindmap", "generate_series_digest", "generate_video_knowledge_cards", "generate_video_ai_summary", "generate_video_study_plan", "generate_series_study_plan", "generate_video_courseware", "download_linked_video", "process_agent_video", "import_chaoxing_course", "prepare_asr_model", "prepare_rag_model", "refresh_rag_index"}),
             resource_class="local-cpu",
             lease_seconds=120,
             heartbeat_seconds=20,
@@ -237,7 +238,7 @@ class SqlJobWorker:
                         claim = self._repository.claim(worker_id=worker_id,
                             lease_seconds=self._options.lease_seconds, operations=self._options.operation_filter)
                         if claim is not None:
-                            asyncio.run(self._execute(claim))
+                            asyncio.run(self._run_claim(claim))
                         if self._maintenance is None:
                             self._repository.retry_accounting()
                     if claim is None:
@@ -247,6 +248,12 @@ class SqlJobWorker:
                 except Exception:
                     LOGGER.exception("worker cycle failed")
                     retire.wait(self._options.poll_seconds)
+
+    async def _run_claim(self, claim: ClaimedJob) -> None:
+        try:
+            await self._execute(claim)
+        finally:
+            await close_loop_clients()
 
     async def _execute(self, claim: ClaimedJob) -> None:
         identity = claim.request_payload.get("_execution_context", {})

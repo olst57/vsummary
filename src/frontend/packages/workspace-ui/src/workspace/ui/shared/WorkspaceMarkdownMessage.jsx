@@ -1,3 +1,4 @@
+import { formatTimestamp } from "../../../shared/lib/time";
 import {useWorkspaceRuntime} from "../../../runtime/WorkspaceProvider";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -15,7 +16,7 @@ const CITATION_PREVIEW_WIDTH = 360;
 const CITATION_PREVIEW_ESTIMATED_MAX_HEIGHT = 260;
 const CITATION_PREVIEW_GAP = 8;
 const CITATION_PREVIEW_VIEWPORT_PADDING = 16;
-const NOTE_IMAGE_MARKER_PATTERN = /\[\[IMG:(\d+(?::\d{2}){1,2}(?:\.\d+)?|\d+(?:\.\d+)?)\]\]/g;
+const NOTE_MARKER_PATTERN = /\[\[(IMG|TIME):(\d+(?::\d{2}){1,2}(?:\.\d+)?|\d+(?:\.\d+)?)\]\]/g;
 const MarkdownRenderContext = createContext(null);
 // Hoisted so streaming updates do not recreate these arrays for every message.
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
@@ -163,7 +164,7 @@ function preprocessMarkdownContent(content, noteImageContext, citations) {
   }
   return transformOutsideCode(content, (text) =>
     injectCitationLinks(
-      normalizeMathDelimiters(replaceNoteImageMarkers(text, noteImageContext)),
+      normalizeMathDelimiters(replaceNoteMarkers(text, noteImageContext)),
       citations,
     ),
   );
@@ -338,7 +339,17 @@ function CitationLink({ href, children, preview, citationReference, onOpenCitati
 }
 
 function MarkdownLink({ node: _node, href, children, ...props }) {
-  const { citationMap, onOpenCitationReference } = useContext(MarkdownRenderContext);
+  const { citationMap, onOpenCitationReference, onSeek } = useContext(MarkdownRenderContext);
+  const timestamp = /^#note-time-(\d+(?:\.\d+)?)$/.exec(href);
+  if (timestamp) {
+    if (!onSeek) return <span>{children}</span>;
+    return (
+      <button type="button" onClick={() => onSeek({ seconds: Number(timestamp[1]) })}
+        className="inline-flex items-center rounded-md bg-accent/10 px-1.5 font-medium tabular-nums text-accent hover:bg-accent/20">
+        {children}
+      </button>
+    );
+  }
   if (typeof href === "string" && href.startsWith("#citation-")) {
     const citationId = href.replace("#citation-", "");
     const citation = citationMap.get(citationId);
@@ -394,15 +405,6 @@ function normalizeImageSeconds(value) {
   return NaN;
 }
 
-function formatImageTimestamp(seconds) {
-  const whole = Math.max(0, Math.floor(seconds));
-  const minutes = Math.floor(whole / 60);
-  const secondPart = whole % 60;
-  const hours = Math.floor(minutes / 60);
-  const minutePart = minutes % 60;
-  return hours ? `${String(hours).padStart(2, "0")}:${String(minutePart).padStart(2, "0")}:${String(secondPart).padStart(2, "0")}` : `${String(minutes).padStart(2, "0")}:${String(secondPart).padStart(2, "0")}`;
-}
-
 function normalizeFrameKey(seconds) {
   return String(Math.round(seconds * 1000) / 1000).replace(/\.0+$/, "");
 }
@@ -413,7 +415,7 @@ function NoteFrameImage({ src, alt, seconds, onSeek, onOpenTranscriptAtTime, ...
     setFailed(false);
   }, [src]);
   if (failed) {
-    return <p className="rounded-xl border border-warning-border bg-warning-subtle px-3 py-2 text-sm text-warning">此处插图不可用：{formatImageTimestamp(seconds)} 的视频画面无法加载</p>;
+    return <span className="block rounded-xl border border-warning-border bg-warning-subtle px-3 py-2 text-sm text-warning">此处插图不可用：{formatTimestamp(seconds)} 的视频画面无法加载</span>;
   }
   return (
     <button
@@ -427,7 +429,7 @@ function NoteFrameImage({ src, alt, seconds, onSeek, onOpenTranscriptAtTime, ...
         onSeek?.(request);
       }}
       className="note-frame-trigger group block w-full overflow-hidden rounded-xl border border-line bg-muted text-left"
-      title={`跳转到 ${formatImageTimestamp(seconds)}`}
+      title={`跳转到 ${formatTimestamp(seconds)}`}
     >
       <img {...props} src={src} alt={alt} onError={() => setFailed(true)} className="note-frame-image aspect-video w-full object-cover" />
     </button>
@@ -440,7 +442,7 @@ function MarkdownImage({ node: _node, src, alt, title, ...props }) {
     ? Number(title.slice("seek:".length))
     : NaN;
   if (Number.isFinite(seconds)) {
-    return <NoteFrameImage {...props} src={src} alt={alt} seconds={seconds} onSeek={onSeek} onOpenTranscriptAtTime={onOpenTranscriptAtTime} />;
+    return <NoteFrameImage key={src} {...props} src={src} alt={alt} seconds={seconds} onSeek={onSeek} onOpenTranscriptAtTime={onOpenTranscriptAtTime} />;
   }
   return <img {...props} src={src} alt={alt} />;
 }
@@ -523,16 +525,17 @@ const MARKDOWN_COMPONENTS = {
   pre: MarkdownPre,
 };
 
-function replaceNoteImageMarkers(content, noteImageContext) {
+function replaceNoteMarkers(content, noteImageContext) {
   if (!noteImageContext || typeof content !== "string") return content;
-  return content.replace(NOTE_IMAGE_MARKER_PATTERN, (raw, timestamp) => {
+  return content.replace(NOTE_MARKER_PATTERN, (raw, kind, timestamp) => {
     const seconds = normalizeImageSeconds(timestamp);
     if (!Number.isFinite(seconds) || seconds < 0 || seconds > noteImageContext.durationSeconds) {
-      return `> 此处插图不可用：${raw} 超出视频时长`;
+      return `${kind === "IMG" ? "此处插图不可用" : "时间不可用"}：${timestamp} 超出视频时长`;
     }
+    if (kind === "TIME") return `[${formatTimestamp(seconds)}](#note-time-${normalizeFrameKey(seconds)})`;
     const filename = `${normalizeFrameKey(seconds)}.jpg`;
     const src = `/api/videos/${encodeURIComponent(noteImageContext.seriesId)}/${encodeURIComponent(noteImageContext.videoId)}/frames/${encodeURIComponent(filename)}`;
-    return `![视频画面（${formatImageTimestamp(seconds)}）](${src} "seek:${seconds}")`;
+    return `![视频画面（${formatTimestamp(seconds)}）](${src} "seek:${seconds}")`;
   });
 }
 

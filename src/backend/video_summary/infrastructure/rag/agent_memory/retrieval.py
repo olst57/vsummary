@@ -29,6 +29,7 @@ from llama_index.core.embeddings import MockEmbedding
 from llama_index.core.vector_stores import FilterCondition, FilterOperator, MetadataFilter, MetadataFilters
 from llama_index.vector_stores.lancedb import LanceDBVectorStore
 
+from backend.video_summary.library.note_images import readable_note_content
 from backend.video_summary.infrastructure.config.settings import (
     AgentRetrievalSettings,
     DEFAULT_AGENT_RETRIEVAL_MAX_HITS,
@@ -200,14 +201,23 @@ class SeriesRetrievalService:
             self._write_series_signature(series_id)
             self.invalidate()
 
+    def _profile_matches(self, index_dir: Path) -> bool:
+        profile = index_dir / "embedding-profile.json"
+        if not profile.is_file():
+            return False
+        try:
+            source_profile = json.loads(profile.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return False
+        return embedding_profiles_equivalent(source_profile, self._embedding_profile)
+
     def refresh_incremental(self, source_dir: Path, changes, *, progress=None, check_cancelled=None) -> None:
         """Clone the published snapshot and embed only changed video content."""
         with self._index_lock:
+            if not self._profile_matches(source_dir) or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
+                self._rebuild_index()
+                return
             try:
-                source_profile = json.loads((source_dir / "embedding-profile.json").read_text(encoding="utf-8"))
-                if not embedding_profiles_equivalent(source_profile, self._embedding_profile) or not _table_exists(str(source_dir), INDEX_TABLE_NAME):
-                    self._rebuild_index()
-                    return
                 signatures = _read_signature_file(str(source_dir), INDEX_TABLE_NAME)
             except (OSError, ValueError, TypeError):
                 self._rebuild_index()
@@ -466,11 +476,7 @@ class SeriesRetrievalService:
                 self._schedule_refresh()
                 raise RuntimeError("RAG index is not ready; refresh has been queued.")
             self._db_uri = str(location)
-            profile_path = Path(self._db_uri) / "embedding-profile.json"
-            if not profile_path.exists() or not embedding_profiles_equivalent(
-                json.loads(profile_path.read_text(encoding="utf-8")),
-                self._embedding_profile,
-            ):
+            if not self._profile_matches(Path(self._db_uri)):
                 self._schedule_refresh()
                 raise RuntimeError("RAG embedding profile changed; index refresh has been queued.")
             loaded = self._try_load_existing_index()
@@ -1233,7 +1239,7 @@ def _build_notes_documents(notes) -> list[RetrievalDocument]:
             part
             for part in [
                 str(note.title).strip(),
-                str(note.content).strip(),
+                readable_note_content(str(note.content).strip()),
             ]
             if part
         ).strip()

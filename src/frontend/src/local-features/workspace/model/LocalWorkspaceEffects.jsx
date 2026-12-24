@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useOptionalWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
 
 // The desktop window and the browser-extension side panel are separate browser
 // processes, so neither BroadcastChannel nor storage events can reach across.
@@ -72,6 +73,8 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
   }
 
   return function LocalWorkspaceEffects({ state, dispatch }) {
+    const runtime = useOptionalWorkspaceRuntime();
+    const applicationUpdateStore = runtime?.host?.applicationUpdate ?? null;
     const [workspaceSettingsLoaded, setWorkspaceSettingsLoaded] = useState(false);
     const librarySignatureRef = useRef(null);
     if (librarySignatureRef.current === null) {
@@ -292,6 +295,12 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
         }
       };
     }, [dispatch, state.backendReady]);
+
+    useEffect(() => {
+      if (state.backendReady && applicationUpdateStore && typeof api.loadApplicationUpdateStatus === "function") {
+        applicationUpdateStore.start(api.loadApplicationUpdateStatus);
+      }
+    }, [applicationUpdateStore, state.backendReady]);
 
     useEffect(() => {
       if (!state.backendReady) {

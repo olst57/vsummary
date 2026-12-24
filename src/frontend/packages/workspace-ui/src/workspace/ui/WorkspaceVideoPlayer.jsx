@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { Download } from "lucide-react";
 
 import { DEFAULT_SUBTITLE_STYLE } from "./WorkspaceNativeSubtitleSettings";
@@ -11,6 +11,8 @@ export function WorkspaceVideoPlayer({
   subtitleSource = null,
   playerSeekRequest,
   videoSourceType = "video",
+  playerRef,
+  onReady,
   onTimeUpdate,
   onDurationChange = null,
   resumeSeconds = null,
@@ -27,6 +29,10 @@ export function WorkspaceVideoPlayer({
   preferenceStorage = null,
 }) {
   const videoRef = useRef(null);
+  const attachVideo = useCallback((element) => {
+    videoRef.current = element;
+    if (playerRef) playerRef.current = element;
+  }, [playerRef]);
   const subtitleTrackRef = useRef(null);
   const resumedVideoSourceRef = useRef(null);
   const activeRef = useRef(active);
@@ -154,7 +160,7 @@ export function WorkspaceVideoPlayer({
     <>
       <video
         key={videoSource}
-        ref={videoRef}
+        ref={attachVideo}
         className={`h-full w-full object-contain${showSubtitleOverlay ? " workspace-video-overlay-captions" : ""}`}
         controls
         controlsList="nodownload noremoteplayback"
@@ -162,6 +168,7 @@ export function WorkspaceVideoPlayer({
         preload="metadata"
         onPlay={() => onPlaybackStateChange(true)}
         onPause={() => onPlaybackStateChange(false)}
+        onError={() => onReady?.(null)}
         onEnded={() => {
           onPlaybackStateChange(false);
           onPlaybackEnded?.();
@@ -178,6 +185,7 @@ export function WorkspaceVideoPlayer({
           if (Number.isFinite(nextDuration) && nextDuration > 0) {
             onDurationChange?.(nextDuration);
           }
+          onReady?.(video.currentTime);
         }}
         onRateChange={(event) => {
           const video = event.currentTarget;
