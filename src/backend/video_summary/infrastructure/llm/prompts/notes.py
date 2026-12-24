@@ -93,11 +93,36 @@ def build_ai_note_prompt(
         else ""
     )
     visual_section = _build_visual_section(visual_context, note_visual_mode, note_max_images)
-    format_instruction = (
-        "- 将完整 Markdown 正文填入 JSON 的 markdown 字段：首行 `# 标题` 后必须写出分章节的完整正文段落"
-        "（JSON 字符串内使用 \\n 换行），不能只写标题行，不要用代码块包裹。\n"
-        if structured_json
-        else "- 只输出最终 Markdown 正文，不要用代码块包裹，也不要加开场白或结束语。\n"
+    has_visual_frames = bool(
+        visual_context is not None and visual_context.frames and visual_context.evidence_timestamps
+    )
+    if structured_json:
+        format_instruction = (
+            "- 将完整 Markdown 正文填入 JSON 的 markdown 字段：首行 `# 标题` 后必须写出分章节的完整正文段落"
+            "（JSON 字符串内使用 \\n 换行），不能只写标题行，不要用代码块包裹。\n"
+        )
+        citation_instruction = ""
+    else:
+        format_instruction = (
+            "- 直接输出最终原生 Markdown 正文，不要把整篇笔记包在 ```markdown 代码块围栏里，"
+            "也不要加开场白、结束语或 JSON 外壳；首行 `# 标题` 之后使用空行分隔，写出完整分章节正文内容。\n"
+        )
+        visual_citation_hint = (
+            "若某句事实来自随附九宫格视频画面，则在句末写 `[[VREF:帧时间]]`（帧时间直接从下方给出的真实帧时间列表中复制），"
+            "并在整篇正文末尾另起一行输出 `<!-- visual_evidence -->`，其下每行按 `- [帧时间] 简短画面事实` 列出确实从画面确认的证据。"
+            if has_visual_frames
+            else ""
+        )
+        citation_instruction = (
+            "- 溯源引用（内联标记，由系统自动编号）：为 3 到 20 条需要追溯的关键事实、步骤、数字、直接表述"
+            "在对应句末写 `[[REF:行号]]`（例如 `[[REF:S12]]`，行号直接取转写每行开头的 `S1`、`S2`…；"
+            "不要每一句都引用，也**不要自己手写 `[1]`、`[2]` 等数字角标**，系统会自动去重并按顺序编号）。"
+            f"{visual_citation_hint}\n"
+        )
+    transcript_header = (
+        "视频转写（格式：[行号 | 开始秒-结束秒] 内容）："
+        if not structured_json
+        else "视频转写（格式：时间 - 内容）："
     )
     return (
         "你是专业的视频笔记助手，擅长把视频转写整理成内容完整、条理清晰、可以直接复习的 Markdown 笔记。\n\n"
@@ -116,8 +141,9 @@ def build_ai_note_prompt(
         "- 第一行用一级标题给这篇笔记起名，格式 `# 标题`：概括视频主题、不超过 20 字（英文不超过 10 个单词），"
         "不要照抄视频标题，不要用感叹号、营销词或活动标签。\n"
         f"{format_instruction}"
+        f"{citation_instruction}"
         "- 编号标题统一写成 `## 1. 标题`；如需加粗编号，写成 `1\\. **内容**`，避免被渲染成有序列表。\n"
-        f"{summary_section}{outline_section}{visual_section}\n视频转写（格式：时间 - 内容）：\n---\n{transcript_text.strip()}\n---"
+        f"{summary_section}{outline_section}{visual_section}\n{transcript_header}\n---\n{transcript_text.strip()}\n---"
         + build_output_language_rule(output_language)
     )
 
@@ -135,13 +161,16 @@ def _build_visual_section(
     if visual_context.frames:
         lines.append("\n本消息附有视频帧池九宫格图，可用于核验正文中的画面事实；不要把未附图的新插图当作事实依据。")
     if visual_context.evidence_timestamps:
-        lines.append("视觉证据的 timestamp_seconds 只能从以下真实帧时间中选择：" + ", ".join(f"{value:.3f}" for value in visual_context.evidence_timestamps))
+        lines.append(
+            "画面引用 `[[VREF:帧时间]]` 与文末 `<!-- visual_evidence -->` 的帧时间只能从以下真实帧时间中选择："
+            + ", ".join(f"{value:.3f}" for value in visual_context.evidence_timestamps)
+        )
     if note_visual_mode == "screenshots":
         lines.append(
             "\n自动配图已启用：根据内容需要自行选择插图位置和数量。"
             f"图片总数不得超过 {note_max_images} 张。"
             "代码演示、架构图、流程图、界面操作或前后对比等画面可作为插图。"
-            "图片标记必须单独成行，格式为 [[IMG:mm:ss]]（也可写秒数，如 [[IMG:51.0]]）；"
+            "图片标记必须单独成行，格式为 [[IMG:秒数]]（例如 [[IMG:51.0]]，直接取转写里 `|` 后的真实起始秒数）；"
             "选择转写中真实、能代表所在章节的不同时间点。图片会在保存时由系统抽取；"
             "不要描述这张新图片的内容，也不要写“如下图所示”。"
         )

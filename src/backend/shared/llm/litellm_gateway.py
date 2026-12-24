@@ -145,6 +145,10 @@ def _step_down_reasoning_effort(current: str | None) -> str | None:
     return current
 
 
+step_down_reasoning_effort = _step_down_reasoning_effort
+notify_reasoning_stepdown = _notify_reasoning_stepdown
+
+
 def _extract_finish_reason(response: Any) -> str | None:
     """从 litellm 完成响应中提取 choices[0].finish_reason。"""
     choices = _lookup(response, "choices")
@@ -283,6 +287,32 @@ class LiteLLMCompletionGateway:
         ):
             return None
         return effective_reasoning_effort
+
+    def complete_text_with_meta(
+        self,
+        messages: Sequence[dict[str, Any]],
+        *,
+        temperature: float = 0,
+        response_format: dict[str, Any] | type[BaseModel] | None = None,
+        max_tokens: int | None = None,
+        timeout: float | None = None,
+        num_retries: int | None = None,
+        reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+    ) -> tuple[str, str | None]:
+        """同步纯文本补全并返回 ``(content, finish_reason)`` 元数据。
+
+        复用底层 ``_complete_text_with_meta``，完整保留思考 token 观测、
+        显式 ``reasoning_effort="none"`` 自协商回退与流式兜底。
+        """
+        return self._complete_text_with_meta(
+            messages,
+            temperature=temperature,
+            response_format=response_format,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            num_retries=num_retries,
+            reasoning_effort_override=reasoning_effort_override,
+        )
 
     def _complete_text_with_meta(
         self,
@@ -433,6 +463,32 @@ class LiteLLMCompletionGateway:
             num_retries=num_retries,
         )
         return content
+
+    async def acomplete_text_with_meta(
+        self,
+        messages: Sequence[dict[str, Any]],
+        *,
+        temperature: float = 0,
+        response_format: dict[str, Any] | type[BaseModel] | None = None,
+        max_tokens: int | None = None,
+        timeout: float | None = None,
+        num_retries: int | None = None,
+        reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+    ) -> tuple[str, str | None]:
+        """异步纯文本补全并返回 ``(content, finish_reason)`` 元数据。
+
+        复用底层 ``_acomplete_text_with_meta``，完整保留思考 token 观测、
+        显式 ``reasoning_effort="none"`` 自协商回退与异步取消能力。
+        """
+        return await self._acomplete_text_with_meta(
+            messages,
+            temperature=temperature,
+            response_format=response_format,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            num_retries=num_retries,
+            reasoning_effort_override=reasoning_effort_override,
+        )
 
     async def _acomplete_text_with_meta(
         self,

@@ -19,11 +19,13 @@ def test_cancel_interrupts_async_llm_without_waiting_for_result_or_writing_artif
         class Gateway:
             def __init__(self):
                 self.started=asyncio.Event();self.cancelled=False;self.calls=0
-            async def acomplete_structured(self,*args,**kwargs):
+            async def acomplete_text(self,*args,**kwargs):
                 self.calls+=1;self.started.set()
                 try:await asyncio.sleep(60)
                 except asyncio.CancelledError:
                     self.cancelled=True;raise
+            async def acomplete_structured(self,*args,**kwargs):
+                return await self.acomplete_text(*args,**kwargs)
         gateway=Gateway()
         runner=ConcurrentAiSummaryRunner(generator=LiteLLMNoteGenerator(gateway),max_input_images=1,
             multimodal_enabled=False,note_visual_mode='off',note_max_images=0,note_image_min_gap_seconds=0,media_processor=None)

@@ -34,7 +34,6 @@ from backend.video_summary.infrastructure.llm.litellm_knowledge_card_generator i
     LiteLLMKnowledgeCardGenerator,
 )
 from backend.video_summary.infrastructure.llm.litellm_note_generator import (
-    AiSummaryPayload,
     LiteLLMNoteGenerator,
 )
 from backend.video_summary.infrastructure.llm.litellm_transcript_enhancer import (
@@ -622,10 +621,9 @@ def test_p1_18_constrain_ai_note_image_markers_handles_none_duration_and_callers
     )
     gateway = MagicMock()
     gateway.output_language = "auto"
-    gateway.complete_structured.return_value = AiSummaryPayload(
-        markdown="# Demo\n\n段落一\n\n[[IMG:10]]\n\n段落二\n\n[[IMG:99]]\n",
-        visual_evidence=[],
-        citations=[],
+    gateway.complete_text_with_meta.return_value = (
+        "# Demo\n\n段落一 [[REF:S1]]\n\n[[IMG:10]]\n\n段落二\n\n[[IMG:99]]\n",
+        "stop",
     )
     note_gen = LiteLLMNoteGenerator(gateway)
     generated = note_gen.run_ai_summary(
