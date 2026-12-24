@@ -180,6 +180,27 @@ class SummarySchemaTests(unittest.TestCase):
 
         self.assertFalse(is_chapter_time_validation_error(raised.exception))
 
+    def test_summary_prompts_include_asr_term_normalization_guidance(self) -> None:
+        from pathlib import Path
+        from backend.video_summary.domain.models import VideoAsset
+        from backend.video_summary.generation.prompts.summary import (
+            build_chunk_prompt,
+            build_document_prompt,
+            build_transcript_document_prompt,
+        )
+
+        video = VideoAsset(source_path=Path("demo.mp4"), title="演示视频", duration_seconds=120.0)
+        segments = [TranscriptSegment(start_seconds=0.0, end_seconds=10.0, text="这里演示 F M G 工具")]
+        transcript = Transcript(language="zh", segments=segments)
+
+        for prompt in (
+            build_chunk_prompt(video, segments, 1),
+            build_document_prompt(video, transcript, ["【片段 1】小结"]),
+            build_transcript_document_prompt(video, transcript),
+        ):
+            self.assertIn("同音或拆词错字", prompt)
+            self.assertIn("不要列举视频未提到的具体产品", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
