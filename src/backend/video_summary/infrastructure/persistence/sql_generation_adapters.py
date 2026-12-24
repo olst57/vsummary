@@ -145,16 +145,27 @@ class SqlBackedVideoSummaryGenerator:
             ai_summary_path = output_dir / "ai_summary.json"
             if ai_summary_path.is_file():
                 ai_summary = json.loads(ai_summary_path.read_text(encoding="utf-8"))
+                parsed_citations: list[CitationReference] = []
+                for item in ai_summary.get("citations", []):
+                    if not isinstance(item, dict):
+                        continue
+                    citation = CitationReference.model_validate(item)
+                    if any(not slot.video_id for slot in citation.slots):
+                        citation = citation.model_copy(
+                            update={
+                                "slots": [
+                                    slot.model_copy(update={"video_id": video_id}) if not slot.video_id else slot
+                                    for slot in citation.slots
+                                ]
+                            }
+                        )
+                    parsed_citations.append(citation)
                 self._workspace.save_video_ai_summary(
                     series_id,
                     video_id,
                     title=str(ai_summary.get("title") or source.title),
                     content=str(ai_summary.get("content") or ""),
-                    citations=[
-                        CitationReference.model_validate(item)
-                        for item in ai_summary.get("citations", [])
-                        if isinstance(item, dict)
-                    ],
+                    citations=parsed_citations,
                 )
                 evidence_path = output_dir / "ai_summary.visual_evidence.json"
                 if evidence_path.is_file():

@@ -887,7 +887,12 @@ export function workspaceReducer(state, action) {
       }
       return { ...state, aiSummary: action.summary, aiSummaryLoading: false, generatingAiSummary: false, error: "" };
     case "ai_summary_cleared":
-      return { ...state, aiSummary: null, aiSummaryLoading: false, generatingAiSummary: false };
+      return {
+        ...state,
+        aiSummary: null,
+        aiSummaryLoading: false,
+        generatingAiSummary: action.resetGenerating ? false : state.generatingAiSummary,
+      };
     case "ai_summary_generation_started":
       return { ...state, generatingAiSummary: true, error: "" };
     case "ai_summary_generation_failed":

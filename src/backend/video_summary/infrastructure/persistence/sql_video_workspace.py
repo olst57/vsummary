@@ -478,11 +478,20 @@ class SqlVideoWorkspace:
             raise ValueError("AI 概括标题和正文不能为空。")
         if self.get_video_title(series_id, video_id) is None:
             return None
+        normalized_citations = []
+        for item in citations or []:
+            dumped = item.model_dump(mode="json")
+            slots = dumped.get("slots")
+            if isinstance(slots, list):
+                for slot in slots:
+                    if isinstance(slot, dict) and not slot.get("video_id"):
+                        slot["video_id"] = video_id
+            normalized_citations.append(dumped)
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
             session.execute(text("""INSERT INTO ai_summaries (video_id,title,content,citations,status,created_at,updated_at)
                 VALUES (:video,:title,:content,CAST(:citations AS JSON),'ready',NOW(),NOW())
-                ON DUPLICATE KEY UPDATE title=VALUES(title),content=VALUES(content),citations=VALUES(citations),status='ready',updated_at=NOW()"""), {"video": video_id, "title": title.strip(), "content": content.strip(), "citations": json.dumps([item.model_dump(mode="json") for item in citations] if citations else [])})
+                ON DUPLICATE KEY UPDATE title=VALUES(title),content=VALUES(content),citations=VALUES(citations),status='ready',updated_at=NOW()"""), {"video": video_id, "title": title.strip(), "content": content.strip(), "citations": json.dumps(normalized_citations)})
             self._enqueue_index_change(session, series_id=series_id, video_id=video_id)
         return self.get_video_ai_summary(series_id, video_id)
 
@@ -985,6 +994,8 @@ class SqlVideoWorkspace:
                     EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
                     EXISTS(SELECT 1 FROM mindmaps mm WHERE mm.video_id=v.id) AS has_mindmap,
                     EXISTS(SELECT 1 FROM ai_summaries a WHERE a.video_id=v.id AND a.status='ready') AS has_ai_summary,
+                    EXISTS(SELECT 1 FROM jobs j WHERE j.workspace_id=:workspace AND j.resource_id=v.id
+                        AND j.operation='generate_video_ai_summary' AND j.status IN ('queued','running','retrying')) AS ai_summary_running,
                     EXISTS(SELECT 1 FROM notes n WHERE n.video_id=v.id AND n.deleted_at IS NULL AND n.source='manual') AS has_notes,
                     EXISTS(SELECT 1 FROM study_plans sp WHERE sp.video_id=v.id) AS has_study_plan,
                     EXISTS(SELECT 1 FROM courseware_decks cw WHERE cw.video_id=v.id) AS has_courseware
@@ -1003,6 +1014,7 @@ class SqlVideoWorkspace:
         has_cards = bool(row["has_cards"])
         has_mindmap = bool(row["has_mindmap"])
         has_ai_summary = bool(row["has_ai_summary"])
+        ai_summary_running = bool(row["ai_summary_running"])
         has_notes = bool(row["has_notes"])
         has_study_plan = bool(row["has_study_plan"])
         has_courseware = bool(row["has_courseware"])
@@ -1021,12 +1033,18 @@ class SqlVideoWorkspace:
         else:
             courseware_available = False
             courseware_status = "blocked"
+        ai_summary_available = has_ai_summary or has_transcript or ai_summary_running
+        ai_summary_status = (
+            "running"
+            if ai_summary_running
+            else ("ready" if has_ai_summary else ("available" if has_transcript else "blocked"))
+        )
         ready = lambda value: "ready" if value else "pending"
         return VideoWorkspaceToolsDTO(
             series_id=series_id,
             video_id=video_id,
             overview=WorkspaceToolDTO(id="overview", title="AI整理逐字稿", available=True, generated=has_summary, status=ready(has_summary)),
-            ai_summary=WorkspaceToolDTO(id="ai-summary", title="AI概括", available=True, generated=has_ai_summary, status=ready(has_ai_summary)),
+            ai_summary=WorkspaceToolDTO(id="ai-summary", title="AI概括", available=ai_summary_available, generated=has_ai_summary, status=ai_summary_status),
             knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=has_summary, generated=has_cards, status="ready" if has_cards else ("available" if has_summary else "blocked")),
             mindmap=WorkspaceToolDTO(id="mindmap", title="思维导图", available=has_summary, generated=has_mindmap, status="ready" if has_mindmap else ("available" if has_summary else "blocked")),
             notes=WorkspaceToolDTO(id="notes", title="笔记", available=True, generated=has_notes, status="ready"),

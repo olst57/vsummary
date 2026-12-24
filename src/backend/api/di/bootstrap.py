@@ -371,12 +371,17 @@ def build_workspace_services(
         if cards is None:
             raise LookupError("Summary does not exist; cannot generate knowledge cards.")
 
-    async def run_video_ai_summary_job(claim, reporter) -> None:
+    async def run_video_ai_summary_job(claim, reporter, cancellation=None) -> None:
         template = claim.request_payload.get("template", "general")
         if not isinstance(template, str) or not template.strip():
             raise ValueError("template must be a non-empty string.")
         summary = await ai_summary_use_case.arun(
-            str(claim.request_payload["series_id"]), claim.resource_id, template=template)
+            str(claim.request_payload["series_id"]),
+            claim.resource_id,
+            template=template,
+            on_progress=reporter.update,
+            cancellation=cancellation,
+        )
         if summary is None:
             raise LookupError("Video source does not exist; cannot generate an AI summary.")
 
@@ -418,11 +423,19 @@ def build_workspace_services(
     operation_handlers["generate_video_ai_summary"] = run_video_ai_summary_job
     operation_handlers["generate_video_courseware"] = run_video_courseware_job
     def materialize_ai_summary_frames(*, video_id, video_path, output_dir, content):
-        materialize_note_frames(video_path=video_path, output_dir=output_dir, content=content, frame_extractor=FfmpegMediaProcessor())
+        materialized = materialize_note_frames(
+            video_path=video_path,
+            output_dir=output_dir,
+            content=content,
+            frame_extractor=FfmpegMediaProcessor(),
+        )
+        if materialized is False:
+            return False
         for marker in parse_note_image_markers(content):
             frame = output_dir / "frames" / f"{format_note_image_timestamp(marker.seconds)}.jpg"
             if frame.is_file():
                 workspace.save_binary_artifact(video_id=video_id, kind="note_frame", source_path=frame)
+        return True
 
     ai_summary_use_case = GenerateVideoAiSummary(
         workspace,

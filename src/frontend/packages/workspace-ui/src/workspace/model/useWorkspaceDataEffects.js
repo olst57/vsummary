@@ -825,7 +825,7 @@ function useWorkspaceDataEffects(state, dispatch) {
 
   useEffect(() => {
     if (!selectedVideoExists || state.selectedContextType !== "video") {
-      dispatch({ type: "ai_summary_cleared" });
+      dispatch({ type: "ai_summary_cleared", resetGenerating: true });
       return;
     }
     // Switching videos resets tools to null; until they arrive, "not generated" is not known yet.
@@ -854,7 +854,7 @@ function useWorkspaceDataEffects(state, dispatch) {
         }
       });
     return () => { cancelled = true; };
-  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools == null, state.tools?.aiSummary.generated, completedContentJobs]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools == null, state.tools?.aiSummary.generated, state.tools?.aiSummary?.status, completedContentJobs]);
 
   useEffect(() => {
     if (

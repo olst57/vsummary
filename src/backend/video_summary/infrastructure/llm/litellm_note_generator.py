@@ -434,6 +434,8 @@ class ConfiguredNoteGenerator:
         summary: VideoSummaryDTO | None,
         visual_context: VideoAiNoteVisualContextDTO,
         template: str,
+        multimodal_enabled: bool | None = None,
+        note_visual_mode: str | None = None,
     ) -> GeneratedVideoAiNoteDTO:
         generator = self._get_generator()
         settings = load_effective_settings(config_path=self._config_path, root_dir=self._root_dir)
@@ -442,20 +444,44 @@ class ConfiguredNoteGenerator:
             summary=summary,
             visual_context=visual_context,
             template=template,
-            multimodal_enabled=settings.generation.ai_summary_multimodal_enabled,
-            note_visual_mode=settings.generation.note_visual_mode,
+            multimodal_enabled=(
+                settings.generation.ai_summary_multimodal_enabled
+                if multimodal_enabled is None
+                else multimodal_enabled
+            ),
+            note_visual_mode=(
+                settings.generation.note_visual_mode
+                if note_visual_mode is None
+                else note_visual_mode
+            ),
             note_max_images=settings.generation.note_max_images,
             note_image_min_gap_seconds=settings.generation.note_image_min_gap_seconds,
         )
 
-    async def arun_ai_summary(self, **kwargs) -> GeneratedVideoAiNoteDTO:
+    async def arun_ai_summary(
+        self,
+        *,
+        multimodal_enabled: bool | None = None,
+        note_visual_mode: str | None = None,
+        **kwargs,
+    ) -> GeneratedVideoAiNoteDTO:
         generator = self._get_generator()
         settings = load_effective_settings(config_path=self._config_path, root_dir=self._root_dir)
-        return await generator.arun_ai_summary(**kwargs,
-            multimodal_enabled=settings.generation.ai_summary_multimodal_enabled,
-            note_visual_mode=settings.generation.note_visual_mode,
+        return await generator.arun_ai_summary(
+            **kwargs,
+            multimodal_enabled=(
+                settings.generation.ai_summary_multimodal_enabled
+                if multimodal_enabled is None
+                else multimodal_enabled
+            ),
+            note_visual_mode=(
+                settings.generation.note_visual_mode
+                if note_visual_mode is None
+                else note_visual_mode
+            ),
             note_max_images=settings.generation.note_max_images,
-            note_image_min_gap_seconds=settings.generation.note_image_min_gap_seconds)
+            note_image_min_gap_seconds=settings.generation.note_image_min_gap_seconds,
+        )
 
     def _get_generator(self) -> LiteLLMNoteGenerator:
         ensure_settings_file(self._config_path)

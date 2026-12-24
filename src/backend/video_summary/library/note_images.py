@@ -66,8 +66,8 @@ def format_note_image_label(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{second_part:02d}" if hours else f"{minutes:02d}:{second_part:02d}"
 
 
-def materialize_note_frames(*, video_path: Path, output_dir: Path, content: str, frame_extractor) -> None:
-    """为合法时间标记物化可复用帧；失败由调用方日志记录且不破坏正文。"""
+def materialize_note_frames(*, video_path: Path, output_dir: Path, content: str, frame_extractor) -> bool:
+    """为合法时间标记物化可复用帧；无视频轨时返回 ``False`` 以便调用方清理断图标记。"""
     duration = frame_extractor.probe_duration(video_path)
     frames_dir = output_dir / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
@@ -81,4 +81,5 @@ def materialize_note_frames(*, video_path: Path, output_dir: Path, content: str,
         try:
             frame_extractor.extract_frame(video_path, marker.seconds, target)
         except NoVideoFramesError:
-            return
+            return False
+    return True

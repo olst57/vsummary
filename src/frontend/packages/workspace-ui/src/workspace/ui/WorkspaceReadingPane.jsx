@@ -418,7 +418,11 @@ export function WorkspaceReadingPane({
                       aiSummary={aiSummary}
                       loading={aiSummaryLoading}
                       generating={generatingAiSummary || tools?.aiSummary?.status === "running"}
-                      canGenerate={!(selectedVideo?.isLinked === true || selectedVideo?.status === "linked")}
+                      canGenerate={Boolean(
+                        tools?.aiSummary
+                          ? tools.aiSummary.available
+                          : (selectedVideo?.hasTranscript || selectedVideo?.processed),
+                      )}
                       canEdit={host.features?.aiSummaryEditing !== false}
                       canRegenerate={host.features?.sourceRegeneration !== false}
                       onGenerate={onGenerateAiSummary}

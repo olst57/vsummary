@@ -431,6 +431,22 @@ def get_video_ai_summary(series_id: str, video_id: str, container: WorkspaceServ
     return VideoAiSummaryResponse.from_model(summary)
 
 
+@router.get("/api/videos/{series_id}/{video_id}/ai-summary/status")
+def get_video_ai_summary_status(
+    series_id: str,
+    video_id: str,
+    container: WorkspaceServicesDep,
+    job_repository: JobRepositoryDep,
+) -> dict[str, object]:
+    """GET /api/videos/{series_id}/{video_id}/ai-summary/status — 查询最近一次单独 AI 概括任务状态。"""
+    return durable_status(
+        job_repository,
+        workspace_id=container.workspace_id,
+        resource_id=video_id,
+        operations=("generate_video_ai_summary",),
+    )
+
+
 @router.post("/api/videos/{series_id}/{video_id}/ai-summary/generate")
 def generate_video_ai_summary(
     series_id: str,

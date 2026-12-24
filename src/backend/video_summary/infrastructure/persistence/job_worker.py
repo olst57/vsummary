@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -296,7 +297,14 @@ class SqlJobWorker:
             services = self._get_execution_services(claim.workspace_id)
             handler = services.job_operation_handlers.get(claim.operation)
             if handler is not None:
-                deferred = await handler(claim, reporter)
+                try:
+                    params = inspect.signature(handler).parameters
+                    accepts_cancel = "cancellation" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    )
+                except (TypeError, ValueError):
+                    accepts_cancel = False
+                deferred = await (handler(claim, reporter, cancellation=cancellation) if accepts_cancel else handler(claim, reporter))
                 if deferred is False:
                     return
                 detail = "任务已完成"

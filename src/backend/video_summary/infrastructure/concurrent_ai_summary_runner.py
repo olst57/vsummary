@@ -14,6 +14,7 @@ from backend.video_summary.generation.cancellation import GenerationCancellation
 from backend.video_summary.infrastructure.llm.litellm_note_generator import LiteLLMNoteGenerator
 from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor
 from backend.video_summary.infrastructure.visual_frame_pool import build_or_load_visual_frame_pool
+from backend.video_summary.library.constants import AUDIO_SUFFIXES
 from backend.video_summary.library.models import TranscriptSegmentDTO, VideoAiNoteVisualContextDTO, VideoTranscriptDTO, VideoVisualInputFrameDTO
 from backend.video_summary.library.note_images import materialize_note_frames, parse_note_image_markers
 from backend.video_summary.library.usecases.ai_notes import _split_note_title, constrain_ai_note_image_markers
@@ -62,7 +63,11 @@ class ConcurrentAiSummaryRunner:
             if on_progress is not None:
                 on_progress(stage, detail)
 
-        if self._multimodal_enabled:
+        audio_only = video.source_path.suffix.lower() in AUDIO_SUFFIXES
+        effective_multimodal = self._multimodal_enabled and not audio_only
+        effective_note_visual_mode = "off" if audio_only else self._note_visual_mode
+
+        if effective_multimodal:
             report("sample_frames", "正在选取视频画面，供 AI 阅读图片和屏幕内容")
         pool = (
             await asyncio.to_thread(build_or_load_visual_frame_pool,
@@ -73,7 +78,7 @@ class ConcurrentAiSummaryRunner:
                 on_progress=lambda done, total: report("sample_frames", f"正在选取视频画面（{done}/{total}）"),
                 cancellation=cancellation,
             )
-            if self._multimodal_enabled
+            if effective_multimodal
             else None
         )
         image_paths = pool.image_paths if pool is not None else []
@@ -93,7 +98,7 @@ class ConcurrentAiSummaryRunner:
         report(
             "understand_frames" if image_paths else "generate_ai_summary",
             "正在识别画面中的文字和内容，并结合讲话生成概况" if image_paths else
-            "没有可用画面，正在根据讲话内容生成概况" if self._multimodal_enabled else
+            "没有可用画面，正在根据讲话内容生成概况" if effective_multimodal else
             "正在根据讲话内容生成概况",
         )
         generated = await self._generator.arun_ai_summary(
@@ -110,8 +115,8 @@ class ConcurrentAiSummaryRunner:
             summary=None,
             visual_context=context,
             template=template,
-            multimodal_enabled=self._multimodal_enabled,
-            note_visual_mode=self._note_visual_mode,
+            multimodal_enabled=effective_multimodal,
+            note_visual_mode=effective_note_visual_mode,
             note_max_images=self._note_max_images,
             note_image_min_gap_seconds=self._note_image_min_gap_seconds,
         )
@@ -124,7 +129,7 @@ class ConcurrentAiSummaryRunner:
         content = constrain_ai_note_image_markers(
             content,
             duration_seconds=effective_duration,
-            enabled=generated.note_visual_mode == "screenshots",
+            enabled=(not audio_only) and generated.note_visual_mode == "screenshots",
             max_images=generated.note_max_images,
             min_gap_seconds=generated.note_image_min_gap_seconds,
         )
@@ -132,13 +137,21 @@ class ConcurrentAiSummaryRunner:
             raise ValueError("AI 概括正文不能为空。")
         if parse_note_image_markers(content):
             report("note_images", "正在为概况添加视频截图")
-        await asyncio.to_thread(
-            materialize_note_frames,
-            video_path=video.source_path,
-            output_dir=output_dir,
-            content=content,
-            frame_extractor=self._media_processor,
-        )
+            materialized = await asyncio.to_thread(
+                materialize_note_frames,
+                video_path=video.source_path,
+                output_dir=output_dir,
+                content=content,
+                frame_extractor=self._media_processor,
+            )
+            if materialized is False:
+                content = constrain_ai_note_image_markers(
+                    content,
+                    duration_seconds=effective_duration,
+                    enabled=False,
+                    max_images=0,
+                    min_gap_seconds=generated.note_image_min_gap_seconds,
+                )
         now = _utc_now()
         atomic_write_text(
             output_dir / "ai_summary.json",

@@ -5,6 +5,7 @@ import { WorkspaceMarkdownMessage } from "../shared/WorkspaceMarkdownMessage";
 import { WorkspaceStateBlock } from "../shared/WorkspaceStateBlock";
 import { findContentScrollContainer, WorkspaceContentOutline } from "../shared/WorkspaceContentOutline";
 import { buildMarkdownOutline } from "../../model/markdownOutline";
+import { AI_SUMMARY_TEMPLATES } from "../../model/aiSummaryTemplates";
 
 export function WorkspaceAiSummaryView({
   aiSummary,
@@ -12,6 +13,7 @@ export function WorkspaceAiSummaryView({
   generating,
   canGenerate = true,
   canEdit = true,
+  defaultTemplate = "general",
   onGenerate,
   // Hosts that discard the source video after processing (Cloud) cannot rewrite a finished summary.
   canRegenerate = true,
@@ -24,6 +26,7 @@ export function WorkspaceAiSummaryView({
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+  const [template, setTemplate] = useState(defaultTemplate || "general");
   const outline = useMemo(() => buildMarkdownOutline(aiSummary?.content, "ai-summary-outline"), [aiSummary?.content]);
   const [activeOutlineId, setActiveOutlineId] = useState(null);
 
@@ -75,15 +78,38 @@ export function WorkspaceAiSummaryView({
   }
 
   if (!aiSummary) {
+    const blockedByTranscript = !canGenerate && !generating;
     return (
       <WorkspaceStateBlock
-        title="尚未生成 AI 概括"
-        description="生成完整概括，含画面截图与时间点。"
+        title={blockedByTranscript ? "尚未生成转写" : "尚未生成 AI 概括"}
+        description={
+          blockedByTranscript
+            ? "请先完成视频转写或生成，再生成 AI 概括。"
+            : "生成完整概括，含画面截图与时间点。"
+        }
         actionLabel={generating ? "正在生成" : "生成 AI 概括"}
         actionIcon={generating ? <LoaderCircle size={16} className="animate-spin" /> : <FileText size={16} />}
         actionDisabled={generating || !canGenerate}
-        onAction={() => onGenerate?.("general")}
-      />
+        onAction={() => onGenerate?.(template)}
+      >
+        {canGenerate ? (
+          <div className="inline-flex items-center justify-center gap-2 text-xs text-subtle">
+            <label htmlFor="ai-summary-empty-template" className="font-medium">概括风格</label>
+            <select
+              id="ai-summary-empty-template"
+              aria-label="AI 概括风格"
+              value={template}
+              disabled={generating}
+              onChange={(event) => setTemplate(event.target.value)}
+              className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-strong outline-none focus:border-accent disabled:opacity-50"
+            >
+              {AI_SUMMARY_TEMPLATES.map((item) => (
+                <option key={item.id} value={item.id}>{item.label}</option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+      </WorkspaceStateBlock>
     );
   }
 
@@ -92,7 +118,7 @@ export function WorkspaceAiSummaryView({
       {/* The panel header already names the tool; the heading stays for screen readers only. */}
       <div className="-mb-2 flex items-center justify-end gap-3 px-2">
         <h2 className="sr-only">AI 概括</h2>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           {editing ? (
             <>
               <button type="button" onClick={() => setEditing(false)} className="rounded-full border border-line px-3 py-1.5 text-xs font-bold text-subtle hover:bg-muted">取消</button>
@@ -100,8 +126,23 @@ export function WorkspaceAiSummaryView({
             </>
           ) : (
             <>
-              {canEdit&&<button type="button" onClick={startEditing} className="flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-soft" title="编辑 AI 概括"><PencilLine size={15} /></button>}
-              {canRegenerate ? <button type="button" onClick={() => onGenerate?.("general")} disabled={generating || !canGenerate} className="flex h-8 w-8 items-center justify-center rounded-full text-accent hover:bg-accent/10 disabled:opacity-50" title="重新生成 AI 概括">{generating ? <LoaderCircle size={15} className="animate-spin" /> : <RefreshCw size={15} />}</button> : null}
+              {canEdit ? <button type="button" onClick={startEditing} className="flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-soft" title="编辑 AI 概括"><PencilLine size={15} /></button> : null}
+              {canRegenerate ? (
+                <>
+                  <select
+                    aria-label="AI 概括风格"
+                    value={template}
+                    disabled={generating || !canGenerate}
+                    onChange={(event) => setTemplate(event.target.value)}
+                    className="h-8 rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-strong outline-none focus:border-accent disabled:opacity-50"
+                  >
+                    {AI_SUMMARY_TEMPLATES.map((item) => (
+                      <option key={item.id} value={item.id}>{item.label}</option>
+                    ))}
+                  </select>
+                  <button type="button" onClick={() => onGenerate?.(template)} disabled={generating || !canGenerate} className="flex h-8 w-8 items-center justify-center rounded-full text-accent hover:bg-accent/10 disabled:opacity-50" title="重新生成 AI 概括">{generating ? <LoaderCircle size={15} className="animate-spin" /> : <RefreshCw size={15} />}</button>
+                </>
+              ) : null}
             </>
           )}
         </div>
