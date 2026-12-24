@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { WorkspaceSettingsPanel } from "../../src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel";
 import { normalizeUiSettings } from "../../src/frontend/src/local-features/workspace/model/localUiNormalizer";
@@ -247,12 +247,17 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
     expect(rerankRow.className).not.toContain("2xl:flex-row");
   });
 
-  it("exposes study_plan in SummaryTab and keyless local providers in LlmSection", () => {
+  it("exposes study_plan and generationReasoningEffort in SummaryTab and keyless local providers in LlmSection", () => {
     renderPanel({ initialTab: "summary" });
     const studyPlanBtn = screen.getByRole("button", { name: "学习计划" });
     expect(studyPlanBtn).toBeInTheDocument();
     fireEvent.click(studyPlanBtn);
     expect(studyPlanBtn).toHaveAttribute("aria-pressed", "true");
+
+    const genEffortGroup = screen.getByRole("group", { name: "内容生成思考强度" });
+    expect(within(genEffortGroup).getByRole("button", { name: "跟随全局" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(genEffortGroup).getByRole("button", { name: "无" }));
+    expect(within(genEffortGroup).getByRole("button", { name: "无" })).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(screen.getByRole("tab", { name: "模型与服务" }));
     const providerTrigger = screen.getByRole("button", { name: "模型协议" });

@@ -203,6 +203,7 @@ class WorkspaceSettingsResponse(BaseModel):
     chaoxing_request_delay_seconds: float = 0.2
     chaoxing_init_course_delay_seconds: float = 0.3
     output_language: Literal["auto", "zh", "en"] = "auto"
+    generation_reasoning_effort: Literal["follow", "none", "low", "medium", "high"] = "follow"
     runtime_capabilities: RuntimeCapabilitiesResponse
 
 
@@ -280,6 +281,7 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
     chaoxing_init_course_delay_seconds: float = 0.3
     # Omitted by older clients; `None` keeps the saved value.
     output_language: Literal["auto", "zh", "en"] | None = None
+    generation_reasoning_effort: Literal["follow", "none", "low", "medium", "high"] | None = None
 
 
 class ProviderSettingsResponse(BaseModel):

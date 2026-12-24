@@ -95,3 +95,132 @@ def test_faster_whisper_transcriber_is_reused_across_unrelated_settings_changes(
     assert third.transcriber is not first.transcriber
     assert len(created) == 2
     runtime_module._clear_transcriber_cache()
+
+
+def test_generation_reasoning_effort_inherits_or_overrides_agent_context(tmp_path: Path) -> None:
+    from backend.video_summary.infrastructure.config.settings import (
+        replace_generation_reasoning_effort,
+        save_settings,
+    )
+    from backend.video_summary.infrastructure.video_summary_runtime import build_litellm_completion_gateway
+
+    config_path = tmp_path / "settings.toml"
+    base = load_settings(Path("config/settings.toml.example"), tmp_path)
+    base = replace(
+        base,
+        openai=replace(base.openai, provider="openai", model="test", base_url="http://127.0.0.1:1", api_key="test"),
+        agent_context=replace(base.agent_context, reasoning_effort="high"),
+    )
+
+    # 未配置 generation.reasoning_effort 时继承 agent_context.reasoning_effort
+    assert base.generation.reasoning_effort is None
+    inherited_gateway = build_litellm_completion_gateway(base)
+    assert inherited_gateway._reasoning_effort == "high"
+
+    # 显式配置 generation.reasoning_effort = "none" 时覆盖生成管线，且不影响 agent_context
+    overridden = replace_generation_reasoning_effort(base, "none")
+    assert overridden.generation.reasoning_effort == "none"
+    assert overridden.agent_context.reasoning_effort == "high"
+    save_settings(config_path, overridden)
+    reloaded = load_settings(config_path, tmp_path)
+    assert reloaded.generation.reasoning_effort == "none"
+    assert reloaded.agent_context.reasoning_effort == "high"
+
+    reloaded_with_key = replace(reloaded, openai=base.openai)
+    overridden_gateway = build_litellm_completion_gateway(reloaded_with_key)
+    assert overridden_gateway._reasoning_effort == "none"
+
+    # 切回 "follow" 后清除独立覆盖，落盘不再写入 [generation].reasoning_effort
+    following = replace_generation_reasoning_effort(overridden, "follow")
+    assert following.generation.reasoning_effort is None
+    save_settings(config_path, following)
+    rendered = config_path.read_text(encoding="utf-8")
+    generation_section = rendered.split("[generation]", 1)[1].split("[web_search]", 1)[0]
+    assert "reasoning_effort" not in generation_section
+
+
+def test_connection_probe_uses_explicit_none_reasoning_effort(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.video_summary.infrastructure.config import settings_service as settings_service_module
+    from backend.video_summary.infrastructure.config.settings_service import SettingsService
+
+    captured: list[dict[str, object]] = []
+
+    class FakeGateway:
+        def __init__(self, **kwargs: object) -> None:
+            captured.append(dict(kwargs))
+
+        def test_connection(self) -> str:
+            return "ok"
+
+    monkeypatch.setattr(settings_service_module, "LiteLLMCompletionGateway", FakeGateway)
+    service = SettingsService(
+        config_path=tmp_path / "config" / "settings.toml",
+        root_dir=tmp_path,
+        faster_whisper_model_manager=object(),  # type: ignore[arg-type]
+    )
+    result = service.test_provider_settings(
+        llm_provider="openai",
+        openai_base_url="http://127.0.0.1:3425/v1",
+        openai_model="group/hy4-flash",
+        openai_api_key="sk-test",
+        hf_endpoint="",
+    )
+
+    assert result == "ok"
+    assert len(captured) == 1
+    assert captured[0]["reasoning_effort"] == "none"
+
+
+def test_settings_service_persists_and_validates_generation_reasoning_effort(tmp_path: Path) -> None:
+    import shutil
+    from backend.video_summary.infrastructure.config.settings_service import SettingsService, SettingsValidationError
+
+    class _StubAsrManager:
+        def is_supported(self, _name: str) -> bool:
+            return True
+
+    config_path = tmp_path / "config" / "settings.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path("config/settings.toml.example"), config_path)
+    service = SettingsService(
+        config_path=config_path,
+        root_dir=tmp_path,
+        faster_whisper_model_manager=_StubAsrManager(),  # type: ignore[arg-type]
+    )
+    initial = service.get_workspace_settings()
+    assert initial.generation_reasoning_effort == "follow"
+
+    common = dict(
+        theme=initial.theme,
+        show_takeaways=initial.show_takeaways,
+        transcript_enhancement_enabled=initial.transcript_enhancement_enabled,
+        asr_provider="aliyun_bailian",
+        asr_model_quality=initial.asr_model_quality,
+        transcription_mode=initial.transcription_mode,
+        rag_embedding_device="cpu",
+        rag_max_hits=initial.rag_max_hits,
+        rag_rerank_enabled=False,
+        window_tokens=initial.window_tokens,
+        answer_detail_level=initial.answer_detail_level,
+        reasoning_effort="high",
+        video_generation_concurrency=initial.video_generation_concurrency,
+        web_search_enabled=initial.web_search_enabled,
+    )
+    updated = service.update_workspace_settings(**common, generation_reasoning_effort="none")
+    assert updated.reasoning_effort == "high"
+    assert updated.generation_reasoning_effort == "none"
+    assert service.get_workspace_settings().generation_reasoning_effort == "none"
+
+    # 旧客户端省略该字段（None）时保持已保存值不丢失
+    preserved = service.update_workspace_settings(**common, generation_reasoning_effort=None)
+    assert preserved.generation_reasoning_effort == "none"
+
+    # 切回 follow 后恢复继承全局
+    followed = service.update_workspace_settings(**common, generation_reasoning_effort="follow")
+    assert followed.generation_reasoning_effort == "follow"
+
+    with pytest.raises(SettingsValidationError, match="generation_reasoning_effort"):
+        service.update_workspace_settings(**common, generation_reasoning_effort="minimal")

@@ -169,6 +169,9 @@ export function normalizeUiSettings(value) {
       record.reasoningEffort === "low" || record.reasoningEffort === "medium" || record.reasoningEffort === "high"
         ? record.reasoningEffort
         : "none",
+    generationReasoningEffort: ["follow", "none", "low", "medium", "high"].includes(record.generationReasoningEffort)
+      ? record.generationReasoningEffort
+      : "follow",
     talkCustomPrompt: typeof record.talkCustomPrompt === "string" ? record.talkCustomPrompt : "",
     videoGenerationConcurrency:
       typeof record.videoGenerationConcurrency === "number"

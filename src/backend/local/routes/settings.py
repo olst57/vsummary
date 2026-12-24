@@ -157,6 +157,7 @@ def _to_workspace_settings_response(settings) -> WorkspaceSettingsResponse:
         chaoxing_request_delay_seconds=settings.chaoxing_request_delay_seconds,
         chaoxing_init_course_delay_seconds=settings.chaoxing_init_course_delay_seconds,
         output_language=settings.output_language,
+        generation_reasoning_effort=getattr(settings, "generation_reasoning_effort", "follow"),
         runtime_capabilities=RuntimeCapabilitiesResponse(
             platform=capabilities.platform,
             accelerator=capabilities.accelerator,
@@ -297,6 +298,7 @@ async def update_workspace_settings(
                 chaoxing_request_delay_seconds=request.chaoxing_request_delay_seconds,
                 chaoxing_init_course_delay_seconds=request.chaoxing_init_course_delay_seconds,
                 output_language=request.output_language,
+                generation_reasoning_effort=request.generation_reasoning_effort,
             )
             services.invalidate_agent_graph_service()
             services.invalidate_agent_workspace_indexes()

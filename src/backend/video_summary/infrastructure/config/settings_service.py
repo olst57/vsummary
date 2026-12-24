@@ -55,6 +55,7 @@ from backend.video_summary.infrastructure.config.settings import (
     replace_chapter_visual_settings,
     replace_downstream_visual_settings,
     replace_auto_generate_artifacts,
+    replace_generation_reasoning_effort,
     replace_output_language,
     replace_video_generation_concurrency,
     replace_web_search_enabled,
@@ -150,6 +151,7 @@ class WorkspaceSettings:
     chaoxing_request_delay_seconds: float
     chaoxing_init_course_delay_seconds: float
     output_language: str = "auto"
+    generation_reasoning_effort: str = "follow"
     rag_embedding_provider: str = "fastembed"
     rag_embedding_endpoint: str = ""
     rag_embedding_model: str = "BAAI/bge-small-zh-v1.5"
@@ -206,6 +208,7 @@ class SettingsServicePort(Protocol):
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
         output_language: str | None = None,
+        generation_reasoning_effort: str | None = None,
         rag_embedding_provider: str | None = None,
         rag_embedding_endpoint: str | None = None,
         rag_embedding_model: str | None = None,
@@ -392,6 +395,7 @@ class SettingsService:
             chaoxing_request_delay_seconds=settings.external_import.chaoxing.request_delay_seconds,
             chaoxing_init_course_delay_seconds=settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=settings.generation.output_language,
+            generation_reasoning_effort=settings.generation.reasoning_effort or "follow",
             rag_embedding_provider=settings.agent_retrieval.embedding_provider,
             rag_embedding_endpoint=settings.agent_retrieval.embedding_endpoint,
             rag_embedding_model=settings.agent_retrieval.embedding_model,
@@ -437,6 +441,7 @@ class SettingsService:
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
         output_language: str | None = None,
+        generation_reasoning_effort: str | None = None,
         rag_embedding_provider: str | None = None,
         rag_embedding_endpoint: str | None = None,
         rag_embedding_model: str | None = None,
@@ -551,6 +556,10 @@ class SettingsService:
             raise SettingsValidationError("auto_generate_artifacts 含不支持的自动生成项。")
         if output_language is not None and output_language not in VALID_OUTPUT_LANGUAGES:
             raise SettingsValidationError("output_language 必须是 auto、zh 或 en。")
+        if generation_reasoning_effort is not None and generation_reasoning_effort not in (
+            VALID_REASONING_EFFORTS | {"follow"}
+        ):
+            raise SettingsValidationError("generation_reasoning_effort 必须是 follow、none、low、medium 或 high。")
         if chaoxing_request_delay_seconds < 0:
             raise SettingsValidationError("chaoxing_request_delay_seconds 必须是大于等于 0 的数字。")
         if chaoxing_init_course_delay_seconds < 0:
@@ -689,6 +698,8 @@ class SettingsService:
             next_settings = replace_auto_generate_artifacts(next_settings, list(auto_generate_artifacts))
             if output_language is not None:
                 next_settings = replace_output_language(next_settings, output_language)
+            if generation_reasoning_effort is not None:
+                next_settings = replace_generation_reasoning_effort(next_settings, generation_reasoning_effort)
             next_settings = replace_web_search_enabled(next_settings, web_search_enabled)
             next_settings = replace_chaoxing_import_settings(
                 next_settings,
@@ -754,6 +765,7 @@ class SettingsService:
             chaoxing_request_delay_seconds=next_settings.external_import.chaoxing.request_delay_seconds,
             chaoxing_init_course_delay_seconds=next_settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=next_settings.generation.output_language,
+            generation_reasoning_effort=next_settings.generation.reasoning_effort or "follow",
             rag_embedding_provider=next_settings.agent_retrieval.embedding_provider,
             rag_embedding_endpoint=next_settings.agent_retrieval.embedding_endpoint,
             rag_embedding_model=next_settings.agent_retrieval.embedding_model,
@@ -1034,7 +1046,7 @@ class SettingsService:
             base_url=provider_settings.openai_base_url,
             model=provider_settings.openai_model,
             api_key=self._resolve_openai_api_key(openai_api_key),
-            reasoning_effort=load_settings(self._config_path, self._root_dir).agent_context.reasoning_effort,
+            reasoning_effort="none",
         )
         try:
             response = gateway.test_connection()

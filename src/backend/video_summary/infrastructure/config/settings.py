@@ -359,6 +359,8 @@ class GenerationConcurrencySettings:
     summary_temperature: float = DEFAULT_SUMMARY_TEMPERATURE
     # Language of generated artifacts: `auto` (follow the video) / `zh` / `en`.
     output_language: str = DEFAULT_OUTPUT_LANGUAGE
+    # Optional reasoning_effort override for generation pipelines; `None` inherits `agent_context.reasoning_effort`.
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -695,6 +697,10 @@ def load_settings(config_path: Path, root_dir: Path) -> AppSettings:
             default=DEFAULT_OUTPUT_LANGUAGE,
             allowed=set(VALID_OUTPUT_LANGUAGES),
             field_name="generation.output_language",
+        ),
+        reasoning_effort=_normalize_optional_reasoning_effort(
+            generation_payload.get("reasoning_effort"),
+            field_name="generation.reasoning_effort",
         ),
     )
     if generation_settings.max_visual_input_images > MAX_VISUAL_INPUT_IMAGES_LIMIT:
@@ -1172,6 +1178,28 @@ def replace_output_language(settings: AppSettings, output_language: str) -> AppS
     return replace(settings, generation=replace(settings.generation, output_language=normalized))
 
 
+def replace_generation_reasoning_effort(settings: AppSettings, reasoning_effort: str | None) -> AppSettings:
+    """派生替换生成管线的独立思考深度（`None`/`""`/`"follow"` 表示继承对话思考深度）。"""
+    normalized = _normalize_optional_reasoning_effort(
+        reasoning_effort,
+        field_name="generation.reasoning_effort",
+    )
+    return replace(settings, generation=replace(settings.generation, reasoning_effort=normalized))
+
+
+def _normalize_optional_reasoning_effort(value: object, *, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} 必须是字符串。")
+    normalized = value.strip().lower()
+    if not normalized or normalized == "follow":
+        return None
+    if normalized not in VALID_REASONING_EFFORTS:
+        raise ValueError(f"Unsupported {field_name}: {value!r}")
+    return normalized
+
+
 def replace_auto_generate_artifacts(settings: AppSettings, artifacts: object) -> AppSettings:
     """派生替换 AI 概况完成后自动生成的制品集合。"""
     return replace(
@@ -1428,6 +1456,7 @@ def _render_settings_toml(settings: AppSettings) -> str:
         f"note_image_min_gap_seconds = {settings.generation.note_image_min_gap_seconds}",
         f"auto_generate_artifacts = {_toml_string_list(settings.generation.auto_generate_artifacts)}",
         f'output_language = "{settings.generation.output_language}"',
+        *([f'reasoning_effort = "{settings.generation.reasoning_effort}"'] if settings.generation.reasoning_effort is not None else []),
         "",
         "[web_search]",
         f"enabled = {_toml_bool(settings.web_search.enabled)}",

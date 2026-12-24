@@ -10,6 +10,7 @@ import {
   AUTO_GENERATE_OPTIONS,
   buildVisualInputOptions,
   CHAPTER_VISUAL_OPTIONS,
+  GENERATION_REASONING_EFFORT_OPTIONS,
   NOTE_VISUAL_OPTIONS,
   OUTPUT_LANGUAGE_OPTIONS,
 } from "./settingsConfig";
@@ -30,6 +31,18 @@ export function SummaryTab({ ui, onChangeSetting }) {
           ariaLabel="输出语言"
           options={OUTPUT_LANGUAGE_OPTIONS}
           onChange={(nextValue) => onChangeSetting("outputLanguage", nextValue)}
+        />
+      </WorkspaceSettingRow>
+
+      <WorkspaceSettingRow
+        title="内容生成思考强度"
+        description="独立控制视频总结、AI 概括、导图、知识卡片与学习计划的思考深度。默认跟随全局思考强度；设为「无」可大幅提速并降低 token 消耗。"
+      >
+        <WorkspaceSegmentedControl
+          value={ui.generationReasoningEffort}
+          ariaLabel="内容生成思考强度"
+          options={GENERATION_REASONING_EFFORT_OPTIONS}
+          onChange={(nextValue) => onChangeSetting("generationReasoningEffort", nextValue)}
         />
       </WorkspaceSettingRow>
 

@@ -224,6 +224,14 @@ export const REASONING_EFFORT_OPTIONS = [
   { id: "high", label: "高" },
 ];
 
+export const GENERATION_REASONING_EFFORT_OPTIONS = [
+  { id: "follow", label: "跟随全局" },
+  { id: "none", label: "无" },
+  { id: "low", label: "低" },
+  { id: "medium", label: "中" },
+  { id: "high", label: "高" },
+];
+
 export const PROVIDER_OPTIONS = [
   { id: "openai", label: "openai", group: "官方", description: "OpenAI 官方 API；大多数中转站也兼容" },
   { id: "anthropic", label: "anthropic", group: "官方", description: "Anthropic Claude 官方 API" },

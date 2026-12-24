@@ -382,7 +382,7 @@ export function LlmSection({
       <SectionLabel className="pt-2">推理与能力</SectionLabel>
       <WorkspaceSettingRow
         title="思考强度"
-        description="控制模型的思考深度（设为「高」会显著拉长 AI 概括与导图生成耗时，日常建议「无」或「低」）。"
+        description="控制对话与默认内容生成的思考深度（也可在「总结与生成」中为生成任务单独覆盖；日常建议「无」或「低」）。"
       >
         <WorkspaceSegmentedControl
           value={ui.reasoningEffort}

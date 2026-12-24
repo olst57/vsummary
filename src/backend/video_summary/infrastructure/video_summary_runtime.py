@@ -173,17 +173,22 @@ def build_litellm_completion_gateway(
     usage_recorder: LlmUsageRecorder | None = None,
     usage_category: LlmUsageCategory | None = None,
 ) -> LiteLLMCompletionGateway:
-    """根据 settings 构建 `LiteLLMCompletionGateway`。
+    """根据 settings 构建生成管线使用的 `LiteLLMCompletionGateway`。
 
-    `reasoning_effort` 取自 `settings.agent_context.reasoning_effort`，便于把
-    Agent 层的"是否启用深度思考"与总结流程保持一致。
+    优先读取 `settings.generation.reasoning_effort`；未显式配置（`None`）时
+    向后兼容地继承 `settings.agent_context.reasoning_effort`。
     """
+    effective_reasoning_effort = (
+        settings.generation.reasoning_effort
+        if settings.generation.reasoning_effort is not None
+        else settings.agent_context.reasoning_effort
+    )
     return LiteLLMCompletionGateway(
         provider=settings.openai.provider,
         model=settings.openai.model,
         base_url=settings.openai.base_url,
         api_key=settings.openai.api_key,
-        reasoning_effort=settings.agent_context.reasoning_effort,
+        reasoning_effort=effective_reasoning_effort,
         usage_recorder=usage_recorder,
         usage_category=usage_category,
         output_language=settings.generation.output_language,
