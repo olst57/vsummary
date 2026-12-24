@@ -65,6 +65,7 @@ _MALFORMED_CITATION_MARKER_RE = re.compile(
 )
 _SEGMENT_INDEX_TOKEN_RE = re.compile(r"^S(\d+)$", re.IGNORECASE)
 _MARKER_TOKEN_SPLIT_RE = re.compile(r"[\[\],，;；、\s]+")
+_PREEXISTING_NUMERIC_BRACKET_RE = re.compile(r"\[(\d+)\](?!\()")
 
 
 class LiteLLMNoteGenerator:
@@ -564,6 +565,44 @@ def _parse_visual_evidence_block(
     return evidence
 
 
+def _select_evenly_spaced_indices(total: int, limit: int) -> set[int]:
+    """当去重后的有效引用超过上限时，在全文跨度内均匀采样保留，避免全部挤在开头章节。"""
+    if total <= limit:
+        return set(range(total))
+    if limit <= 1:
+        return {0}
+    return {round(i * (total - 1) / (limit - 1)) for i in range(limit)}
+
+
+def _pick_strip_sentinel(text: str) -> str:
+    for candidate in ("\x00", "\ue01f", "\ue020", "\ue021"):
+        if candidate not in text:
+            return candidate
+    return "\ue022"
+
+
+def _cleanup_stripped_marker_whitespace(segment: str, sentinel: str) -> str:
+    if sentinel not in segment:
+        return segment
+    escaped = re.escape(sentinel)
+    # 1. 若某整行原本只有被剥离的标记与空白，整行移除避免残留空空格行
+    cleaned, removed_lines = re.subn(
+        rf"(?m)^[ \t]*{escaped}(?:[ \t]*{escaped})*[ \t]*\n?",
+        "",
+        segment,
+    )
+    # 2. 若行内剥离标记前有空白且其后紧跟空白、行尾或标点，一并收拢多余空格
+    cleaned = re.sub(
+        rf"[ \t]+{escaped}+(?=[ \t]|$|[\r\n,，.。;；:：!！?？、）\)\]])",
+        "",
+        cleaned,
+    )
+    cleaned = cleaned.replace(sentinel, "")
+    if removed_lines:
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned
+
+
 def _resolve_inline_citations(
     *,
     markdown: str,
@@ -571,32 +610,29 @@ def _resolve_inline_citations(
     transcript: VideoTranscriptDTO,
     visual_evidence: list[AiSummaryVisualEvidenceDTO],
 ) -> tuple[str, list[CitationReference]]:
-    source_to_id: dict[tuple[str, object], int] = {}
-    citations: list[CitationReference] = []
+    segments_split = list(_iter_non_code_segments(markdown))
 
-    def _assign_citation_id(
-        source_key: tuple[str, object],
-        factory,
-    ) -> int | None:
-        existing = source_to_id.get(source_key)
-        if existing is not None:
-            return existing
-        if len(citations) >= _MAX_AI_SUMMARY_CITATIONS:
-            return None
-        next_id = len(citations) + 1
-        source_to_id[source_key] = next_id
-        citations.append(factory(str(next_id)))
-        return next_id
+    # 0. 扫描正文（代码外）已存在的裸数字角标（如模型违抗指令手写的 [1] 或未加反引号的 a[1]），
+    #    自动编号时跳过这些编号，避免与正文原有数字方括号冲突。
+    reserved_ids: set[int] = set()
+    for is_code, seg_text in segments_split:
+        if is_code:
+            continue
+        for m in _PREEXISTING_NUMERIC_BRACKET_RE.finditer(seg_text):
+            try:
+                reserved_ids.add(int(m.group(1)))
+            except ValueError:
+                continue
 
-    def _resolve_transcript_token(token: str) -> int | None:
+    def _lookup_transcript_source(token: str):
         idx_match = _SEGMENT_INDEX_TOKEN_RE.match(token)
         if idx_match:
             one_based = int(idx_match.group(1))
             if 1 <= one_based <= len(indexed_segments):
                 segment = indexed_segments[one_based - 1]
-                return _assign_citation_id(
+                return (
                     ("transcript", one_based - 1),
-                    lambda cid: _build_transcript_citation_ref(cid, transcript, segment),
+                    lambda cid, seg=segment: _build_transcript_citation_ref(cid, transcript, seg),
                 )
             return None
         try:
@@ -607,22 +643,21 @@ def _resolve_inline_citations(
         if segment is None:
             return None
         seg_key = (round(segment.start_seconds, 3), round(segment.end_seconds, 3))
-        # 与行号索引对齐去重：若同一段在 indexed_segments 中存在，复用其索引键
         for idx, candidate in enumerate(indexed_segments):
             if candidate is segment or (
                 round(candidate.start_seconds, 3),
                 round(candidate.end_seconds, 3),
             ) == seg_key:
-                return _assign_citation_id(
+                return (
                     ("transcript", idx),
-                    lambda cid: _build_transcript_citation_ref(cid, transcript, candidate),
+                    lambda cid, cand=candidate: _build_transcript_citation_ref(cid, transcript, cand),
                 )
-        return _assign_citation_id(
+        return (
             ("transcript_ts", seg_key),
-            lambda cid: _build_transcript_citation_ref(cid, transcript, segment),
+            lambda cid, seg=segment: _build_transcript_citation_ref(cid, transcript, seg),
         )
 
-    def _resolve_visual_token(token: str) -> int | None:
+    def _lookup_visual_source(token: str):
         if not visual_evidence:
             return None
         try:
@@ -632,33 +667,81 @@ def _resolve_inline_citations(
         evidence = _resolve_visual_evidence(seconds, visual_evidence)
         if evidence is None:
             return None
-        return _assign_citation_id(
+        return (
             ("visual", evidence.timestamp_seconds),
-            lambda cid: _build_visual_citation_ref(cid, transcript, evidence),
+            lambda cid, ev=evidence: _build_visual_citation_ref(cid, transcript, ev),
         )
+
+    # 1. 第一遍：按正文出现顺序收集所有去重后的有效引用源
+    discovered_keys: list[tuple[str, object]] = []
+    discovered_factories: dict[tuple[str, object], Any] = {}
+    for is_code, seg_text in segments_split:
+        if is_code:
+            continue
+        for match in _INLINE_CITATION_MARKER_RE.finditer(seg_text):
+            kind = match.group(1).upper()
+            payload = match.group(2).strip()
+            if not payload:
+                continue
+            for token in _MARKER_TOKEN_SPLIT_RE.split(payload):
+                if not token:
+                    continue
+                resolved = (
+                    _lookup_visual_source(token) if kind == "VREF" else _lookup_transcript_source(token)
+                )
+                if resolved is None:
+                    continue
+                source_key, factory = resolved
+                if source_key not in discovered_factories:
+                    discovered_keys.append(source_key)
+                    discovered_factories[source_key] = factory
+
+    # 2. 若有效引用数超过上限 20，均匀采样覆盖全片跨度并按出现顺序分配不冲突的编号
+    selected_indices = _select_evenly_spaced_indices(len(discovered_keys), _MAX_AI_SUMMARY_CITATIONS)
+    source_to_id: dict[tuple[str, object], int] = {}
+    citations: list[CitationReference] = []
+    next_id = 1
+    for idx, source_key in enumerate(discovered_keys):
+        if idx not in selected_indices:
+            continue
+        while next_id in reserved_ids:
+            next_id += 1
+        source_to_id[source_key] = next_id
+        citations.append(discovered_factories[source_key](str(next_id)))
+        next_id += 1
+
+    # 3. 第二遍：回写 [id] 并使用哨兵精准清理被剥离标记残留的空白与空行
+    sentinel = _pick_strip_sentinel(markdown)
 
     def _replace_marker(match: re.Match[str]) -> str:
         kind = match.group(1).upper()
         payload = match.group(2).strip()
         if not payload:
-            return ""
+            return sentinel
         tokens = [token for token in _MARKER_TOKEN_SPLIT_RE.split(payload) if token]
         emitted_ids: list[int] = []
         for token in tokens:
-            cid = _resolve_visual_token(token) if kind == "VREF" else _resolve_transcript_token(token)
+            resolved = (
+                _lookup_visual_source(token) if kind == "VREF" else _lookup_transcript_source(token)
+            )
+            if resolved is None:
+                continue
+            cid = source_to_id.get(resolved[0])
             if cid is not None and cid not in emitted_ids:
                 emitted_ids.append(cid)
+        if not emitted_ids:
+            return sentinel
         return "".join(f"[{cid}]" for cid in emitted_ids)
 
     parts: list[str] = []
-    for is_code, segment in _iter_non_code_segments(markdown):
+    for is_code, seg_text in segments_split:
         if is_code:
-            parts.append(segment)
+            parts.append(seg_text)
             continue
-        replaced = _INLINE_CITATION_MARKER_RE.sub(_replace_marker, segment)
+        replaced = _INLINE_CITATION_MARKER_RE.sub(_replace_marker, seg_text)
         # 兜底清理任何残留或半闭合的 [[REF... / [[VREF... 原始标签，绝不泄漏到前端
-        cleaned = _MALFORMED_CITATION_MARKER_RE.sub("", replaced)
-        parts.append(cleaned)
+        marked = _MALFORMED_CITATION_MARKER_RE.sub(sentinel, replaced)
+        parts.append(_cleanup_stripped_marker_whitespace(marked, sentinel))
     return "".join(parts), citations
 
 

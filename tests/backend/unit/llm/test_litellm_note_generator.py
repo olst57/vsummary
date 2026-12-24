@@ -94,6 +94,8 @@ def test_caps_unique_citations_at_20_and_strips_overflow_markers_cleanly() -> No
     lines = ["# 长视频概括", "", "## 1. 要点汇总", ""]
     for i in range(1, 26):
         lines.append(f"- 要点 {i} [[REF:S{i}]]")
+    # 独立一整行仅含超限或无效标记，剥离后不能留下纯空格行
+    lines.extend(["", "[[REF:S2]] [[REF:S999]]", "", "## 2. 结语", "", "总结完毕。"])
 
     note = parse_markdown_ai_summary(
         raw_text="\n".join(lines),
@@ -109,9 +111,15 @@ def test_caps_unique_citations_at_20_and_strips_overflow_markers_cleanly() -> No
     assert len(note.citations) == 20
     assert [c.id for c in note.citations] == [str(i) for i in range(1, 21)]
     assert "[[REF:" not in note.content
-    assert "- 要点 20 [20]" in note.content
-    assert "- 要点 21 " in note.content or "- 要点 21" in note.content
+    # 均匀采样覆盖全片首尾（S1 与 S25 均被保留）
+    assert note.citations[0].slots[0].start_seconds == 0.0
+    assert note.citations[-1].slots[0].start_seconds == 120.0
+    assert "- 要点 1 [1]" in note.content
+    assert "- 要点 25 [20]" in note.content
     assert "[21]" not in note.content
+    # 被剥离标记不留纯空格行或尾随空格
+    assert all(not (ln and not ln.strip()) for ln in note.content.splitlines())
+    assert all(not ln.endswith(" ") for ln in note.content.splitlines())
 
 
 def test_multimodal_visual_evidence_normalized_before_vref_and_unmatched_vref_stripped() -> None:
@@ -140,7 +148,7 @@ def test_multimodal_visual_evidence_normalized_before_vref_and_unmatched_vref_st
     assert "<!-- visual_evidence -->" not in note.content
     assert "[[VREF:" not in note.content
     assert "[[REF:" not in note.content
-    assert "转写提到 FFmpeg [1]，画面展示了架构图 [2]，伪造画面引用  必须被静默剥离。" in note.content
+    assert "转写提到 FFmpeg [1]，画面展示了架构图 [2]，伪造画面引用 必须被静默剥离。" in note.content
     assert len(note.visual_evidence) == 1
     assert note.visual_evidence[0].timestamp_seconds == 51.443
     assert note.visual_evidence[0].text == "屏幕展示了 FFmpeg 编解码管线架构图"
@@ -496,3 +504,270 @@ def test_multimodal_prompt_includes_vref_and_visual_evidence_instructions(tmp_pa
     assert len(note.visual_evidence) == 1
     assert note.visual_evidence[0].timestamp_seconds == 51.443
     assert [(c.id, c.source_type) for c in note.citations] == [("1", "transcript"), ("2", "visual")]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("image_seconds", [[], [5, 7, 20, 35]])
+def test_accepts_sparse_images_without_retry_and_preserves_image_limits(
+    asynchronous: bool,
+    image_seconds: list[int],
+) -> None:
+    calls: list[dict] = []
+    markers = "\n\n".join(f"[[IMG:{sec}.0]]" for sec in image_seconds)
+    markdown_response = f"# 稀缺配图测试\n\n## 1. 正文\n\n核心内容 [[REF:S1]]。\n\n{markers}\n"
+
+    def fake_sync(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": markdown_response}, "finish_reason": "stop"}]}
+
+    async def fake_async(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": markdown_response}, "finish_reason": "stop"}]}
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="sparse-img-model",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_sync,
+        acompletion_fn=fake_async,
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=_sample_transcript(),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="screenshots",
+        note_max_images=2,
+        note_image_min_gap_seconds=5.0,
+    )
+
+    note = (
+        asyncio.run(generator.arun_ai_summary(**arguments))
+        if asynchronous
+        else generator.run_ai_summary(**arguments)
+    )
+
+    assert len(calls) == 1
+    parsed_seconds = [m.seconds for m in parse_note_image_markers(note.content)]
+    if not image_seconds:
+        assert parsed_seconds == []
+    else:
+        # 5.0 保留，7.0 因间距 < 5.0 丢弃，20.0 保留，35.0 因 max_images=2 丢弃
+        assert parsed_seconds == [5.0, 20.0]
+
+
+def test_audio_only_off_mode_strips_leaked_img_and_vref_markers() -> None:
+    markdown_response = (
+        "# 纯音频播客笔记\n\n"
+        "## 1. 要点\n\n"
+        "主持人提到 FFmpeg [[REF:S1]]，模型误吐视觉引用 [[VREF:12.5]]。\n\n"
+        "[[IMG:10.0]]\n\n"
+        "<!-- visual_evidence -->\n"
+        "- [12.5] 幻觉画面\n"
+    )
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="audio-only-model",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=lambda **_kw: {"choices": [{"message": {"content": markdown_response}, "finish_reason": "stop"}]},
+        acompletion_fn=lambda **_kw: None,  # type: ignore[arg-type]
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    note = generator.run_ai_summary(
+        transcript=_sample_transcript(),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    assert "[[IMG:" not in note.content
+    assert "[[VREF:" not in note.content
+    assert "<!-- visual_evidence -->" not in note.content
+    assert note.visual_evidence == ()
+    assert [c.id for c in note.citations] == ["1"]
+
+
+def test_accepts_rounded_and_in_segment_transcript_citation_timestamps() -> None:
+    transcript = _sample_transcript()
+    raw = (
+        "# 时间戳回退测试\n\n"
+        "## 1. 细节\n\n"
+        "段内时间 [[REF:15.0]]，取整容差 [[REF:9.2]]，分秒格式 [[REF:00:25]]，超容差 [[REF:99.0]]。\n"
+    )
+
+    note = parse_markdown_ai_summary(
+        raw_text=raw,
+        indexed_segments=transcript.segments,
+        transcript=transcript,
+        allowed_timestamps=(),
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    assert "[[REF:" not in note.content
+    assert [c.slots[0].start_seconds for c in note.citations] == [10.0, 25.0]
+    assert "段内时间 [1]，取整容差 [1]，分秒格式 [2]，超容差。" in note.content
+
+
+def test_preserves_arrays_years_markdown_links_and_avoids_manual_bracket_collision() -> None:
+    transcript = _sample_transcript()
+    raw = (
+        "# 对抗语法边界\n\n"
+        "## 1. 混合语法\n\n"
+        "数组索引 a[0] 与 `arr[1]`、年份 [2024]、链接 [官方文档](https://example.com) 和 [1](https://example.org/doc) 保持原样。\n"
+        "即便模型违抗指令手写了 [1]，后续自动引用 [[REF:S1]] 与 [[REF:S2]] 也绝不抢占 1 号槽位。\n"
+    )
+
+    note = parse_markdown_ai_summary(
+        raw_text=raw,
+        indexed_segments=transcript.segments,
+        transcript=transcript,
+        allowed_timestamps=(),
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    assert "数组索引 a[0] 与 `arr[1]`" in note.content
+    assert "年份 [2024]" in note.content
+    assert "[官方文档](https://example.com)" in note.content
+    assert "[1](https://example.org/doc)" in note.content
+    assert "手写了 [1]" in note.content
+    # 自动编号跳过已被正文占用的 1，分配为 [2] 与 [3]
+    assert [c.id for c in note.citations] == ["2", "3"]
+    assert "后续自动引用 [2] 与 [3]" in note.content
+
+
+@pytest.mark.parametrize("evidence_inside_fence", [True, False])
+def test_outer_markdown_fence_with_multiple_nested_code_blocks_and_trailing_visual_evidence(
+    evidence_inside_fence: bool,
+) -> None:
+    transcript = _sample_transcript()
+    inner = (
+        "# 多代码块嵌套笔记\n\n"
+        "## 1. Python 示例\n\n"
+        "背景说明 [[REF:S1]]。\n\n"
+        "```python\n"
+        "arr = [1, 2, 3]\n"
+        "print(arr[0], '[[REF:S2]]')\n"
+        "```\n\n"
+        "## 2. Shell 与 JSON 配置\n\n"
+        "画面验证 [[VREF:51.4]]。\n\n"
+        "```bash\n"
+        "ffmpeg -i input.mp4 output.mp4\n"
+        "```\n\n"
+        "```json\n"
+        '{"key": "C:\\\\Users\\\\demo", "ref": "[[VREF:51.4]]"}\n'
+        "```\n\n"
+        "结尾总结 [[REF:S2]]。\n"
+    )
+    tail = "\n<!-- visual_evidence -->\n- [51.4] 终端输出 JSON 配置\n"
+    raw = f"```markdown\n{inner}{tail}```" if evidence_inside_fence else f"```markdown\n{inner}```\n{tail}"
+
+    note = parse_markdown_ai_summary(
+        raw_text=raw,
+        indexed_segments=transcript.segments,
+        transcript=transcript,
+        allowed_timestamps=(51.4,),
+        multimodal_enabled=True,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    assert not note.content.startswith("```markdown")
+    assert "print(arr[0], '[[REF:S2]]')" in note.content
+    assert "ffmpeg -i input.mp4 output.mp4" in note.content
+    assert '{"key": "C:\\\\Users\\\\demo", "ref": "[[VREF:51.4]]"}' in note.content
+    assert "结尾总结 [3]。" in note.content
+    assert "<!-- visual_evidence -->" not in note.content
+    assert len(note.visual_evidence) == 1
+    assert [(c.id, c.source_type) for c in note.citations] == [
+        ("1", "transcript"),
+        ("2", "visual"),
+        ("3", "transcript"),
+    ]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_discards_invalid_citation_markers_immediately_without_regenerating(asynchronous: bool) -> None:
+    calls: list[dict] = []
+    markdown_response = "# 容错引用测试\n\n## 1. 正文\n\n有效 [[REF:S1]]，越界 [[REF:S999]]，畸形 [[REF:bad] 结束。"
+
+    def fake_sync(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": markdown_response}, "finish_reason": "stop"}]}
+
+    async def fake_async(**kwargs):
+        calls.append(dict(kwargs))
+        return {"choices": [{"message": {"content": markdown_response}, "finish_reason": "stop"}]}
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="invalid-ref-no-retry",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_sync,
+        acompletion_fn=fake_async,
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    arguments = dict(
+        transcript=_sample_transcript(),
+        summary=None,
+        visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+        template="general",
+        multimodal_enabled=False,
+        note_visual_mode="off",
+        note_max_images=0,
+        note_image_min_gap_seconds=0,
+    )
+
+    note = (
+        asyncio.run(generator.arun_ai_summary(**arguments))
+        if asynchronous
+        else generator.run_ai_summary(**arguments)
+    )
+    assert len(calls) == 1
+    assert "[[REF" not in note.content
+    assert [c.id for c in note.citations] == ["1"]
+
+
+def test_template_style_instruction_is_forwarded_to_prompt() -> None:
+    seen_prompts: list[str] = []
+
+    def fake_sync(**kwargs):
+        seen_prompts.append(str(kwargs["messages"][0]["content"]))
+        return {"choices": [{"message": {"content": "# 标题\n\n## 1. 正文\n\n内容 [[REF:S1]]。"}, "finish_reason": "stop"}]}
+
+    gateway = LiteLLMCompletionGateway(
+        provider="openai",
+        model="style-model",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="test-key",
+        completion_fn=fake_sync,
+        acompletion_fn=lambda **_kw: None,  # type: ignore[arg-type]
+    )
+    generator = LiteLLMNoteGenerator(gateway)
+    for template_key, expected_label in (("minimal", "要点速览"), ("tutorial", "操作教程"), ("academic", "学术论文")):
+        generator.run_ai_summary(
+            transcript=_sample_transcript(),
+            summary=None,
+            visual_context=VideoAiNoteVisualContextDTO(frames=[]),
+            template=template_key,
+            multimodal_enabled=False,
+            note_visual_mode="off",
+            note_max_images=0,
+            note_image_min_gap_seconds=0,
+        )
+        assert expected_label in seen_prompts[-1]

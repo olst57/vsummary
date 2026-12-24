@@ -1241,6 +1241,176 @@ class LocalKeylessProviderPolicyTests(unittest.TestCase):
             ['{"value": "bad"}', '{"value": "bad"}'],
         )
 
+    def test_empty_length_truncation_skips_stream_fallback_and_steps_down_directly(self) -> None:
+        for is_async in (False, True):
+            with self.subTest(is_async=is_async):
+                calls: list[dict[str, object]] = []
+                responses = iter([
+                    {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]},
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": '{"answer": "stepped-down-ok", "citations": [], "used_source_types": []}'
+                                },
+                                "finish_reason": "stop",
+                            }
+                        ]
+                    },
+                ])
+
+                def fake_sync(**kwargs):
+                    calls.append(dict(kwargs))
+                    return next(responses)
+
+                async def fake_async(**kwargs):
+                    calls.append(dict(kwargs))
+                    return next(responses)
+
+                gateway = LiteLLMCompletionGateway(
+                    provider="openai",
+                    model=f"empty-length-model-{is_async}",
+                    base_url="https://example.invalid/v1",
+                    api_key="test-key",
+                    reasoning_effort="low",
+                    completion_fn=fake_sync,
+                    acompletion_fn=fake_async,
+                )
+
+                if is_async:
+                    result = asyncio.run(
+                        gateway.acomplete_structured(
+                            [{"role": "user", "content": "总结"}],
+                            response_model=SeriesAnswerPayload,
+                        )
+                    )
+                else:
+                    result = gateway.complete_structured(
+                        [{"role": "user", "content": "总结"}],
+                        response_model=SeriesAnswerPayload,
+                    )
+
+                self.assertEqual(result.answer, "stepped-down-ok")
+                # 仅发生 2 次请求：Round 1 (low, length+empty) 直接降档到 Round 2 (none)，不浪费同档流式回退
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(all(not call.get("stream") for call in calls))
+                self.assertEqual([call.get("reasoning_effort") for call in calls], ["low", "none"])
+
+    def test_concurrent_mixed_mode_structured_cache_isolation_across_cold_and_warm_rounds(self) -> None:
+        from backend.shared.llm.litellm_gateway import clear_structured_mode_cache
+
+        clear_structured_mode_cache()
+        calls: list[tuple[str, object]] = []
+
+        async def fake_async(**kwargs):
+            rf = kwargs.get("response_format")
+            all_text = " ".join(str(m["content"]) for m in kwargs["messages"])
+            task_key = "value_task" if "value_task" in all_text else "answer_task"
+            calls.append((task_key, rf))
+            await asyncio.sleep(0.01)
+            if task_key == "value_task":
+                # schema 模式返回坏值触发 fallback_mode_on -> json_object；json_object 模式成功
+                if rf == ValueCheckedPayload:
+                    return {"choices": [{"message": {"content": '{"value": "bad"}'}, "finish_reason": "stop"}]}
+                return {"choices": [{"message": {"content": '{"value": "ok"}'}, "finish_reason": "stop"}]}
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"answer": "ok", "citations": [], "used_source_types": []}'
+                        },
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="concurrent-isolation-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            completion_fn=CapturingCompletion("unused"),
+            acompletion_fn=fake_async,
+        )
+
+        async def run_round(tag: str):
+            return await asyncio.gather(
+                gateway.acomplete_structured(
+                    [{"role": "user", "content": f"value_task_{tag}"}],
+                    response_model=ValueCheckedPayload,
+                    retries=2,
+                    fallback_mode_on=lambda _err: True,
+                    drop_previous_output_on=lambda _err: True,
+                ),
+                gateway.acomplete_structured(
+                    [{"role": "user", "content": f"answer_task_{tag}"}],
+                    response_model=SeriesAnswerPayload,
+                ),
+            )
+
+        v1, a1 = asyncio.run(run_round("cold"))
+        cold_calls = list(calls)
+        calls.clear()
+        v2, a2 = asyncio.run(run_round("warm"))
+        warm_calls = list(calls)
+
+        self.assertEqual((v1.value, a1.answer), ("ok", "ok"))
+        self.assertEqual((v2.value, a2.answer), ("ok", "ok"))
+        # 冷缓存：ValueCheckedPayload 经历了 schema -> json_object（2 次），SeriesAnswerPayload 1 次 schema
+        self.assertEqual(len(cold_calls), 3)
+        # 热缓存：共 2 次调用零废跑，且彼此缓存零串台
+        self.assertEqual(len(warm_calls), 2)
+        warm_map = {task_key: rf for task_key, rf in warm_calls}
+        self.assertEqual(warm_map["value_task"], {"type": "json_object"})
+        self.assertEqual(warm_map["answer_task"], SeriesAnswerPayload)
+
+    def test_chat_gateway_stream_reasoning_tokens_and_none_fallback_cache(self) -> None:
+        from backend.agent.infrastructure.chat_gateway import LiteLLMChatGateway
+        from backend.agent.schemas.messages import AgentChatMessage
+        from backend.shared.llm.litellm_gateway import clear_reasoning_effort_cache
+
+        clear_reasoning_effort_cache()
+        seen_efforts: list[object] = []
+
+        def fake_stream_completion(**kwargs):
+            effort = kwargs.get("reasoning_effort")
+            seen_efforts.append(effort)
+            if effort == "none":
+                raise RuntimeError("Unsupported value: 'none' is not supported for reasoning_effort")
+            return iter(
+                [
+                    {"choices": [{"delta": {"content": "你好"}}]},
+                    {
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": 10,
+                            "completion_tokens": 30,
+                            "total_tokens": 40,
+                            "completion_tokens_details": {"reasoning_tokens": 22},
+                        },
+                    },
+                ]
+            )
+
+        chat_gateway = LiteLLMChatGateway(
+            provider="openai",
+            model="chat-stream-fallback-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            reasoning_effort="none",
+            completion_fn=fake_stream_completion,
+            acompletion_fn=unused_async_completion,
+        )
+        msg = [AgentChatMessage(role="user", content="hi")]
+        chunks_1 = list(chat_gateway.create_text_completion_stream_with_metadata(msg))
+        chunks_2 = list(chat_gateway.create_text_completion_stream_with_metadata(msg))
+
+        self.assertEqual("".join(c.delta for c in chunks_1 if c.delta), "你好")
+        self.assertEqual([c.usage for c in chunks_1 if c.usage][-1]["reasoning_tokens"], 22)
+        self.assertEqual("".join(c.delta for c in chunks_2 if c.delta), "你好")
+        # 第一次先试 none 后回退省略并缓存；第二次直接省略
+        self.assertEqual(seen_efforts, ["none", None, None])
+
 
 class ValueCheckedPayload(BaseModel):
     value: str

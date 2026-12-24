@@ -312,6 +312,7 @@ class LiteLLMCompletionGateway:
             timeout=timeout,
             num_retries=num_retries,
             reasoning_effort_override=reasoning_effort_override,
+            allow_empty_length=True,
         )
 
     def _complete_text_with_meta(
@@ -324,6 +325,7 @@ class LiteLLMCompletionGateway:
         timeout: float | None = None,
         num_retries: int | None = None,
         reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+        allow_empty_length: bool = False,
     ) -> tuple[str, str | None]:
         effective_reasoning_effort = (
             self._reasoning_effort
@@ -410,6 +412,8 @@ class LiteLLMCompletionGateway:
         self._record_usage(usage)
         if content.strip():
             return content.strip(), finish_reason
+        if finish_reason == "length" and allow_empty_length:
+            return "", finish_reason
         log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model,
             finish_reason=finish_reason)
         fallback_chunks = list(
@@ -488,6 +492,7 @@ class LiteLLMCompletionGateway:
             timeout=timeout,
             num_retries=num_retries,
             reasoning_effort_override=reasoning_effort_override,
+            allow_empty_length=True,
         )
 
     async def _acomplete_text_with_meta(
@@ -500,6 +505,7 @@ class LiteLLMCompletionGateway:
         timeout: float | None = None,
         num_retries: int | None = None,
         reasoning_effort_override: Any = _UNSET_REASONING_EFFORT,
+        allow_empty_length: bool = False,
     ) -> tuple[str, str | None]:
         effective_reasoning_effort = (
             self._reasoning_effort
@@ -586,6 +592,8 @@ class LiteLLMCompletionGateway:
         self._record_usage(usage)
         if content.strip():
             return content.strip(), finish_reason
+        if finish_reason == "length" and allow_empty_length:
+            return "", finish_reason
         log_llm_event("llm_empty_output_stream_fallback", call_id=call_id, model=self._model,
             finish_reason=finish_reason)
         fallback_chunks = [
@@ -1040,6 +1048,7 @@ class LiteLLMCompletionGateway:
                         temperature=temperature,
                         response_format=response_format,
                         reasoning_effort_override=current_reasoning_effort,
+                        allow_empty_length=True,
                     )
                     used_mode = mode_name
                     break
@@ -1214,6 +1223,7 @@ class LiteLLMCompletionGateway:
                         timeout=timeout,
                         num_retries=num_retries,
                         reasoning_effort_override=current_reasoning_effort,
+                        allow_empty_length=True,
                     )
                     used_mode = mode_name
                     break

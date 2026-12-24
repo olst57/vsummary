@@ -347,4 +347,32 @@ describe("WorkspaceMarkdownMessage", () => {
     const codeTexts = Array.from(document.querySelectorAll("code")).map((node) => node.textContent);
     expect(codeTexts).toContain("code [1] \\(a+b\\)");
   });
+
+  it("does not corrupt numeric markdown links, array indices, or year brackets when injecting citations", () => {
+    const citations = [
+      {
+        id: "1",
+        label: "Video 1",
+        source_type: "transcript",
+        slots: [{ target_type: "video", video_id: "video-1", start_seconds: 10, end_seconds: 12 }],
+      },
+    ];
+
+    render(
+      <WorkspaceMarkdownMessage
+        content={"数组 a[0]、年份 [2024]、普通链接 [文档](https://example.com)、数字链接 [1](https://example.org/doc) 与真实引用 [1]。"}
+        citations={citations}
+      />,
+    );
+
+    const links = screen.getAllByRole("link");
+    const docLink = links.find((a) => a.textContent === "文档");
+    const numericExternalLink = links.find((a) => a.getAttribute("href") === "https://example.org/doc");
+    const citationLinks = links.filter((a) => a.getAttribute("href") === "#citation-1");
+
+    expect(docLink).toHaveAttribute("href", "https://example.com");
+    expect(numericExternalLink).toBeTruthy();
+    expect(numericExternalLink?.textContent).toBe("1");
+    expect(citationLinks).toHaveLength(1);
+  });
 });
