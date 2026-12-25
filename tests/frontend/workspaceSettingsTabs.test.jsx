@@ -255,6 +255,9 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
     expect(studyPlanBtn).toHaveAttribute("aria-pressed", "true");
 
     const genEffortGroup = screen.getByRole("group", { name: "内容生成思考强度" });
+    expect(genEffortGroup.className).toContain("flex");
+    expect(genEffortGroup.className).not.toContain("grid-cols-4");
+    expect(within(genEffortGroup).getAllByRole("button")).toHaveLength(5);
     expect(within(genEffortGroup).getByRole("button", { name: "跟随全局" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(within(genEffortGroup).getByRole("button", { name: "无" }));
     expect(within(genEffortGroup).getByRole("button", { name: "无" })).toHaveAttribute("aria-pressed", "true");

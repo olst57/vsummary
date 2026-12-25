@@ -283,15 +283,9 @@ export function WorkspaceSegmentedControl({
   disabled = false,
   ariaLabel,
 }) {
-  const columnsClass =
-    options.length === 2
-      ? "grid-cols-2"
-      : options.length === 3
-      ? "grid-cols-3"
-      : "grid-cols-4";
   return (
     <div
-      className={`grid w-full min-w-0 ${columnsClass} rounded-xl bg-soft p-1 ${className}`}
+      className={`flex w-full min-w-0 items-center gap-1 rounded-xl bg-soft p-1 ${className}`}
       role="group"
       aria-label={ariaLabel}
     >
@@ -305,7 +299,7 @@ export function WorkspaceSegmentedControl({
             aria-pressed={active}
             disabled={isDisabled}
             title={option.disabled ? option.disabledReason || option.label : option.label}
-            className={`min-w-0 rounded-lg px-2 py-1.5 text-xs sm:text-xs md:text-sm font-medium leading-5 transition-colors disabled:cursor-not-allowed disabled:opacity-45 text-center ${
+            className={`min-w-0 flex-auto whitespace-nowrap rounded-lg px-2.5 py-1.5 text-center text-xs font-medium leading-5 transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm ${
               active
                 ? "bg-surface text-strong shadow-sm"
                 : "text-subtle hover:text-body"
@@ -329,7 +323,13 @@ export function WorkspaceSegmentedControl({
  * carried by the raised white chip + accent text, and the check icon is the
  * only thing that changes between states — no layout shift on toggle.
  */
-export function WorkspaceMultiSelect({ values, options, onChange, className = "" }) {
+export function WorkspaceMultiSelect({
+  values,
+  options,
+  onChange,
+  className = "",
+  columnsClassName = "",
+}) {
   const selectedValues = Array.isArray(values) ? values : [];
 
   function toggle(optionId) {
@@ -338,9 +338,13 @@ export function WorkspaceMultiSelect({ values, options, onChange, className = ""
       : [...selectedValues, optionId]);
   }
 
+  const containerLayout = columnsClassName
+    ? `grid ${columnsClassName}`
+    : "flex flex-wrap items-center";
+
   return (
     <div
-      className={`flex w-full min-w-0 flex-wrap items-center gap-1 rounded-xl bg-soft p-1 ${className}`}
+      className={`${containerLayout} w-full min-w-0 gap-1 rounded-xl bg-soft p-1 ${className}`}
       role="group"
       aria-label="多选项"
     >
@@ -353,7 +357,7 @@ export function WorkspaceMultiSelect({ values, options, onChange, className = ""
             aria-pressed={selected}
             title={option.label}
             onClick={() => toggle(option.id)}
-            className={`inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium leading-5 transition-colors sm:text-sm ${
+            className={`inline-flex min-w-0 ${columnsClassName ? "w-full" : "flex-1"} items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium leading-5 transition-colors sm:text-sm ${
               selected
                 ? "bg-surface text-strong shadow-sm"
                 : "text-subtle hover:text-body"

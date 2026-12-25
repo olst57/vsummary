@@ -25,6 +25,7 @@ export function SummaryTab({ ui, onChangeSetting }) {
       <WorkspaceSettingRow
         title="输出语言"
         description="AI 生成内容使用的语言。已生成的内容需重新生成后才会改变。"
+        contentClassName="2xl:w-[340px] 2xl:flex-none"
       >
         <WorkspaceSegmentedControl
           value={ui.outputLanguage}
@@ -37,6 +38,7 @@ export function SummaryTab({ ui, onChangeSetting }) {
       <WorkspaceSettingRow
         title="内容生成思考强度"
         description="独立控制视频总结、AI 概括、导图、知识卡片与学习计划的思考深度。默认跟随全局思考强度；设为「无」可大幅提速并降低 token 消耗。"
+        contentClassName="2xl:w-[340px] 2xl:flex-none"
       >
         <WorkspaceSegmentedControl
           value={ui.generationReasoningEffort}
@@ -54,6 +56,7 @@ export function SummaryTab({ ui, onChangeSetting }) {
         <WorkspaceMultiSelect
           values={ui.autoGenerateArtifacts}
           options={AUTO_GENERATE_OPTIONS}
+          columnsClassName="grid-cols-2 sm:grid-cols-4 2xl:grid-cols-2"
           onChange={(nextValues) => onChangeSetting("autoGenerateArtifacts", nextValues)}
         />
       </WorkspaceSettingRow>
