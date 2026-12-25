@@ -226,21 +226,24 @@ export function WorkspaceReadingPane({
           onSwitchPane={onSwitchPane}
         />
       ) : null}
-      {/* 面板宽度可拖拽（最小 320px），单层滚动容器保证顶部工具切换条始终吸顶不随正文滚走。 */}
-      <div className={`flex min-h-0 flex-1 flex-col ${isMindmapTool ? "overflow-hidden p-0" : "gap-3 overflow-y-auto px-5 py-5 @[480px]:gap-5 @[640px]:px-6"}`}>
+      {/* 面板宽度可拖拽（最小 320px），单层滚动容器保证顶部工具切换条始终吸顶不随正文滚走。
+          垂直内边距挂在内层内容而非滚动容器上，避免 sticky 目录栏上方出现 20px 透明缝隙透出滚走的正文与图片。 */}
+      <div className={`flex min-h-0 flex-1 flex-col ${isMindmapTool ? "overflow-hidden p-0" : "overflow-y-auto"}`}>
         {!activeSeries ? (
-          <WorkspaceStateBlock
-            title="等待系列"
-            description="请在左侧打开系列。"
-            dashed
-          />
+          <div className="px-5 py-5 @[640px]:px-6">
+            <WorkspaceStateBlock
+              title="等待系列"
+              description="请在左侧打开系列。"
+              dashed
+            />
+          </div>
         ) : (
           <motion.div
             key={contentKey}
             initial={shouldAnimateContent ? { opacity: 0, y: 4 } : false}
             animate={{ opacity: 1, y: 0 }}
             transition={MOTION_TRANSITIONS.contentEnter}
-            className={`flex flex-col ${isMindmapTool ? "min-h-0 flex-1" : ""}`}
+            className={`flex flex-col ${isMindmapTool ? "min-h-0 flex-1" : "gap-3 px-5 py-5 @[480px]:gap-5 @[640px]:px-6"}`}
           >
             {!embeddedInStudioPanel && !(isStudioHome && onPanelSelectTool) ? (
               <header className="mb-3 flex shrink-0 flex-col gap-3 border-b border-line/80 pb-3 @[480px]:mb-5 @[480px]:gap-5 @[480px]:pb-5">

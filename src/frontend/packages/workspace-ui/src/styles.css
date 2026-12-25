@@ -657,7 +657,7 @@
 .markdown-body h3,
 .markdown-body h4,
 .markdown-body blockquote {
-  scroll-margin-top: 1.5rem;
+  scroll-margin-top: 4rem;
 }
 
 .mindmap-selected > circle {
