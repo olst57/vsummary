@@ -39,7 +39,8 @@ import { useOutsidePointerUp } from "../../shared/lib/useOutsidePointerUp";
 import { WorkspaceOverflowMenu } from "./shared/WorkspaceOverflowMenu";
 import { WorkspaceSelectionBar } from "./shared/WorkspaceSelectionControls";
 import { WorkspaceCover, formatDuration } from "./shared/WorkspaceCover";
-import { AI_SUMMARY_TEMPLATES, getAiSummaryTemplate } from "../model/aiSummaryTemplates";
+import { getAiSummaryTemplate } from "../model/aiSummaryTemplates";
+import { WorkspaceAiSummaryTemplateMenu } from "./shared/WorkspaceAiSummaryTemplateMenu";
 import {
   assignVideosToSeriesFolder,
   createSeriesFolder,
@@ -63,47 +64,17 @@ const VIDEO_SORT_OPTIONS = [
 ];
 
 function AiSummaryTemplateMenu({ value, onChange, disabled = false }) {
-  const [open, setOpen] = useState(false);
   const selectedTemplate = getAiSummaryTemplate(value);
 
   return (
-    <WorkspaceOverflowMenu
-      open={open}
-      onOpenChange={setOpen}
+    <WorkspaceAiSummaryTemplateMenu
+      value={value}
+      onChange={onChange}
       disabled={disabled}
-      label={`选择 AI 概括风格（当前：${selectedTemplate.label}）`}
       placement="top"
-      menuClassName="min-w-[150px]"
-      triggerClassName="inline-flex min-h-[42px] shrink-0 items-center gap-1 border-l border-current/20 px-2.5 transition-colors hover:bg-black/5 active:bg-black/10 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-soft dark:active:bg-softer"
-      triggerContent={
-        <ChevronDown
-          size={16}
-          strokeWidth={2.5}
-          className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`}
-        />
-      }
-    >
-      {AI_SUMMARY_TEMPLATES.map((template) => {
-        const selected = template.id === selectedTemplate.id;
-        return (
-          <button
-            key={template.id}
-            type="button"
-            onClick={() => {
-              onChange?.(template.id);
-              setOpen(false);
-            }}
-            className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors ${selected
-              ? "bg-accent/10 text-accent font-bold"
-              : "text-body hover:bg-muted"
-              }`}
-          >
-            <span>{template.label}</span>
-            {selected ? <Check size={14} className="text-accent shrink-0" strokeWidth={2.5} /> : null}
-          </button>
-        );
-      })}
-    </WorkspaceOverflowMenu>
+      variant="icon"
+      ariaLabel={`选择 AI 概括风格（当前：${selectedTemplate.label}）`}
+    />
   );
 }
 

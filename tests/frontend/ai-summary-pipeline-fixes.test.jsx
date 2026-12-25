@@ -52,7 +52,10 @@ describe("AI summary pipeline fixes", () => {
     );
 
     const emptySelect = screen.getByLabelText("AI 概括风格");
-    fireEvent.change(emptySelect, { target: { value: "tutorial" } });
+    expect(emptySelect).toHaveAttribute("aria-haspopup", "listbox");
+    fireEvent.click(emptySelect);
+    fireEvent.click(screen.getByRole("option", { name: /操作教程/ }));
+    expect(emptySelect).toHaveTextContent("操作教程");
     fireEvent.click(screen.getByRole("button", { name: "生成 AI 概括" }));
     expect(onGenerate).toHaveBeenLastCalledWith("tutorial");
 
@@ -72,7 +75,10 @@ describe("AI summary pipeline fixes", () => {
     );
 
     const readySelect = screen.getByLabelText("AI 概括风格");
-    fireEvent.change(readySelect, { target: { value: "academic" } });
+    fireEvent.click(readySelect);
+    expect(screen.getByRole("listbox", { name: "AI 概括风格" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("option", { name: /学术论文/ }));
+    expect(readySelect).toHaveTextContent("学术论文");
     fireEvent.click(screen.getByTitle("重新生成 AI 概括"));
     expect(onGenerate).toHaveBeenLastCalledWith("academic");
   });

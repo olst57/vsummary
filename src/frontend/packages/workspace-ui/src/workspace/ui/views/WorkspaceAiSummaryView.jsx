@@ -3,9 +3,9 @@ import { FileText, LoaderCircle, PencilLine, RefreshCw, Save } from "lucide-reac
 
 import { WorkspaceMarkdownMessage } from "../shared/WorkspaceMarkdownMessage";
 import { WorkspaceStateBlock } from "../shared/WorkspaceStateBlock";
+import { WorkspaceAiSummaryTemplateMenu } from "../shared/WorkspaceAiSummaryTemplateMenu";
 import { findContentScrollContainer, WorkspaceContentOutline } from "../shared/WorkspaceContentOutline";
 import { buildMarkdownOutline } from "../../model/markdownOutline";
-import { AI_SUMMARY_TEMPLATES } from "../../model/aiSummaryTemplates";
 
 export function WorkspaceAiSummaryView({
   aiSummary,
@@ -93,20 +93,16 @@ export function WorkspaceAiSummaryView({
         onAction={() => onGenerate?.(template)}
       >
         {canGenerate ? (
-          <div className="inline-flex items-center justify-center gap-2 text-xs text-subtle">
-            <label htmlFor="ai-summary-empty-template" className="font-medium">概括风格</label>
-            <select
-              id="ai-summary-empty-template"
-              aria-label="AI 概括风格"
+          <div className="inline-flex items-center justify-center">
+            <WorkspaceAiSummaryTemplateMenu
               value={template}
+              onChange={setTemplate}
               disabled={generating}
-              onChange={(event) => setTemplate(event.target.value)}
-              className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-strong outline-none focus:border-accent disabled:opacity-50"
-            >
-              {AI_SUMMARY_TEMPLATES.map((item) => (
-                <option key={item.id} value={item.id}>{item.label}</option>
-              ))}
-            </select>
+              placement="bottom"
+              variant="pill"
+              prefixLabel="风格："
+              ariaLabel="AI 概括风格"
+            />
           </div>
         ) : null}
       </WorkspaceStateBlock>
@@ -126,22 +122,39 @@ export function WorkspaceAiSummaryView({
             </>
           ) : (
             <>
-              {canEdit ? <button type="button" onClick={startEditing} className="flex h-8 w-8 items-center justify-center rounded-full text-subtle hover:bg-soft" title="编辑 AI 概括"><PencilLine size={15} /></button> : null}
+              {canEdit ? (
+                <button
+                  type="button"
+                  onClick={startEditing}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-subtle transition-colors hover:bg-soft hover:text-strong"
+                  title="编辑 AI 概括"
+                  aria-label="编辑 AI 概括"
+                >
+                  <PencilLine size={15} />
+                </button>
+              ) : null}
               {canRegenerate ? (
-                <>
-                  <select
-                    aria-label="AI 概括风格"
+                <div className="inline-flex items-center rounded-full border border-line/90 bg-surface shadow-xs">
+                  <WorkspaceAiSummaryTemplateMenu
                     value={template}
+                    onChange={setTemplate}
                     disabled={generating || !canGenerate}
-                    onChange={(event) => setTemplate(event.target.value)}
-                    className="h-8 rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-strong outline-none focus:border-accent disabled:opacity-50"
+                    placement="bottom"
+                    variant="split"
+                    ariaLabel="AI 概括风格"
+                  />
+                  <span className="h-4 w-px bg-line/80" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => onGenerate?.(template)}
+                    disabled={generating || !canGenerate}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-r-full text-accent transition-colors hover:bg-accent/10 disabled:cursor-not-allowed disabled:opacity-50"
+                    title="重新生成 AI 概括"
+                    aria-label="重新生成 AI 概括"
                   >
-                    {AI_SUMMARY_TEMPLATES.map((item) => (
-                      <option key={item.id} value={item.id}>{item.label}</option>
-                    ))}
-                  </select>
-                  <button type="button" onClick={() => onGenerate?.(template)} disabled={generating || !canGenerate} className="flex h-8 w-8 items-center justify-center rounded-full text-accent hover:bg-accent/10 disabled:opacity-50" title="重新生成 AI 概括">{generating ? <LoaderCircle size={15} className="animate-spin" /> : <RefreshCw size={15} />}</button>
-                </>
+                    {generating ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  </button>
+                </div>
               ) : null}
             </>
           )}
