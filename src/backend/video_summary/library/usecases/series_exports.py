@@ -14,6 +14,7 @@ from backend.video_summary.library.export_filenames import (
 )
 from backend.video_summary.library.markdown_exports import (
     render_knowledge_cards_markdown,
+    render_mindmap_markdown,
     render_mixed_overview_markdown,
 )
 from backend.video_summary.library.models import (
@@ -257,16 +258,4 @@ def _zip_entries(entries: list[tuple[str, str]]) -> bytes:
     return buffer.getvalue()
 
 
-def _render_mindmap_markdown(node: dict[str, object], depth: int = 0) -> str:
-    indent = "  " * depth
-    title = str(node.get("title", ""))
-    summary = str(node.get("summary", ""))
-    lines = [f"{indent}- **{title}**"]
-    if summary:
-        lines.append(f"{indent}  {summary}")
-    children = node.get("children", []) or []
-    if isinstance(children, list):
-        for child in children:
-            if isinstance(child, dict):
-                lines.append(_render_mindmap_markdown(child, depth + 1))
-    return "\n".join(lines)
+_render_mindmap_markdown = render_mindmap_markdown

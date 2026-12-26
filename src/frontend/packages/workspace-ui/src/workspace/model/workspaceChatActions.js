@@ -337,6 +337,8 @@ export function createWorkspaceChatActions({
     });
   }
 
+  let nextToolFocusNonce = 0;
+
   async function applyAgentStreamSideEffects(event, sessionId, requestId) {
     if (event?.type !== "tool_completed") {
       return;
@@ -348,7 +350,14 @@ export function createWorkspaceChatActions({
       return;
     }
 
+    const toolStatus = event.payload?.status;
+    if (toolStatus != null && toolStatus !== "ok") {
+      return;
+    }
+
     const payload = event.payload?.payload ?? {};
+    const toolName = event.payload?.tool_name;
+    const isSeriesScope = state.selectedContextType === "series" || String(sessionId ?? "").startsWith("series|");
 
     if (typeof payload.seek_seconds === "number") {
       dispatch({
@@ -366,8 +375,24 @@ export function createWorkspaceChatActions({
       void contentActions.onGenerateVideo();
     }
 
-    if (payload.action === "generate_mindmap") {
-      void contentActions.onGenerateMindmap();
+    const isOpenMindmap = payload.action === "open_mindmap" || toolName === "open_mindmap";
+    const isGenerateMindmap = payload.action === "generate_mindmap" || toolName === "generate_mindmap";
+
+    if (toolStatus === "ok" && (isOpenMindmap || isGenerateMindmap)) {
+      nextToolFocusNonce += 1;
+      const mindmapToolId = isSeriesScope ? "series-mindmap" : "mindmap";
+      dispatch({
+        type: "tool_focus_requested",
+        toolId: mindmapToolId,
+        requestId: `${Date.now()}-${nextToolFocusNonce}-${mindmapToolId}`,
+      });
+      if (isGenerateMindmap) {
+        if (isSeriesScope) {
+          void contentActions.onGenerateSeriesMindmap?.();
+        } else {
+          void contentActions.onGenerateMindmap?.();
+        }
+      }
     }
 
   }

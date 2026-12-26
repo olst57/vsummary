@@ -816,7 +816,9 @@ class SqlVideoWorkspace:
     def save_series_mindmap(self, series_id: str, *, mindmap: dict[str, Any]) -> None:
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
-            title = session.execute(text("SELECT title FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL"), {"series": series_id, "workspace": self._workspace_id}).scalar_one()
+            title = session.execute(text("SELECT title FROM series WHERE id=:series AND workspace_id=:workspace AND deleted_at IS NULL"), {"series": series_id, "workspace": self._workspace_id}).scalar()
+            if title is None:
+                raise LookupError("Series does not exist.")
             session.execute(text("""INSERT INTO mindmaps (id,series_id,title,payload,row_version,created_at,updated_at)
                 VALUES (:id,:series,:title,CAST(:payload AS JSON),1,NOW(),NOW())
                 ON DUPLICATE KEY UPDATE title=VALUES(title),payload=VALUES(payload),row_version=row_version+1,updated_at=NOW()"""), {"id": new_ulid(), "series": series_id, "title": title, "payload": json.dumps(mindmap, ensure_ascii=False)})

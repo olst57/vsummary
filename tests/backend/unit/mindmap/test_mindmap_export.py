@@ -45,6 +45,39 @@ class MindmapExportTests(unittest.TestCase):
         result = render_mindmap_markdown(node)
         self.assertIn("重要摘要内容", result)
 
+    def test_export_flattens_multiline_title_and_indents_multiline_summary_without_blank_line_breaks(self):
+        from backend.video_summary.library.usecases.series_exports import _render_mindmap_markdown
+
+        node = {
+            "id": "root",
+            "title": "Line1\nLine2",
+            "summary": "Para1\n\nPara2\n   \nPara3",
+            "children": [
+                {
+                    "id": "c1",
+                    "title": "Child\nTitle",
+                    "summary": "S1\n\nS2",
+                    "children": [],
+                }
+            ],
+        }
+        result = render_mindmap_markdown(node)
+        self.assertEqual(result, _render_mindmap_markdown(node))
+        self.assertEqual(
+            result,
+            "\n".join(
+                [
+                    "- **Line1 Line2**",
+                    "  Para1",
+                    "  Para2",
+                    "  Para3",
+                    "  - **Child Title**",
+                    "    S1",
+                    "    S2",
+                ]
+            ),
+        )
+
 
 class MindmapHtmlExportTests(unittest.TestCase):
     def test_html_export_renders_valid_html(self):

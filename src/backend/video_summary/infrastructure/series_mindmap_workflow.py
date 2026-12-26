@@ -14,6 +14,7 @@ from threading import Lock
 
 from backend.video_summary.generation.ports import ProgressReporter
 from backend.video_summary.infrastructure.application_builders import build_series_mindmap_application
+from backend.video_summary.infrastructure.config.settings import ensure_settings_file
 from backend.shared.llm.usage import LlmUsageRecorder
 
 
@@ -73,6 +74,7 @@ class ConfiguredSeriesMindmapWorkflow:
         缓存键为 `(settings.toml 文本, .env 文本)`，二者任一被修改都会触发重建。
         并发安全由 `_application_lock` 串行化，避免并发触发两次 `build_series_mindmap_application`。
         """
+        ensure_settings_file(self._config_path)
         signature = (
             preference_cache_key(),
             self._config_path.read_text(encoding="utf-8"),

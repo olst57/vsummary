@@ -35,6 +35,7 @@ export function buildWorkspacePageModel(controller) {
       previewUrl: controller.previewUrl,
       playerSeekRequest: controller.playerSeekRequest,
       citationFocus: controller.citationFocus,
+      toolFocusRequest: controller.toolFocusRequest,
       player: {
         seekToTime: controller.onSeekToTime,
       },
@@ -117,6 +118,7 @@ export function buildWorkspacePageModel(controller) {
       selectVideo: controller.onSelectVideo,
       selectSeriesContext: controller.onSelectSeriesContext,
       focusNode: controller.onFocusNode,
+      consumeToolFocusRequest: controller.onConsumeToolFocusRequest,
       generateVideo: controller.onGenerateVideo,
       processLinkedVideo: controller.onProcessLinkedVideo,
       changeProcessingMode: controller.onChangeProcessingMode,

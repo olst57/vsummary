@@ -504,6 +504,7 @@ export function workspaceReducer(state, action) {
         playerSeekRequest: null,
         // A transcript jump belongs to the scope it was requested in, not the next one opened.
         citationFocus: null,
+        toolFocusRequest: null,
         generationProgress: null,
         generationSnapshot: null,
         generatingSeriesId: null,
@@ -548,6 +549,7 @@ export function workspaceReducer(state, action) {
         playerSeekRequest: null,
         // A transcript jump belongs to the scope it was requested in, not the next one opened.
         citationFocus: null,
+        toolFocusRequest: null,
         generationProgress: null,
         generationSnapshot: null,
         generatingSeriesId: null,
@@ -618,6 +620,7 @@ export function workspaceReducer(state, action) {
         playerSeekRequest: buildPlayerSeekRequest(action.seek, action.videoId),
         // A transcript jump belongs to the scope it was requested in, not the next one opened.
         citationFocus: null,
+        toolFocusRequest: null,
         generationProgress: null,
         generationSnapshot: null,
         generatingSeriesId: null,
@@ -642,6 +645,24 @@ export function workspaceReducer(state, action) {
       return {
         ...state,
         citationFocus: action.focus,
+      };
+    case "tool_focus_requested":
+      return {
+        ...state,
+        toolFocusRequest: action.toolId
+          ? { toolId: action.toolId, requestId: action.requestId ?? `${Date.now()}-${action.toolId}` }
+          : null,
+      };
+    case "tool_focus_consumed":
+      if (action.requestId != null && state.toolFocusRequest?.requestId !== action.requestId) {
+        return state;
+      }
+      if (state.toolFocusRequest == null) {
+        return state;
+      }
+      return {
+        ...state,
+        toolFocusRequest: null,
       };
     case "overview_focus_requested":
       return {
@@ -686,6 +707,7 @@ export function workspaceReducer(state, action) {
         playerSeekRequest: null,
         // A transcript jump belongs to the scope it was requested in, not the next one opened.
         citationFocus: null,
+        toolFocusRequest: null,
         generationProgress: null,
         generationSnapshot: null,
         generatingSeriesMindmap: restoringSeriesMindmap,

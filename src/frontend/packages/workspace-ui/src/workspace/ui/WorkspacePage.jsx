@@ -105,6 +105,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     previewUrl,
     playerSeekRequest,
     citationFocus,
+    toolFocusRequest,
     selectedContextType,
   } = shell;
   const isNarrow = useNarrowViewport();
@@ -1344,6 +1345,18 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       openStudioPanel(toolId, "row", null);
     }
   }
+
+  const selectToolFromPaletteRef = useRef(selectToolFromPalette);
+  selectToolFromPaletteRef.current = selectToolFromPalette;
+  const consumeToolFocusRequestRef = useRef(actions.consumeToolFocusRequest);
+  consumeToolFocusRequestRef.current = actions.consumeToolFocusRequest;
+  useEffect(() => {
+    if (!toolFocusRequest?.toolId) {
+      return;
+    }
+    selectToolFromPaletteRef.current(toolFocusRequest.toolId);
+    consumeToolFocusRequestRef.current?.(toolFocusRequest.requestId);
+  }, [toolFocusRequest]);
 
   function renderContentPane(panelId, fallbackToolId, singlePaneExtra = null) {
     const toolId = layout.panelTools[panelId] ?? fallbackToolId;

@@ -1,7 +1,7 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
 import { useEffect, useMemo, useReducer, useRef } from "react";
 
-import { findChapterForNode, findNodeById } from "./workspaceTree";
+import { findChapterForNode, findNodeById, hasMindmapTimeAnchor } from "./workspaceTree";
 import {
   createInitialWorkspaceState,
   findSeriesById,
@@ -138,7 +138,8 @@ export function useWorkspaceController() {
   }
 
   function onFocusNode(node) {
-    const chapterId = state.selectedContextType === "video"
+    const anchored = state.selectedContextType === "video" && hasMindmapTimeAnchor(node);
+    const chapterId = anchored
       ? findChapterForNode(state.summary?.chapters ?? [], node)?.id ?? null
       : null;
     dispatch({
@@ -148,8 +149,8 @@ export function useWorkspaceController() {
     });
 
     // 复用 citation 的定位通道：让已经打开的「AI 概括」卡片滚动到对应章节与转写段落。
-    // 仅在视频作用域下发 —— 系列导图的节点时间分属各个视频，用当前视频的概括去匹配会跳错章节。
-    if (state.selectedContextType === "video") {
+    // 仅在视频作用域且节点具备有效时间锚点时下发（排除系列导图及 0,0 无锚点节点；保留 0..end 第一章与 start===end 钳位点）。
+    if (anchored) {
       dispatch({
         type: "citation_focus_requested",
         focus: {
@@ -166,6 +167,10 @@ export function useWorkspaceController() {
         chapterTitle: node.title,
       });
     }
+  }
+
+  function onConsumeToolFocusRequest(requestId = null) {
+    dispatch({ type: "tool_focus_consumed", requestId });
   }
 
   function onClearError() {
@@ -281,6 +286,7 @@ export function useWorkspaceController() {
     previewUrl,
     playerSeekRequest: state.playerSeekRequest,
     citationFocus: state.citationFocus,
+    toolFocusRequest: state.toolFocusRequest,
     chatMessages: state.chatMessages,
     chatSessions: getChatSessionListForScope(state.chatSessionListsByScope, state.chatBaseScopeKey),
     activeChatSessionId: state.chatScopeKey,
@@ -308,6 +314,7 @@ export function useWorkspaceController() {
     onSelectVideo,
     onSelectSeriesContext,
     onFocusNode,
+    onConsumeToolFocusRequest,
     onSubmitChat: chatActions.onSubmitChat,
     onCancelChat: chatActions.onCancelChat,
     onStartNewChat: chatActions.onStartNewChat,

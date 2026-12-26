@@ -1,3 +1,4 @@
+import { hasMindmapTimeAnchor } from "../model/workspaceTree";
 import { WorkspaceReadingPane } from "./WorkspaceReadingPane";
 
 export function WorkspaceVideoScopePane({
@@ -110,7 +111,7 @@ export function WorkspaceVideoScopePane({
       onSelectVideo={actions.selectVideo}
       onFocusNode={(node) => {
         actions.focusNode(node);
-        if (Number.isFinite(node?.start_seconds)) {
+        if (shell.selectedContextType === "video" && hasMindmapTimeAnchor(node)) {
           onExternalSeek?.({
             seconds: node.start_seconds,
             endSeconds: node.end_seconds,

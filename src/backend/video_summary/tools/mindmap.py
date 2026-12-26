@@ -32,7 +32,7 @@ def execute_open_mindmap(call: OpenMindmapCall, context: AgentContext) -> ToolEx
     return ToolExecutionResult(
         tool_name=ToolName.OPEN_MINDMAP,
         status="ok",
-        payload={},
+        payload={"action": "open_mindmap"},
     )
 
 

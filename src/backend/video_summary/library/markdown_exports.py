@@ -249,6 +249,29 @@ def render_notes_markdown(title: str, payload: dict[str, Any]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def render_mindmap_markdown(node: dict[str, Any], depth: int = 0) -> str:
+    """递归将思维导图节点树渲染为结构完整的 Markdown 嵌套列表。
+
+    - 标题中的换行符会被压缩为空格，防止破坏 ``**...**`` 加粗语法；
+    - 多行摘要逐行添加 ``{indent}  `` 缩进，并跳过空白行，防止在 Markdown
+      解析器中截断嵌套列表层级。
+    """
+    indent = "  " * depth
+    raw_title = str(node.get("title", "") or "")
+    title = " ".join(part.strip() for part in raw_title.splitlines() if part.strip())
+    raw_summary = str(node.get("summary", "") or "")
+    summary_lines = [line.strip() for line in raw_summary.splitlines() if line.strip()]
+    lines = [f"{indent}- **{title}**"]
+    for summary_line in summary_lines:
+        lines.append(f"{indent}  {summary_line}")
+    children = node.get("children", []) or []
+    if isinstance(children, list):
+        for child in children:
+            if isinstance(child, dict):
+                lines.append(render_mindmap_markdown(child, depth + 1))
+    return "\n".join(lines)
+
+
 def render_mixed_overview_markdown(summary_payload: dict[str, Any], transcript_payload: dict[str, Any]) -> str:
     """把总结 + 转写合并渲染为「章节纪要」Markdown。
 
