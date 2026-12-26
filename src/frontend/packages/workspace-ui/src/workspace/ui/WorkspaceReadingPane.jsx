@@ -95,6 +95,7 @@ export function WorkspaceReadingPane({
   followOverviewPlayback,
   onFollowOverviewPlaybackChange,
   mindmap,
+  mindmapLoadError = "",
   knowledgeCards,
   knowledgeCardsGenerating,
   knowledgeCardsGenerationProgress,
@@ -124,8 +125,11 @@ export function WorkspaceReadingPane({
   seriesMindmap,
   seriesMindmapAvailable,
   seriesMindmapLoading,
+  seriesMindmapLoadError = "",
   generatingSeriesMindmap,
   onGenerateSeriesMindmap,
+  onRetryLoadMindmap = null,
+  onRetryLoadSeriesMindmap = null,
   onSelectVideo,
   mindmapGenerationProgress,
   onSelectTool,
@@ -294,10 +298,12 @@ export function WorkspaceReadingPane({
                       seriesMindmap={seriesMindmap}
                       seriesMindmapAvailable={seriesMindmapAvailable}
                       seriesMindmapLoading={seriesMindmapLoading}
+                      seriesMindmapLoadError={seriesMindmapLoadError}
                       generatingSeriesMindmap={generatingSeriesMindmap}
                       selectedNode={selectedNode}
                       onFocusNode={onFocusNode}
                       onGenerateSeriesMindmap={onGenerateSeriesMindmap}
+                      onRetryLoadSeriesMindmap={onRetryLoadSeriesMindmap}
                       mindmapGenerationProgress={mindmapGenerationProgress}
                       theme={ui?.theme}
                     />
@@ -422,11 +428,13 @@ export function WorkspaceReadingPane({
                     <WorkspaceMindmapView
                       tools={tools}
                       mindmap={mindmap}
+                      mindmapLoadError={mindmapLoadError}
                       selectedNode={selectedNode}
                       mindmapLoading={mindmapLoading}
                       isGeneratingMindmapSelectedVideo={isGeneratingMindmapSelectedVideo}
                       onFocusNode={onFocusNode}
                       onGenerateMindmap={onGenerateMindmap}
+                      onRetryLoadMindmap={onRetryLoadMindmap}
                       seriesId={activeSeries?.id}
                       videoId={selectedVideo?.id}
                       mindmapGenerationProgress={mindmapGenerationProgress}

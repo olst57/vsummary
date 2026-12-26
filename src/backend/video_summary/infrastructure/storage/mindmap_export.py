@@ -62,13 +62,18 @@ def _convert_to_markmap_data(node: dict) -> dict:
     """Transform MindmapNodePayload → markmap INode.
 
     markmap requires {content, children} format; our source uses
-    {title, children}. We preserve id/summary/start/end in payload
-    for potential use, matching MindmapCanvas.convertToMarkmapNode().
+    {title, children}. Because markmap-view injects ``content`` via d3's
+    ``.html()`` (innerHTML), HTML-escape ``title`` to prevent exported-HTML
+    XSS and angle-bracket text loss (e.g. ``vector<int>``), while preserving
+    the original text in ``payload.rawTitle`` — matching
+    ``MindmapCanvas.convertToMarkmapNode()``.
     """
+    raw_title = str(node.get("title", "") or "")
     return {
-        "content": node.get("title", ""),
+        "content": html.escape(raw_title, quote=True),
         "payload": {
             "id": node.get("id"),
+            "rawTitle": raw_title,
             "summary": node.get("summary", ""),
             "start_seconds": node.get("start_seconds", 0.0),
             "end_seconds": node.get("end_seconds", 0.0),

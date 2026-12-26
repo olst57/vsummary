@@ -240,4 +240,79 @@ describe("exportMindmapAsSVG", () => {
 
     createSpy.mockRestore();
   });
+
+  it("resolves app CSS variables, strips layout classes, and inserts a negative-viewBox background rect before <g>", async () => {
+    const contentRect = { x1: -120, x2: 780, y1: -340, y2: 340 };
+    const { mm, svgNode } = makeMarkmapMock({ contentRect });
+    svgNode.setAttribute("class", "mindmap-svg absolute inset-0 w-full h-full markmap-dark");
+    svgNode.style.setProperty("--markmap-text-color", "rgb(var(--strong))");
+    svgNode.style.setProperty("--markmap-code-color", "rgb(var(--body))");
+    svgNode.style.setProperty("--markmap-code-bg", "rgb(var(--soft))");
+    svgNode.style.setProperty("--markmap-circle-open-bg", "rgb(var(--surface))");
+    svgNode.style.background = "transparent";
+
+    let capturedClone = null;
+    const origCloneNode = svgNode.cloneNode;
+    svgNode.cloneNode = vi.fn((deep) => {
+      const clone = origCloneNode.call(svgNode, deep);
+      capturedClone = clone;
+      return clone;
+    });
+
+    await exportMindmapAsSVG(mm, "dark-export.svg");
+
+    expect(capturedClone).not.toBeNull();
+    // Tailwind layout classes stripped on clone, untouched on live node.
+    expect(capturedClone.classList.contains("absolute")).toBe(false);
+    expect(capturedClone.classList.contains("inset-0")).toBe(false);
+    expect(capturedClone.classList.contains("w-full")).toBe(false);
+    expect(capturedClone.classList.contains("h-full")).toBe(false);
+    expect(svgNode.classList.contains("absolute")).toBe(true);
+
+    // No unresolved CSS variables remain in exported inline styles.
+    const serializedStyle = capturedClone.getAttribute("style") || "";
+    expect(serializedStyle).not.toContain("var(--");
+    expect(capturedClone.style.getPropertyValue("--markmap-text-color")).toBe("rgb(232, 230, 222)");
+    expect(capturedClone.style.getPropertyValue("--markmap-circle-open-bg")).toBe("rgb(32, 37, 35)");
+
+    // Background rect aligns to negative viewBox origin (-120 - 60 = -180, -340 - 60 = -400)
+    // and is inserted before the <g> element so it never occludes branches/text.
+    const bgRect = capturedClone.querySelector('rect[data-mindmap-export-bg="true"]');
+    const innerG = capturedClone.querySelector("g");
+    expect(bgRect).not.toBeNull();
+    expect(bgRect.getAttribute("x")).toBe("-180");
+    expect(bgRect.getAttribute("y")).toBe("-400");
+    expect(bgRect.getAttribute("width")).toBe("1020");
+    expect(bgRect.getAttribute("height")).toBe("800");
+    expect(bgRect.getAttribute("fill")).toBe("rgb(32, 37, 35)");
+    const children = Array.from(capturedClone.children);
+    expect(children.indexOf(bgRect)).toBeLessThan(children.indexOf(innerG));
+
+    svgNode.cloneNode = origCloneNode;
+  });
+
+  it("handles non-triplet hex custom theme tokens without producing malformed rgb(#hex)", async () => {
+    const { mm, svgNode } = makeMarkmapMock();
+    svgNode.style.setProperty("--markmap-text-color", "#1a2b3c");
+    svgNode.style.setProperty("--markmap-circle-open-bg", "#fafafa");
+
+    let capturedClone = null;
+    const origCloneNode = svgNode.cloneNode;
+    svgNode.cloneNode = vi.fn((deep) => {
+      const clone = origCloneNode.call(svgNode, deep);
+      capturedClone = clone;
+      return clone;
+    });
+
+    await exportMindmapAsSVG(mm, "custom-hex.svg");
+
+    const textColor = capturedClone.style.getPropertyValue("--markmap-text-color");
+    expect(textColor).not.toMatch(/rgb\(#/i);
+    expect(textColor).not.toContain("var(--");
+    expect(textColor).toMatch(/^(rgb\(26,\s*43,\s*60\)|#1a2b3c)$/i);
+    const bgRect = capturedClone.querySelector('rect[data-mindmap-export-bg="true"]');
+    expect(bgRect.getAttribute("fill")).not.toMatch(/rgb\(#/i);
+
+    svgNode.cloneNode = origCloneNode;
+  });
 });

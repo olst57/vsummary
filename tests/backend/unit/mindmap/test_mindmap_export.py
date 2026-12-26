@@ -70,6 +70,31 @@ class MindmapHtmlExportTests(unittest.TestCase):
         result = render_mindmap_html(node, "Root")
         self.assertIn('Child1', result)
 
+    def test_html_export_escapes_node_titles_against_xss_and_angle_brackets(self):
+        import json
+        from backend.video_summary.infrastructure.storage.mindmap_export import render_mindmap_html
+
+        raw_title = 'C++ vector<int> & <img src=x onerror=alert(1)> "quoted"'
+        node = {
+            "id": "root",
+            "title": raw_title,
+            "summary": "",
+            "children": [
+                {"id": "c1", "title": "Promise<string>", "summary": "", "children": []},
+            ],
+        }
+        result = render_mindmap_html(node, "Test <script>")
+        root_line = next(line for line in result.splitlines() if line.startswith("const root = "))
+        parsed = json.loads(root_line[len("const root = ") : -1])
+        self.assertNotIn("<img", parsed["content"])
+        self.assertNotIn("<int>", parsed["content"])
+        self.assertIn("&lt;int&gt;", parsed["content"])
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", parsed["content"])
+        self.assertIn("&amp;", parsed["content"])
+        self.assertEqual(parsed["payload"]["rawTitle"], raw_title)
+        self.assertEqual(parsed["children"][0]["content"], "Promise&lt;string&gt;")
+        self.assertEqual(parsed["children"][0]["payload"]["rawTitle"], "Promise<string>")
+
 
 if __name__ == "__main__":
     unittest.main()

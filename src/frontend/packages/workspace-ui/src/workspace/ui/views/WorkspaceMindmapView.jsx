@@ -12,11 +12,13 @@ import { WorkspaceGenerationStatus } from "../shared/WorkspaceGenerationStatus";
 export function WorkspaceMindmapView({
   tools,
   mindmap,
+  mindmapLoadError = "",
   selectedNode,
   mindmapLoading,
   isGeneratingMindmapSelectedVideo,
   onFocusNode,
   onGenerateMindmap,
+  onRetryLoadMindmap = null,
   seriesId,
   videoId,
   mindmapGenerationProgress,
@@ -114,7 +116,67 @@ export function WorkspaceMindmapView({
   }
 
   if (!hasMindmap) {
-    return null;
+    return (
+      <WorkspaceStateBlock
+        title={isGeneratingMindmapSelectedVideo ? "正在重新生成思维导图" : "思维导图加载失败"}
+        description={
+          isGeneratingMindmapSelectedVideo
+            ? "正在重新生成导图，完成后将自动展示。"
+            : (mindmapLoadError || "无法读取已生成的思维导图，你可以重试加载或重新生成。")
+        }
+      >
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <label className="inline-flex items-center gap-2 text-sm font-medium text-subtle">
+            层级
+            <WorkspaceProviderSelect
+              ariaLabel="导图层级"
+              value={maxDepth === null ? "auto" : String(maxDepth)}
+              onChange={(value) => setMaxDepth(value === "auto" ? null : Number(value))}
+              options={MINDMAP_DEPTH_OPTIONS}
+              disabled={isGeneratingMindmapSelectedVideo}
+              hideGroupLabels
+              className="w-24"
+            />
+          </label>
+          {typeof onRetryLoadMindmap === "function" ? (
+            <button
+              type="button"
+              onClick={onRetryLoadMindmap}
+              disabled={isGeneratingMindmapSelectedVideo}
+              className="inline-flex items-center gap-2 rounded-2xl border border-line bg-surface px-4 py-3 text-sm font-semibold text-strong transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw size={15} strokeWidth={2} />
+              重试加载
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => onGenerateMindmap(maxDepth)}
+            disabled={isGeneratingMindmapSelectedVideo}
+            className={`inline-flex items-center gap-2 rounded-2xl px-5 py-3 text-sm font-semibold transition-all ${
+              isGeneratingMindmapSelectedVideo
+                ? "motion-busy-button cursor-not-allowed bg-softer text-subtle"
+                : "bg-accent text-on-accent shadow-sm hover:bg-accent/90"
+            }`}
+          >
+            {isGeneratingMindmapSelectedVideo ? (
+              <>
+                <LoaderCircle size={16} strokeWidth={2.2} className="animate-spin" />
+                正在生成
+              </>
+            ) : (
+              <>
+                <Network size={16} strokeWidth={2.2} />
+                重新生成思维导图
+              </>
+            )}
+          </button>
+        </div>
+        {isGeneratingMindmapSelectedVideo ? (
+          <WorkspaceGenerationStatus snapshot={mindmapGenerationProgress} label="正在生成思维导图" />
+        ) : null}
+      </WorkspaceStateBlock>
+    );
   }
 
   const actionBar = (

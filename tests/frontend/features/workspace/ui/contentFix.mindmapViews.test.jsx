@@ -100,4 +100,63 @@ describe("Mindmap view SVG export failure handling", () => {
     expect(exportState.calls[0].filename).toBe("series-mindmap-series-1.svg");
     expect(errorSpy).toHaveBeenCalled();
   });
+
+  it("renders retry and regenerate fallback instead of blank screen when video mindmap failed to load", () => {
+    const onRetryLoadMindmap = vi.fn();
+    const onGenerateMindmap = vi.fn();
+    render(
+      <WorkspaceMindmapView
+        tools={{ mindmap: { available: true, generated: true } }}
+        mindmap={null}
+        mindmapLoadError="mindmap.title 缺失或不是有效文本。"
+        selectedNode={null}
+        mindmapLoading={false}
+        isGeneratingMindmapSelectedVideo={false}
+        onFocusNode={vi.fn()}
+        onGenerateMindmap={onGenerateMindmap}
+        onRetryLoadMindmap={onRetryLoadMindmap}
+        seriesId="series-1"
+        videoId="video-1"
+        theme="light"
+      />,
+    );
+
+    expect(screen.getByText("思维导图加载失败")).toBeInTheDocument();
+    expect(screen.getByText("mindmap.title 缺失或不是有效文本。")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
+    expect(onRetryLoadMindmap).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "重新生成思维导图" }));
+    expect(onGenerateMindmap).toHaveBeenCalledWith(null);
+  });
+
+  it("renders retry and regenerate fallback when series mindmap failed to load", () => {
+    const onRetryLoadSeriesMindmap = vi.fn();
+    const onGenerateSeriesMindmap = vi.fn();
+    render(
+      <WorkspaceSeriesMindmapView
+        seriesId="series-1"
+        seriesMindmap={null}
+        seriesMindmapAvailable
+        seriesMindmapLoading={false}
+        seriesMindmapLoadError="系列导图请求超时"
+        generatingSeriesMindmap={false}
+        selectedNode={null}
+        onFocusNode={vi.fn()}
+        onGenerateSeriesMindmap={onGenerateSeriesMindmap}
+        onRetryLoadSeriesMindmap={onRetryLoadSeriesMindmap}
+        theme="light"
+      />,
+    );
+
+    expect(screen.getByText("系列思维导图加载失败")).toBeInTheDocument();
+    expect(screen.getByText("系列导图请求超时")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
+    expect(onRetryLoadSeriesMindmap).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "重新生成系列导图" }));
+    expect(onGenerateSeriesMindmap).toHaveBeenCalledWith(null);
+  });
 });

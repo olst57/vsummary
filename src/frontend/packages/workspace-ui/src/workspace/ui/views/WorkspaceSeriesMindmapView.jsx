@@ -14,10 +14,12 @@ export function WorkspaceSeriesMindmapView({
   seriesMindmap,
   seriesMindmapAvailable,
   seriesMindmapLoading,
+  seriesMindmapLoadError = "",
   generatingSeriesMindmap,
   selectedNode,
   onFocusNode,
   onGenerateSeriesMindmap,
+  onRetryLoadSeriesMindmap = null,
   mindmapGenerationProgress,
   theme,
 }) {
@@ -62,10 +64,19 @@ export function WorkspaceSeriesMindmapView({
   }
 
   if (!seriesMindmap) {
+    const hasLoadError = Boolean(seriesMindmapLoadError);
     return (
       <WorkspaceStateBlock
-        title="导图未生成"
-        description="汇总系列内各视频的 AI 概括生成导图。"
+        title={
+          hasLoadError
+            ? (generatingSeriesMindmap ? "正在重新生成系列导图" : "系列思维导图加载失败")
+            : "导图未生成"
+        }
+        description={
+          hasLoadError
+            ? (generatingSeriesMindmap ? "正在重新生成系列导图，完成后将自动展示。" : seriesMindmapLoadError)
+            : "汇总系列内各视频的 AI 概括生成导图。"
+        }
       >
         <div className="flex flex-wrap items-center justify-center gap-3">
           <label className="inline-flex items-center gap-2 text-sm font-medium text-subtle">
@@ -80,6 +91,17 @@ export function WorkspaceSeriesMindmapView({
               className="w-24"
             />
           </label>
+          {hasLoadError && typeof onRetryLoadSeriesMindmap === "function" ? (
+            <button
+              type="button"
+              onClick={onRetryLoadSeriesMindmap}
+              disabled={generatingSeriesMindmap}
+              className="inline-flex items-center gap-2 rounded-2xl border border-line bg-surface px-4 py-3 text-sm font-semibold text-strong transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw size={15} strokeWidth={2} />
+              重试加载
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => onGenerateSeriesMindmap(maxDepth)}
@@ -98,7 +120,7 @@ export function WorkspaceSeriesMindmapView({
             ) : (
               <>
                 <Network size={16} strokeWidth={2.2} />
-                生成系列导图
+                {hasLoadError ? "重新生成系列导图" : "生成系列导图"}
               </>
             )}
           </button>

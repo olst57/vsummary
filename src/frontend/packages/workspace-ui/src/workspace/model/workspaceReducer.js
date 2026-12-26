@@ -478,6 +478,8 @@ export function workspaceReducer(state, action) {
       );
       persistChatSessionIdsByScope(chatSessionScope.chatSessionIdsByScope, chatSessionScope.chatSessionListsByScope, state.preferenceStorage);
       const chatScopeKey = chatSessionScope.activeSessionId;
+      const activeSeriesMindmap = state.mindmapGenerationByKey?.[`series:${action.seriesId}`] ?? null;
+      const restoringSeriesMindmap = Boolean(activeSeriesMindmap && isGenerationSnapshotActive(activeSeriesMindmap.snapshot));
       return {
         ...state,
         tools: null,
@@ -490,6 +492,8 @@ export function workspaceReducer(state, action) {
         selectedContextType: "series",
         summary: null,
         mindmap: null,
+        mindmapLoadError: "",
+        seriesMindmapLoadError: "",
         knowledgeCards: null,
         knowledgeCardsGenerating: false,
         knowledgeCardsGenerationProgress: null,
@@ -504,8 +508,8 @@ export function workspaceReducer(state, action) {
         generationSnapshot: null,
         generatingSeriesId: null,
         generationMode: null,
-        generatingSeriesMindmap: false,
-        mindmapGenerationProgress: null,
+        generatingSeriesMindmap: restoringSeriesMindmap,
+        mindmapGenerationProgress: restoringSeriesMindmap ? activeSeriesMindmap.snapshot : null,
         generatingMindmapKey: null,
         savingNote: false,
         chatBaseScopeKey,
@@ -532,6 +536,8 @@ export function workspaceReducer(state, action) {
         aiSummarySelectedTemplate: null,
         summary: null,
         mindmap: null,
+        mindmapLoadError: "",
+        seriesMindmapLoadError: "",
         knowledgeCards: null,
         knowledgeCardsGenerating: false,
         knowledgeCardsGenerationProgress: null,
@@ -587,6 +593,9 @@ export function workspaceReducer(state, action) {
       );
       persistChatSessionIdsByScope(chatSessionScope.chatSessionIdsByScope, chatSessionScope.chatSessionListsByScope, state.preferenceStorage);
       const chatScopeKey = chatSessionScope.activeSessionId;
+      const targetVideoKey = buildVideoKey(action.seriesId, action.videoId);
+      const activeVideoMindmap = targetVideoKey ? state.mindmapGenerationByKey?.[`video:${targetVideoKey}`] ?? null : null;
+      const restoringVideoMindmap = Boolean(activeVideoMindmap && isGenerationSnapshotActive(activeVideoMindmap.snapshot));
       return {
         ...state,
         selectedSeriesId: action.seriesId,
@@ -599,6 +608,8 @@ export function workspaceReducer(state, action) {
         aiSummarySelectedTemplate: null,
         summary: null,
         mindmap: null,
+        mindmapLoadError: "",
+        seriesMindmapLoadError: "",
         knowledgeCards: null,
         knowledgeCardsFeedback: null,
         notes: null,
@@ -612,8 +623,8 @@ export function workspaceReducer(state, action) {
         generatingSeriesId: null,
         generationMode: null,
         generatingSeriesMindmap: false,
-        mindmapGenerationProgress: null,
-        generatingMindmapKey: null,
+        mindmapGenerationProgress: restoringVideoMindmap ? activeVideoMindmap.snapshot : null,
+        generatingMindmapKey: restoringVideoMindmap ? targetVideoKey : null,
         savingNote: false,
         downloadingVideoKey: null,
         videoDownloadProgress: null,
@@ -650,6 +661,10 @@ export function workspaceReducer(state, action) {
       );
       persistChatSessionIdsByScope(chatSessionScope.chatSessionIdsByScope, chatSessionScope.chatSessionListsByScope, state.preferenceStorage);
       const chatScopeKey = chatSessionScope.activeSessionId;
+      const activeSeriesMindmap = state.selectedSeriesId
+        ? state.mindmapGenerationByKey?.[`series:${state.selectedSeriesId}`] ?? null
+        : null;
+      const restoringSeriesMindmap = Boolean(activeSeriesMindmap && isGenerationSnapshotActive(activeSeriesMindmap.snapshot));
       return {
         ...state,
         selectedContextType: "series",
@@ -661,6 +676,8 @@ export function workspaceReducer(state, action) {
         aiSummarySelectedTemplate: null,
         summary: null,
         mindmap: null,
+        mindmapLoadError: "",
+        seriesMindmapLoadError: "",
         knowledgeCards: null,
         knowledgeCardsFeedback: null,
         notes: null,
@@ -671,8 +688,8 @@ export function workspaceReducer(state, action) {
         citationFocus: null,
         generationProgress: null,
         generationSnapshot: null,
-        generatingSeriesMindmap: false,
-        mindmapGenerationProgress: null,
+        generatingSeriesMindmap: restoringSeriesMindmap,
+        mindmapGenerationProgress: restoringSeriesMindmap ? activeSeriesMindmap.snapshot : null,
         generatingMindmapKey: null,
         savingNote: false,
         downloadingVideoKey: null,
@@ -720,6 +737,16 @@ export function workspaceReducer(state, action) {
         generatingAiSummary: isCurrentVideo ? false : state.generatingAiSummary,
         aiSummaryGenerationProgress: isCurrentVideo ? null : state.aiSummaryGenerationProgress,
         aiSummarySelectedTemplate: isCurrentVideo ? null : state.aiSummarySelectedTemplate,
+        mindmap: isCurrentVideo && action.mindmap !== undefined ? action.mindmap : state.mindmap,
+        mindmapLoading: isCurrentVideo && action.mindmap !== undefined ? false : state.mindmapLoading,
+        mindmapLoadError: isCurrentVideo && action.mindmap !== undefined
+          ? (action.mindmap === null && action.tools?.mindmap?.generated ? (action.mindmapError || "思维导图加载失败") : "")
+          : state.mindmapLoadError,
+        selectedNodeId: isCurrentVideo && action.mindmap !== undefined
+          ? (action.mindmap?.children?.[0]?.id ?? action.mindmap?.id ?? null)
+          : state.selectedNodeId,
+        knowledgeCards: isCurrentVideo && action.knowledgeCards !== undefined ? action.knowledgeCards : state.knowledgeCards,
+        knowledgeCardsLoading: isCurrentVideo && action.knowledgeCards !== undefined ? false : state.knowledgeCardsLoading,
       };
     }
     case "summary_loading_started":
@@ -747,6 +774,7 @@ export function workspaceReducer(state, action) {
       return {
         ...state,
         mindmapLoading: true,
+        mindmapLoadError: "",
         error: "",
       };
     case "mindmap_loaded":
@@ -757,11 +785,28 @@ export function workspaceReducer(state, action) {
         ...state,
         error: "",
       });
+    case "mindmap_load_failed":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
+      return {
+        ...state,
+        mindmapLoading: false,
+        mindmapLoadError: action.message || "思维导图加载失败",
+        error: action.message || "思维导图加载失败",
+      };
+    case "mindmap_reload_requested":
+      return {
+        ...state,
+        mindmapLoadError: "",
+        mindmapReloadNonce: (state.mindmapReloadNonce ?? 0) + 1,
+      };
     case "mindmap_cleared":
       return {
         ...state,
         mindmap: null,
         mindmapLoading: false,
+        mindmapLoadError: "",
         selectedNodeId: null,
       };
     case "knowledge_cards_loading_started":
@@ -1659,19 +1704,38 @@ export function workspaceReducer(state, action) {
           restoreLinkedDownloadStatus,
         ),
       };
-    case "mindmap_generation_started":
+    case "mindmap_generation_started": {
+      const initialSnapshot = { ...createRunningSnapshot("正在准备生成思维导图"), startedAt: action.startedAt };
+      const nextByKey = action.videoKey
+        ? { ...(state.mindmapGenerationByKey ?? {}), [`video:${action.videoKey}`]: { jobId: action.jobId ?? null, snapshot: initialSnapshot } }
+        : (state.mindmapGenerationByKey ?? {});
       return {
         ...state,
         generatingMindmapKey: action.videoKey,
-        mindmapGenerationProgress: { ...createRunningSnapshot("正在准备生成思维导图"), startedAt: action.startedAt },
+        mindmapLoadError: "",
+        mindmapGenerationByKey: nextByKey,
+        mindmapGenerationProgress: initialSnapshot,
         error: "",
       };
-    case "mindmap_generation_succeeded":
+    }
+    case "mindmap_generation_succeeded": {
+      const scopeKey = action.seriesId && action.videoId ? `video:${buildVideoKey(action.seriesId, action.videoId)}` : null;
+      const hasTracked = Boolean(scopeKey && Object.prototype.hasOwnProperty.call(state.mindmapGenerationByKey ?? {}, scopeKey));
       if (!matchesLoadScope(state, action)) {
-        return state;
+        if (!hasTracked) {
+          return state;
+        }
+        return {
+          ...state,
+          mindmapGenerationByKey: removeScopedValue(state.mindmapGenerationByKey, scopeKey),
+        };
       }
+      const nextByKey = hasTracked
+        ? removeScopedValue(state.mindmapGenerationByKey, scopeKey)
+        : (state.mindmapGenerationByKey ?? {});
       return createMindmapLoadedState(action.mindmap, {
         ...state,
+        mindmapGenerationByKey: nextByKey,
         tools: state.tools == null
           ? state.tools
           : {
@@ -1685,6 +1749,7 @@ export function workspaceReducer(state, action) {
           },
         generatingMindmapKey: null,
       });
+    }
     case "chat_pending_cleared": {
       const scopeKey = action.chatScopeKey;
       if (scopeKey == null) {
@@ -1820,7 +1885,7 @@ export function workspaceReducer(state, action) {
         knowledgeMemorySnapshot: action.snapshot,
       };
     case "series_mindmap_loading_started":
-      return { ...state, seriesMindmapLoading: true, error: "" };
+      return { ...state, seriesMindmapLoading: true, seriesMindmapLoadError: "", error: "" };
 
     case "series_mindmap_loaded":
       if (!matchesLoadScope(state, action)) {
@@ -1830,7 +1895,26 @@ export function workspaceReducer(state, action) {
         ...state,
         seriesMindmap: action.mindmap,
         seriesMindmapLoading: false,
+        seriesMindmapLoadError: "",
         seriesSelectedNodeId: action.mindmap?.children?.[0]?.id ?? action.mindmap?.id ?? null,
+      };
+
+    case "series_mindmap_load_failed":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
+      return {
+        ...state,
+        seriesMindmapLoading: false,
+        seriesMindmapLoadError: action.message || "加载系列导图失败",
+        error: action.message || "加载系列导图失败",
+      };
+
+    case "series_mindmap_reload_requested":
+      return {
+        ...state,
+        seriesMindmapLoadError: "",
+        seriesMindmapReloadNonce: (state.seriesMindmapReloadNonce ?? 0) + 1,
       };
 
     case "series_mindmap_cleared":
@@ -1838,46 +1922,120 @@ export function workspaceReducer(state, action) {
         ...state,
         seriesMindmap: null,
         seriesMindmapLoading: false,
+        seriesMindmapLoadError: "",
         generatingSeriesMindmap: false,
         seriesSelectedNodeId: null,
       };
 
-    case "series_mindmap_generation_started":
+    case "series_mindmap_generation_started": {
+      const initialSnapshot = { ...createRunningSnapshot("正在准备生成系列思维导图"), startedAt: action.startedAt };
+      const seriesId = action.seriesId ?? state.selectedSeriesId;
+      const nextByKey = seriesId
+        ? { ...(state.mindmapGenerationByKey ?? {}), [`series:${seriesId}`]: { jobId: action.jobId ?? null, snapshot: initialSnapshot } }
+        : (state.mindmapGenerationByKey ?? {});
       return {
         ...state,
         generatingSeriesMindmap: true,
-        mindmapGenerationProgress: { ...createRunningSnapshot("正在准备生成系列思维导图"), startedAt: action.startedAt },
+        seriesMindmapLoadError: "",
+        mindmapGenerationByKey: nextByKey,
+        mindmapGenerationProgress: initialSnapshot,
         error: "",
       };
+    }
 
-    case "series_mindmap_generation_succeeded":
+    case "series_mindmap_generation_succeeded": {
+      const scopeKey = action.seriesId ? `series:${action.seriesId}` : null;
+      const hasTracked = Boolean(scopeKey && Object.prototype.hasOwnProperty.call(state.mindmapGenerationByKey ?? {}, scopeKey));
       if (!matchesLoadScope(state, action)) {
-        return state;
+        if (!hasTracked) {
+          return state;
+        }
+        return {
+          ...state,
+          mindmapGenerationByKey: removeScopedValue(state.mindmapGenerationByKey, scopeKey),
+        };
       }
+      const nextByKey = hasTracked
+        ? removeScopedValue(state.mindmapGenerationByKey, scopeKey)
+        : (state.mindmapGenerationByKey ?? {});
       return {
         ...state,
         seriesMindmap: action.mindmap,
+        seriesMindmapLoadError: "",
         generatingSeriesMindmap: false,
+        mindmapGenerationByKey: nextByKey,
         seriesSelectedNodeId: action.mindmap?.children?.[0]?.id ?? action.mindmap?.id ?? null,
       };
-    case "mindmap_generation_progress_updated":
+    }
+    case "mindmap_generation_progress_updated": {
+      const scopeKey = action.seriesScope
+        ? (action.seriesId ? `series:${action.seriesId}` : null)
+        : (action.seriesId && action.videoId ? `video:${buildVideoKey(action.seriesId, action.videoId)}` : null);
+      const hasTracked = Boolean(scopeKey && Object.prototype.hasOwnProperty.call(state.mindmapGenerationByKey ?? {}, scopeKey));
+      const prevEntry = hasTracked ? state.mindmapGenerationByKey[scopeKey] : null;
+      const mergedSnapshot = {
+        ...action.snapshot,
+        startedAt: action.snapshot.startedAt ?? prevEntry?.snapshot?.startedAt ?? state.mindmapGenerationProgress?.startedAt,
+      };
+      const active = isGenerationSnapshotActive(mergedSnapshot);
       if (!matchesLoadScope(state, action)) {
-        return state;
+        if (!hasTracked) {
+          return state;
+        }
+        const nextByKey = active
+          ? { ...(state.mindmapGenerationByKey ?? {}), [scopeKey]: { jobId: action.jobId ?? prevEntry?.jobId ?? null, snapshot: mergedSnapshot } }
+          : removeScopedValue(state.mindmapGenerationByKey, scopeKey);
+        return {
+          ...state,
+          mindmapGenerationByKey: nextByKey,
+        };
       }
+      const nextByKey = scopeKey
+        ? (active
+          ? { ...(state.mindmapGenerationByKey ?? {}), [scopeKey]: { jobId: action.jobId ?? prevEntry?.jobId ?? null, snapshot: mergedSnapshot } }
+          : (hasTracked ? removeScopedValue(state.mindmapGenerationByKey, scopeKey) : (state.mindmapGenerationByKey ?? {})))
+        : (state.mindmapGenerationByKey ?? {});
+      const nextGeneratingMindmapKey = !action.seriesScope
+        ? (active && action.seriesId && action.videoId ? buildVideoKey(action.seriesId, action.videoId) : null)
+        : state.generatingMindmapKey;
+      const nextGeneratingSeriesMindmap = action.seriesScope
+        ? active
+        : state.generatingSeriesMindmap;
       return {
         ...state,
+        mindmapGenerationByKey: nextByKey,
+        generatingMindmapKey: nextGeneratingMindmapKey,
+        generatingSeriesMindmap: nextGeneratingSeriesMindmap,
         generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
-        mindmapGenerationProgress: {
-          ...action.snapshot,
-          startedAt: action.snapshot.startedAt ?? state.mindmapGenerationProgress?.startedAt,
-        },
+        mindmapGenerationProgress: mergedSnapshot,
       };
+    }
 
-    case "mindmap_generation_progress_cleared":
+    case "mindmap_generation_progress_cleared": {
+      const scopeKey = action.seriesScope
+        ? (action.seriesId ? `series:${action.seriesId}` : null)
+        : (action.seriesId && action.videoId ? `video:${buildVideoKey(action.seriesId, action.videoId)}` : null);
+      const hasTracked = Boolean(scopeKey && Object.prototype.hasOwnProperty.call(state.mindmapGenerationByKey ?? {}, scopeKey));
       if (!matchesLoadScope(state, action)) {
-        return state;
+        if (!hasTracked) {
+          return state;
+        }
+        return {
+          ...state,
+          mindmapGenerationByKey: removeScopedValue(state.mindmapGenerationByKey, scopeKey),
+        };
       }
-      return { ...state, mindmapGenerationProgress: null };
+      const nextByKey = hasTracked
+        ? removeScopedValue(state.mindmapGenerationByKey, scopeKey)
+        : (state.mindmapGenerationByKey ?? {});
+      return {
+        ...state,
+        mindmapGenerationByKey: nextByKey,
+        mindmapGenerationProgress: null,
+        generatingMindmapKey: action.seriesScope ? state.generatingMindmapKey : null,
+        generatingSeriesMindmap: action.seriesScope ? false : state.generatingSeriesMindmap,
+      };
+    }
     case "generation_notice_recorded":
       if (!matchesLoadScope(state, action)) {
         return state;

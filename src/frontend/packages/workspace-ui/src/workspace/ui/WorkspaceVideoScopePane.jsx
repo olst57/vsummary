@@ -49,9 +49,11 @@ export function WorkspaceVideoScopePane({
       followOverviewPlayback={followOverviewPlayback}
       onFollowOverviewPlaybackChange={onFollowOverviewPlaybackChange}
       mindmap={shell.mindmap}
+      mindmapLoadError={shell.mindmapLoadError}
       seriesMindmap={shell.seriesMindmap}
       seriesMindmapAvailable={shell.seriesMindmapAvailable}
       seriesMindmapLoading={generation.seriesMindmapLoading}
+      seriesMindmapLoadError={shell.seriesMindmapLoadError}
       generatingSeriesMindmap={generation.generatingSeriesMindmap}
       mindmapGenerationProgress={generation.mindmapGenerationProgress}
       knowledgeCards={shell.knowledgeCards}
@@ -118,6 +120,8 @@ export function WorkspaceVideoScopePane({
       }}
       onGenerateMindmap={actions.generateMindmap}
       onGenerateSeriesMindmap={actions.generateSeriesMindmap}
+      onRetryLoadMindmap={actions.retryLoadMindmap}
+      onRetryLoadSeriesMindmap={actions.retryLoadSeriesMindmap}
       onGenerateKnowledgeCards={actions.generateKnowledgeCards}
       onClearKnowledgeCardsFeedback={actions.clearKnowledgeCardsFeedback}
       onOpenSeriesStudyPlan={onOpenSeriesStudyPlan}

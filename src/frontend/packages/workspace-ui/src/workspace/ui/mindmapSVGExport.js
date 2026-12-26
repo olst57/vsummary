@@ -3,6 +3,126 @@ import * as d3 from "d3";
 
 const EXPORT_PADDING = 60;
 
+const EXPORT_FALLBACK_THEME = {
+  light: {
+    textColor: "rgb(28, 25, 23)",
+    codeColor: "rgb(68, 64, 60)",
+    codeBg: "rgb(245, 245, 244)",
+    circleOpenBg: "rgb(255, 255, 255)",
+    surfaceBg: "rgb(255, 255, 255)",
+  },
+  dark: {
+    textColor: "rgb(232, 230, 222)",
+    codeColor: "rgb(222, 220, 211)",
+    codeBg: "rgb(43, 50, 47)",
+    circleOpenBg: "rgb(32, 37, 35)",
+    surfaceBg: "rgb(32, 37, 35)",
+  },
+};
+
+const LAYOUT_CLASSES_TO_STRIP = ["absolute", "inset-0", "w-full", "h-full"];
+const RGB_TRIPLET_RE = /^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/;
+
+function isConcreteColorValue(value) {
+  if (!value || typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || /var\(/i.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === "transparent" || lower === "rgba(0, 0, 0, 0)" || lower === "initial" || lower === "inherit") {
+    return false;
+  }
+  return true;
+}
+
+function formatTokenFallbackColor(rawToken) {
+  const trimmed = String(rawToken ?? "").trim();
+  if (!trimmed || /var\(/i.test(trimmed)) return null;
+  if (RGB_TRIPLET_RE.test(trimmed)) {
+    const [r, g, b] = trimmed.split(/\s+/);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  return trimmed;
+}
+
+function resolveExportThemeColors(svgNode) {
+  const isDark =
+    Boolean(svgNode.classList?.contains("markmap-dark")) ||
+    (typeof document !== "undefined" && Boolean(document.documentElement?.classList?.contains("dark")));
+  const fallback = isDark ? EXPORT_FALLBACK_THEME.dark : EXPORT_FALLBACK_THEME.light;
+
+  if (typeof window === "undefined" || typeof document === "undefined" || typeof window.getComputedStyle !== "function") {
+    return fallback;
+  }
+
+  const computedSvg = window.getComputedStyle(svgNode);
+  const hostParent = svgNode.parentNode && svgNode.parentNode.nodeType === 1
+    ? svgNode.parentNode
+    : document.body;
+
+  // Use a temporary DOM probe element with non-inherited background-color so the
+  // browser expands arbitrary CSS color expressions (rgb(var(--token)), #hex,
+  // hsl(...), oklch(...), etc.) into concrete standalone rgb(...) values.
+  const probe = hostParent ? document.createElement("span") : null;
+  if (probe && hostParent) {
+    probe.style.position = "fixed";
+    probe.style.width = "0";
+    probe.style.height = "0";
+    probe.style.overflow = "hidden";
+    probe.style.pointerEvents = "none";
+    probe.style.visibility = "hidden";
+    hostParent.appendChild(probe);
+  }
+
+  const probeCssColor = (candidate) => {
+    if (!candidate || typeof candidate !== "string") return null;
+    const trimmed = candidate.trim();
+    if (!trimmed) return null;
+    if (probe) {
+      probe.style.backgroundColor = "";
+      probe.style.backgroundColor = trimmed;
+      const resolved = window.getComputedStyle(probe).backgroundColor;
+      if (isConcreteColorValue(resolved)) {
+        return resolved.trim();
+      }
+    }
+    return isConcreteColorValue(trimmed) ? trimmed : null;
+  };
+
+  const resolveVariable = (markmapVar, tokenVar, defaultColor) => {
+    const inlineValue = svgNode.style?.getPropertyValue?.(markmapVar)?.trim() || "";
+    const computedValue = computedSvg?.getPropertyValue?.(markmapVar)?.trim() || "";
+    const rawToken = computedSvg?.getPropertyValue?.(tokenVar)?.trim()
+      || window.getComputedStyle(document.documentElement)?.getPropertyValue?.(tokenVar)?.trim()
+      || "";
+
+    const candidates = [
+      inlineValue,
+      computedValue,
+      `rgb(var(${tokenVar}))`,
+      `var(${tokenVar})`,
+      rawToken ? formatTokenFallbackColor(rawToken) : null,
+    ];
+    for (const candidate of candidates) {
+      const resolved = probeCssColor(candidate);
+      if (resolved) {
+        return resolved;
+      }
+    }
+    return defaultColor;
+  };
+
+  try {
+    const textColor = resolveVariable("--markmap-text-color", "--strong", fallback.textColor);
+    const codeColor = resolveVariable("--markmap-code-color", "--body", fallback.codeColor);
+    const codeBg = resolveVariable("--markmap-code-bg", "--soft", fallback.codeBg);
+    const circleOpenBg = resolveVariable("--markmap-circle-open-bg", "--surface", fallback.circleOpenBg);
+    const surfaceBg = resolveVariable("--markmap-circle-open-bg", "--surface", fallback.surfaceBg);
+    return { textColor, codeColor, codeBg, circleOpenBg, surfaceBg };
+  } finally {
+    probe?.remove();
+  }
+}
+
 /**
  * Export the full markmap as an SVG, sized to the natural content bounds
  * (not the user's current pan/zoom). Strategy:
@@ -13,9 +133,11 @@ const EXPORT_PADDING = 60;
  *      `state.rect + 60px padding` so the entire content renders at 1:1.
  *   4. On the clone: remove the `transform` attribute on the inner <g> so the
  *      content is positioned in the new viewBox, not by the user's pan/zoom.
- *   5. Serialize the clone to a string, wrap in a Blob with `image/svg+xml`,
+ *   5. Inline resolved theme colors & insert a viewBox-aligned background
+ *      `<rect>` so the exported SVG renders cleanly outside the application.
+ *   6. Serialize the clone to a string, wrap in a Blob with `image/svg+xml`,
  *      trigger a download via a temporary <a download> click, revoke the blob URL.
- *   6. Restore the live SVG's d3-zoom transform in `finally` (defensive — the
+ *   7. Restore the live SVG's d3-zoom transform in `finally` (defensive — the
  *      live SVG was never mutated, so this is a no-op safety net in case a
  *      future change accidentally writes to the live node).
  *
@@ -56,8 +178,11 @@ export async function exportMindmapAsSVG(mm, filename) {
       );
     }
 
+    const viewBoxX = x1 - EXPORT_PADDING;
+    const viewBoxY = y1 - EXPORT_PADDING;
     const paddedWidth = contentWidth + EXPORT_PADDING * 2;
     const paddedHeight = contentHeight + EXPORT_PADDING * 2;
+    const resolvedTheme = resolveExportThemeColors(svgNode);
 
     // Clone the live SVG so the user's view is not modified by the export.
     const clone = svgNode.cloneNode(true);
@@ -65,12 +190,42 @@ export async function exportMindmapAsSVG(mm, filename) {
     clone.setAttribute("height", String(paddedHeight));
     clone.setAttribute(
       "viewBox",
-      `${x1 - EXPORT_PADDING} ${y1 - EXPORT_PADDING} ${paddedWidth} ${paddedHeight}`,
+      `${viewBoxX} ${viewBoxY} ${paddedWidth} ${paddedHeight}`,
     );
+    // Strip Tailwind layout utility classes meant only for the live viewport.
+    for (const cls of LAYOUT_CLASSES_TO_STRIP) {
+      clone.classList?.remove(cls);
+    }
+    // Replace unresolved app CSS variables (e.g. `rgb(var(--strong))`) with
+    // concrete standalone colors so external SVG viewers render legibly.
+    if (clone.style?.setProperty) {
+      clone.style.setProperty("--markmap-text-color", resolvedTheme.textColor);
+      clone.style.setProperty("--markmap-code-color", resolvedTheme.codeColor);
+      clone.style.setProperty("--markmap-code-bg", resolvedTheme.codeBg);
+      clone.style.setProperty("--markmap-circle-open-bg", resolvedTheme.circleOpenBg);
+      clone.style.background = resolvedTheme.surfaceBg;
+    }
     // Remove d3-zoom's transform on the inner <g> so the content renders at
     // 1:1 in the new viewBox, not at the user's current pan/zoom.
     const innerG = clone.querySelector("g");
     if (innerG) innerG.removeAttribute("transform");
+
+    // Insert a background <rect> aligned to the exact (possibly negative)
+    // viewBox origin before <g> so standalone tools (Figma/Illustrator/viewers
+    // that ignore root CSS background) paint the full canvas behind the graph.
+    const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    bgRect.setAttribute("x", String(viewBoxX));
+    bgRect.setAttribute("y", String(viewBoxY));
+    bgRect.setAttribute("width", String(paddedWidth));
+    bgRect.setAttribute("height", String(paddedHeight));
+    bgRect.setAttribute("fill", resolvedTheme.surfaceBg);
+    bgRect.setAttribute("data-mindmap-export-bg", "true");
+    if (innerG && innerG.parentNode === clone) {
+      clone.insertBefore(bgRect, innerG);
+    } else {
+      clone.insertBefore(bgRect, clone.firstChild);
+    }
+
     // Defense in depth: the live DOM is already escaped before rendering, but
     // never let executable markup ride along into the exported file either.
     sanitizeSvgClone(clone);

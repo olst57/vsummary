@@ -172,6 +172,14 @@ export function useWorkspaceController() {
     dispatch({ type: "error_cleared" });
   }
 
+  function onRetryLoadMindmap() {
+    dispatch({ type: "mindmap_reload_requested" });
+  }
+
+  function onRetryLoadSeriesMindmap() {
+    dispatch({ type: "series_mindmap_reload_requested" });
+  }
+
   function onDismissGenerationNotice() {
     dispatch({ type: "generation_notice_dismissed" });
   }
@@ -255,9 +263,11 @@ export function useWorkspaceController() {
     tools,
     summary,
     mindmap,
+    mindmapLoadError: state.mindmapLoadError,
     seriesMindmap,
     seriesMindmapAvailable,
     seriesMindmapLoading,
+    seriesMindmapLoadError: state.seriesMindmapLoadError,
     generatingSeriesMindmap,
     mindmapGenerationProgress,
     knowledgeCards: state.knowledgeCards,
@@ -312,6 +322,8 @@ export function useWorkspaceController() {
     onRestoreAutomaticTranscript: contentActions.onRestoreAutomaticTranscript,
     onGenerateMindmap: contentActions.onGenerateMindmap,
     onGenerateSeriesMindmap: contentActions.onGenerateSeriesMindmap,
+    onRetryLoadMindmap,
+    onRetryLoadSeriesMindmap,
     onGenerateSeries: contentActions.onGenerateSeries,
     onCancelGeneration: contentActions.onCancelGeneration,
     onGenerateKnowledgeCards: contentActions.onGenerateKnowledgeCards,

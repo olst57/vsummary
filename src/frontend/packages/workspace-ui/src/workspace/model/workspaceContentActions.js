@@ -440,9 +440,17 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
                 loadWorkspaceLibrary(),
                 loadVideoTools(seriesId, videoId),
               ]);
-              const [summary, aiSummary] = await Promise.all([
+              const [summary, aiSummary, mindmapResult, knowledgeCards] = await Promise.all([
                 tools?.overview?.generated ? loadVideoSummary(seriesId, videoId) : Promise.resolve(null),
                 tools?.aiSummary?.generated ? loadVideoAiSummary(seriesId, videoId) : Promise.resolve(null),
+                tools?.mindmap?.generated && typeof loadVideoMindmap === "function"
+                  ? loadVideoMindmap(seriesId, videoId)
+                    .then((value) => ({ value, error: "" }))
+                    .catch((err) => ({ value: null, error: errorMessage(err, "思维导图加载失败") }))
+                  : Promise.resolve({ value: null, error: "" }),
+                tools?.knowledgeCards?.generated && typeof loadVideoKnowledgeCards === "function"
+                  ? loadVideoKnowledgeCards(seriesId, videoId).catch(() => null)
+                  : Promise.resolve(null),
               ]);
               dispatch({
                 type: "video_generation_content_refreshed",
@@ -451,6 +459,9 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
                 library,
                 summary,
                 aiSummary,
+                mindmap: mindmapResult.value,
+                mindmapError: mindmapResult.error,
+                knowledgeCards,
                 tools,
               });
             } catch (error) {
@@ -848,35 +859,69 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     try {
       const submitted = await generateVideoMindmap(seriesId, videoId, maxDepth);
       if (callEpoch !== contentActionsEpoch) return;
-      const unsubscribe = trackSubscriptionFor(callEpoch)(subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
-        dispatch({ type: "mindmap_generation_progress_updated", snapshot, seriesId, videoId });
-        if (snapshot.status === "completed") {
-          unsubscribe();
-          try {
-            const mindmap = await loadVideoMindmap(seriesId, videoId);
-            dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
-            dispatch({ type: "mindmap_generation_succeeded", mindmap, seriesId, videoId });
-          } catch (error) {
+      const subscriptionKey = submitted.jobId ? `mindmap:${submitted.jobId}` : null;
+      if (subscriptionKey && hasActiveGenerationSubscription(api, subscriptionKey)) {
+        return;
+      }
+      const releaseRegistry = subscriptionKey
+        ? registerActiveGenerationSubscription(api, subscriptionKey)
+        : () => {};
+      let rawUnsubscribe = null;
+      let finished = false;
+      const unsubscribe = trackSubscriptionFor(callEpoch)(() => {
+        finished = true;
+        releaseRegistry();
+        if (typeof rawUnsubscribe === "function") {
+          const fn = rawUnsubscribe;
+          rawUnsubscribe = null;
+          fn();
+        }
+      });
+      try {
+        rawUnsubscribe = subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
+          dispatch({
+            type: "mindmap_generation_progress_updated",
+            snapshot,
+            jobId: submitted.jobId,
+            seriesId,
+            videoId,
+          });
+          if (snapshot.status === "completed") {
+            unsubscribe();
+            try {
+              const mindmap = await loadVideoMindmap(seriesId, videoId);
+              dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
+              dispatch({ type: "mindmap_generation_succeeded", mindmap, seriesId, videoId });
+            } catch (error) {
+              dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
+              dispatch({
+                type: "mindmap_load_failed",
+                seriesId,
+                videoId,
+                message: error instanceof Error ? error.message : "思维导图加载失败",
+              });
+            }
+          }
+          if (snapshot.status === "failed" || snapshot.status === "cancelled") {
+            unsubscribe();
             dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
             dispatch({
               type: "load_failed",
               seriesId,
               videoId,
-              message: error instanceof Error ? error.message : "思维导图加载失败",
+              message: snapshot.error || snapshot.detail || "生成失败",
             });
           }
-        }
-        if (snapshot.status === "failed" || snapshot.status === "cancelled") {
-          unsubscribe();
-          dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
-          dispatch({
-            type: "load_failed",
-            seriesId,
-            videoId,
-            message: snapshot.error || snapshot.detail || "生成失败",
-          });
-        }
-      }));
+        });
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      if (finished && typeof rawUnsubscribe === "function") {
+        const fn = rawUnsubscribe;
+        rawUnsubscribe = null;
+        fn();
+      }
     } catch (error) {
       dispatch({ type: "mindmap_generation_progress_cleared", seriesId, videoId });
       dispatch({
@@ -894,38 +939,71 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
 
     const seriesId = state.selectedSeriesId;
     const seriesScopeAction = { seriesId, seriesScope: true };
-    dispatch({ type: "series_mindmap_generation_started", startedAt: Date.now() / 1000 });
+    dispatch({ type: "series_mindmap_generation_started", seriesId, startedAt: Date.now() / 1000 });
 
     try {
       const submitted = await generateSeriesMindmap(seriesId, maxDepth);
       if (callEpoch !== contentActionsEpoch) return;
-      const unsubscribe = trackSubscriptionFor(callEpoch)(subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
-        dispatch({ type: "mindmap_generation_progress_updated", snapshot, ...seriesScopeAction });
-        if (snapshot.status === "completed") {
-          unsubscribe();
-          try {
-            const mindmap = await loadSeriesMindmap(seriesId);
-            dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
-            dispatch({ type: "series_mindmap_generation_succeeded", mindmap, ...seriesScopeAction });
-          } catch (error) {
+      const subscriptionKey = submitted.jobId ? `series-mindmap:${submitted.jobId}` : null;
+      if (subscriptionKey && hasActiveGenerationSubscription(api, subscriptionKey)) {
+        return;
+      }
+      const releaseRegistry = subscriptionKey
+        ? registerActiveGenerationSubscription(api, subscriptionKey)
+        : () => {};
+      let rawUnsubscribe = null;
+      let finished = false;
+      const unsubscribe = trackSubscriptionFor(callEpoch)(() => {
+        finished = true;
+        releaseRegistry();
+        if (typeof rawUnsubscribe === "function") {
+          const fn = rawUnsubscribe;
+          rawUnsubscribe = null;
+          fn();
+        }
+      });
+      try {
+        rawUnsubscribe = subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
+          dispatch({
+            type: "mindmap_generation_progress_updated",
+            snapshot,
+            jobId: submitted.jobId,
+            ...seriesScopeAction,
+          });
+          if (snapshot.status === "completed") {
+            unsubscribe();
+            try {
+              const mindmap = await loadSeriesMindmap(seriesId);
+              dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
+              dispatch({ type: "series_mindmap_generation_succeeded", mindmap, ...seriesScopeAction });
+            } catch (error) {
+              dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
+              dispatch({
+                type: "series_mindmap_load_failed",
+                ...seriesScopeAction,
+                message: error instanceof Error ? error.message : "系列导图加载失败",
+              });
+            }
+          }
+          if (snapshot.status === "failed" || snapshot.status === "cancelled") {
+            unsubscribe();
             dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
             dispatch({
               type: "load_failed",
               ...seriesScopeAction,
-              message: error instanceof Error ? error.message : "系列导图加载失败",
+              message: snapshot.error || snapshot.detail || "系列导图生成失败",
             });
           }
-        }
-        if (snapshot.status === "failed" || snapshot.status === "cancelled") {
-          unsubscribe();
-          dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
-          dispatch({
-            type: "load_failed",
-            ...seriesScopeAction,
-            message: snapshot.error || snapshot.detail || "系列导图生成失败",
-          });
-        }
-      }));
+        });
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      if (finished && typeof rawUnsubscribe === "function") {
+        const fn = rawUnsubscribe;
+        rawUnsubscribe = null;
+        fn();
+      }
     } catch (error) {
       dispatch({ type: "mindmap_generation_progress_cleared", ...seriesScopeAction });
       dispatch({
