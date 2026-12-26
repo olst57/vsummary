@@ -40,7 +40,7 @@ class LiteLLMVisualSummaryEnricher:
             "content": build_multimodal_user_content(text=prompt, image_paths=[frame.path for frame in frames]),
         }
         request = self._gateway.acomplete_structured([message], response_model=MultimodalSummaryPayload,
-            validation_context=summary_repair_context(video.duration_seconds))
+            validation_context=summary_repair_context(video.duration_seconds, require_content=True))
         try:
             payload = await cancellable_await(request, cancellation) if cancellation else await request
         except (GenerateCancelledError, asyncio.CancelledError):

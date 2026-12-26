@@ -15,15 +15,29 @@ from backend.shared.llm.diagnostics import log_llm_event
 # 校验上下文键：开启后 `SummaryPayload` 在校验前自动修正 LLM 常见的章节时间小错。
 # 只给 LLM 生成路径开启；用户手动编辑总结时仍按原规则严格校验。
 REPAIR_CHAPTERS_CONTEXT_KEY = "repair_summary_chapters"
+REQUIRE_SUMMARY_CONTENT_CONTEXT_KEY = "require_summary_content"
 VIDEO_DURATION_CONTEXT_KEY = "video_duration_seconds"
 # 超过该阈值的大跨度倒序（如 [1490.8, 303.2]）属于严重时间轴错乱，而非边界微差；
 # 不应静默吞并章节，应原样交给校验报错，触发重试与分段编号时间对齐 fallback。
 MAX_REPAIRABLE_INVERSION_SECONDS = 30.0
 
 
-def summary_repair_context(video_duration_seconds: float | None) -> dict[str, object]:
-    """构造开启章节自动修正的 Pydantic 校验上下文。"""
-    return {REPAIR_CHAPTERS_CONTEXT_KEY: True, VIDEO_DURATION_CONTEXT_KEY: video_duration_seconds}
+def summary_repair_context(
+    video_duration_seconds: float | None,
+    *,
+    require_content: bool = False,
+) -> dict[str, object]:
+    """构造开启章节自动修正的 Pydantic 校验上下文。
+
+    Args:
+        video_duration_seconds: 视频总时长（秒），用于末章结束时间对齐。
+        require_content: 是否启用 LLM 生成门禁（要求章节/核心总结非空且禁止未知顶层字段）。
+    """
+    return {
+        REPAIR_CHAPTERS_CONTEXT_KEY: True,
+        REQUIRE_SUMMARY_CONTENT_CONTEXT_KEY: require_content,
+        VIDEO_DURATION_CONTEXT_KEY: video_duration_seconds,
+    }
 
 
 class SummaryChapterPayload(BaseModel):
@@ -81,6 +95,13 @@ class SummaryPayload(BaseModel):
     @classmethod
     def repair_chapter_times(cls, data: Any, info: ValidationInfo) -> Any:
         context = info.context or {}
+        if isinstance(data, dict) and context.get(REQUIRE_SUMMARY_CONTENT_CONTEXT_KEY):
+            unknown_keys = sorted(set(data.keys()) - set(cls.model_fields.keys()))
+            if unknown_keys:
+                raise ValueError(
+                    f"总结 JSON 包含未定义的顶层字段：{', '.join(unknown_keys)}。"
+                    "请输出完整的顶层总结对象，不要输出单个章节对象或多余字段。"
+                )
         if not context.get(REPAIR_CHAPTERS_CONTEXT_KEY) or not isinstance(data, dict):
             return data
         chapters = data.get("chapters")
@@ -93,7 +114,19 @@ class SummaryPayload(BaseModel):
         return {**data, "chapters": repaired}
 
     @model_validator(mode="after")
-    def validate_chapter_sequence(self) -> "SummaryPayload":
+    def validate_chapter_sequence(self, info: ValidationInfo) -> "SummaryPayload":
+        context = info.context or {}
+        if context.get(REQUIRE_SUMMARY_CONTENT_CONTEXT_KEY):
+            if not self.title.strip():
+                raise ValueError("总结 title 不能为空。")
+            if not self.chapters:
+                raise ValueError(
+                    "总结 chapters 不能为空，请按时间顺序输出至少一个包含完整摘要与要点的章节。"
+                )
+            if not self.one_sentence_summary.strip() or not self.core_problem.strip():
+                raise ValueError(
+                    "总结缺少核心字段：one_sentence_summary 与 core_problem 不能为空。"
+                )
         if len({chapter.id for chapter in self.chapters}) != len(self.chapters):
             raise ValueError("章节 id 不能重复。")
         for previous, current in zip(self.chapters, self.chapters[1:]):

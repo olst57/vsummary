@@ -415,13 +415,23 @@ class KnowledgeCardGenerator(Protocol):
         *,
         title: str,
         summary_data: dict[str, object],
+        transcript_text: str = "",
+        ai_summary_text: str = "",
         visual_evidence_text: str = "",
         visual_frame_paths: list[Path] | None = None,
     ) -> list[KnowledgeCardDTO]:
         """基于总结数据生成知识卡列表；不与文件系统交互。"""
 
-    async def arun(self, *, title: str, summary_data: dict[str, object],
-        visual_evidence_text: str = "", visual_frame_paths: list[Path] | None = None) -> list[KnowledgeCardDTO]:
+    async def arun(
+        self,
+        *,
+        title: str,
+        summary_data: dict[str, object],
+        transcript_text: str = "",
+        ai_summary_text: str = "",
+        visual_evidence_text: str = "",
+        visual_frame_paths: list[Path] | None = None,
+    ) -> list[KnowledgeCardDTO]:
         """异步生成，允许任务取消时中断模型等待。"""
 
 

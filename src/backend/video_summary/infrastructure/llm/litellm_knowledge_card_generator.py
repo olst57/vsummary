@@ -130,14 +130,18 @@ class LiteLLMKnowledgeCardGenerator:
         *,
         title: str,
         summary_data: dict[str, object],
+        transcript_text: str = "",
+        ai_summary_text: str = "",
         visual_evidence_text: str = "",
         visual_frame_paths: list[Path] | None = None,
     ) -> list[KnowledgeCardDTO]:
-        """根据总结数据生成一批清洗后的知识卡片。
+        """根据总结数据与补充事实依据生成一批清洗后的知识卡片。
 
         Args:
             title: 视频标题，用于在提示词中给 LLM 上下文。
             summary_data: 已生成的总结数据字典，会被 JSON 序列化后注入提示词。
+            transcript_text: 可选转写文本，按与导图一致的字符预算截断后注入提示词。
+            ai_summary_text: 可选 AI 概括正文，优先作为补充依据并共享截断预算。
 
         Returns:
             经过空白裁剪、去重限长、关联补全后的 `KnowledgeCardDTO` 列表；
@@ -149,6 +153,8 @@ class LiteLLMKnowledgeCardGenerator:
         prompt = build_knowledge_card_prompt(
             title=title,
             summary_data=summary_data,
+            transcript_text=transcript_text,
+            ai_summary_text=ai_summary_text,
             visual_evidence_text=visual_evidence_text,
             output_language=getattr(self._gateway, "output_language", "auto"),
         )
@@ -202,6 +208,8 @@ class ConfiguredKnowledgeCardGenerator:
         *,
         title: str,
         summary_data: dict[str, object],
+        transcript_text: str = "",
+        ai_summary_text: str = "",
         visual_evidence_text: str = "",
         visual_frame_paths: list[Path] | None = None,
     ) -> list[KnowledgeCardDTO]:
@@ -220,17 +228,33 @@ class ConfiguredKnowledgeCardGenerator:
         return generator.run(
             title=title,
             summary_data=summary_data,
+            transcript_text=transcript_text,
+            ai_summary_text=ai_summary_text,
             visual_evidence_text=visual_evidence_text if visual_input == "evidence" else "",
             visual_frame_paths=visual_frame_paths if visual_input == "frames" else None,
         )
 
-    async def arun(self, *, title, summary_data, visual_evidence_text='', visual_frame_paths=None):
+    async def arun(
+        self,
+        *,
+        title,
+        summary_data,
+        transcript_text="",
+        ai_summary_text="",
+        visual_evidence_text="",
+        visual_frame_paths=None,
+    ):
         generator = self._get_generator()
         settings = load_effective_settings(config_path=self._config_path, root_dir=self._root_dir)
         visual_input = settings.generation.cards_visual_input
-        return await generator.arun(title=title, summary_data=summary_data,
-            visual_evidence_text=visual_evidence_text if visual_input == 'evidence' else '',
-            visual_frame_paths=visual_frame_paths if visual_input == 'frames' else None)
+        return await generator.arun(
+            title=title,
+            summary_data=summary_data,
+            transcript_text=transcript_text,
+            ai_summary_text=ai_summary_text,
+            visual_evidence_text=visual_evidence_text if visual_input == "evidence" else "",
+            visual_frame_paths=visual_frame_paths if visual_input == "frames" else None,
+        )
 
     def _get_generator(self) -> LiteLLMKnowledgeCardGenerator:
         """读取配置文件签名并按需重建/复用生成器。
@@ -257,26 +281,68 @@ class ConfiguredKnowledgeCardGenerator:
             return self._cached_generator
 
 
+_MAX_KNOWLEDGE_CARD_SUPPLEMENT_CHARS = 3000
+_KNOWLEDGE_CARD_IGNORED_CHAPTER_FIELDS = frozenset(
+    {"image_filename", "image_timestamp_seconds", "image_url", "transcript_segments"}
+)
+
+
+def _strip_knowledge_card_irrelevant_fields(summary_data: dict[str, object]) -> dict[str, object]:
+    """剥离截图与逐字稿挂载字段，避免冗余数据挤占提示词预算。"""
+    cleaned = dict(summary_data)
+    chapters = cleaned.get("chapters")
+    if isinstance(chapters, list):
+        cleaned["chapters"] = [
+            {
+                key: value
+                for key, value in chapter.items()
+                if key not in _KNOWLEDGE_CARD_IGNORED_CHAPTER_FIELDS
+            }
+            if isinstance(chapter, dict)
+            else chapter
+            for chapter in chapters
+        ]
+    return cleaned
+
+
 def build_knowledge_card_prompt(
     *,
     title: str,
     summary_data: dict[str, object],
+    transcript_text: str = "",
+    ai_summary_text: str = "",
     visual_evidence_text: str = "",
     output_language: str = "auto",
 ) -> str:
     """渲染知识卡片提示词模板。
 
+    补充依据（`ai_summary_text` / `transcript_text`）与导图管线保持同一 3000 字符上限，
+    防止长视频 prompt 膨胀同时避免空壳总结触发幻觉。
+
     Args:
         title: 视频标题。
         summary_data: 总结数据字典，使用 `ensure_ascii=False` 以保留中文。
+        transcript_text: 可选转写文本。
+        ai_summary_text: 可选 AI 概括正文。
 
     Returns:
         渲染完成的提示词字符串。
     """
+    compact_summary = _strip_knowledge_card_irrelevant_fields(summary_data)
     prompt = KNOWLEDGE_CARD_PROMPT_TEMPLATE.format(
         title=title,
-        summary_json=json.dumps(summary_data, ensure_ascii=False, indent=2),
+        summary_json=json.dumps(compact_summary, ensure_ascii=False, indent=2),
     )
+    remaining = _MAX_KNOWLEDGE_CARD_SUPPLEMENT_CHARS
+    cleaned_ai_summary = ai_summary_text.strip()
+    if cleaned_ai_summary and remaining > 0:
+        ai_excerpt = cleaned_ai_summary[:remaining]
+        prompt = f"{prompt}\nAI 概括补充（节选）：\n{ai_excerpt}\n"
+        remaining -= len(ai_excerpt)
+    cleaned_transcript = transcript_text.strip()
+    if cleaned_transcript and remaining > 0:
+        transcript_excerpt = cleaned_transcript[:remaining]
+        prompt = f"{prompt}\n转写参考（节选）：\n{transcript_excerpt}\n"
     if visual_evidence_text.strip():
         prompt = f"{prompt}\n画面证据：\n{visual_evidence_text.strip()}\n"
     return prompt + build_output_language_rule(output_language)

@@ -328,8 +328,19 @@ class FakeGateway:
         self.text_temperatures.append(temperature)
         return "## 片段主题\n- 示例片段摘要"
 
-    async def acomplete_structured(self, messages, *, response_model, temperature=0, retries=2, validation_context=None, stop_retry_on=None):
-        del response_model, retries, validation_context, stop_retry_on
+    async def acomplete_structured(
+        self,
+        messages,
+        *,
+        response_model,
+        temperature=0,
+        retries=2,
+        validation_context=None,
+        stop_retry_on=None,
+        fallback_mode_on=None,
+        drop_previous_output_on=None,
+    ):
+        del response_model, retries, validation_context, stop_retry_on, fallback_mode_on, drop_previous_output_on
         self.structured_call_count += 1
         self.structured_messages.append(list(messages))
         self.structured_temperatures.append(temperature)

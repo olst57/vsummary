@@ -162,11 +162,28 @@ def _extract_fenced_json(text: str, *, require_object: bool = False) -> object |
     return None
 
 
-def _extract_balanced_json(text: str, *, require_object: bool = False) -> object | None:
-    """从文本中用括号平衡扫描提取 JSON。
+_SINGLE_FENCE_RE = re.compile(r"^```(?:json)?\s*([\s\S]*?)\s*```$", re.IGNORECASE)
+_JSON_OBJECT_START_RE = re.compile(r'\{\s*"')
 
-    找到每个 ``{``（或 ``require_object=False`` 时的 ``{`` ``[``），
-    向前扫描直到找到匹配的闭合括号，对该区间的子串尝试 ``json.loads``。
+
+def _strip_outer_fence(text: str) -> str:
+    """若整段文本被单一 Markdown 代码块围栏包裹，返回围栏内去空白后的正文。"""
+    match = _SINGLE_FENCE_RE.fullmatch(text.strip())
+    if match is None:
+        return text.strip()
+    return match.group(1).strip()
+
+
+def _extract_balanced_json(text: str, *, require_object: bool = False) -> object | None:
+    """从文本中用括号平衡扫描提取顶层 JSON。
+
+    防御规则：
+    - 若去空白/去最外层围栏后文本本身以 ``{``（或 ``require_object=False`` 时的 ``[``）开头，
+      说明整段输出本就是 JSON 文档，外层解析失败时绝不向内层子对象降级提取；
+    - 扫描正文夹带的 JSON 时，若某个外层 ``{...}``/``[...]`` 已配平但 ``json.loads`` 失败，
+      游标直接跳到 ``end_index + 1``，绝不在其内部捞取嵌套子对象；
+    - 若遇到 JSON 对象起始特征（``{\\s*"``）却无法配平（例如奇数个未转义引号或输出截断），
+      直接判定失败，严禁继续向内扫描捞取子对象。
 
     Args:
         text: LLM 返回的原始文本。
@@ -176,17 +193,34 @@ def _extract_balanced_json(text: str, *, require_object: bool = False) -> object
         解析成功返回 Python 对象，否则返回 ``None``。
     """
     opening_chars = "{" if require_object else "{["
-    start_indexes = [index for index, char in enumerate(text) if char in opening_chars]
-    for start_index in start_indexes:
-        end_index = _find_balanced_end(text, start_index)
+    candidate_text = _strip_outer_fence(text)
+    if candidate_text and candidate_text[0] in opening_chars:
+        end_index = _find_balanced_end(candidate_text, 0)
         if end_index is None:
-            continue
-        candidate = text[start_index : end_index + 1]
-        loaded = _try_json_load(candidate)
-        if loaded is not None:
-            if require_object and not isinstance(loaded, dict):
-                continue
+            return None
+        loaded = _try_json_load(candidate_text[: end_index + 1])
+        if loaded is not None and (not require_object or isinstance(loaded, dict)):
             return loaded
+        return None
+
+    index = 0
+    length = len(candidate_text)
+    while index < length:
+        char = candidate_text[index]
+        if char not in opening_chars:
+            index += 1
+            continue
+        end_index = _find_balanced_end(candidate_text, index)
+        if end_index is None:
+            if char == "{" and _JSON_OBJECT_START_RE.match(candidate_text, index):
+                return None
+            index += 1
+            continue
+        candidate = candidate_text[index : end_index + 1]
+        loaded = _try_json_load(candidate)
+        if loaded is not None and (not require_object or isinstance(loaded, dict)):
+            return loaded
+        index = end_index + 1
     return None
 
 

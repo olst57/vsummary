@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 
+from pydantic import ValidationError
+
 from backend.shared.llm import LiteLLMCompletionGateway, StructuredValidationError
 from backend.shared.llm.diagnostics import log_llm_event
 from backend.video_summary.domain.models import SummaryDocument, Transcript, VideoAsset
@@ -33,6 +35,13 @@ from backend.video_summary.generation import (
 
 # 整份概括的完整生成次数上限（与网关默认 retries=2 一致）。
 _SUMMARY_STRUCTURED_ATTEMPTS = 3
+
+
+def _should_fallback_summary_mode(error: Exception | None) -> bool:
+    """JSON 解析失败或非章节时间类结构/非空校验失败时，降级结构化模式并丢弃坏输出。"""
+    if error is None or is_chapter_time_validation_error(error):
+        return False
+    return isinstance(error, (ValueError, ValidationError))
 
 
 class LiteLLMCompletionSummarizer(Summarizer):
@@ -192,8 +201,10 @@ class LiteLLMCompletionSummarizer(Summarizer):
             response_model=SummaryPayload,
             temperature=self._summary_temperature,
             retries=retries,
-            validation_context=summary_repair_context(video.duration_seconds),
+            validation_context=summary_repair_context(video.duration_seconds, require_content=True),
             stop_retry_on=stop_retry_on,
+            fallback_mode_on=_should_fallback_summary_mode,
+            drop_previous_output_on=_should_fallback_summary_mode,
         )
         return await cancellable_await(coro, cancellation) if cancellation else await coro
 

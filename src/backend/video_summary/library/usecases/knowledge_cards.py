@@ -92,10 +92,19 @@ class GenerateVideoKnowledgeCards:
         if summary is None:
             return None
 
+        transcript_text = _read_transcript_text(self._workspace, series_id, video_id)
+        ai_summary_text = _read_ai_summary_text(self._workspace, series_id, video_id)
+        if not _has_summary_substance(summary.summary) and not transcript_text and not ai_summary_text:
+            return None
+
         visual_reader = getattr(self._workspace, "get_video_ai_summary_visual_evidence", None)
         visual_evidence = visual_reader(series_id, video_id) if self._visual_input != "none" and callable(visual_reader) else None
         visual_evidence_text = "\n".join(frame.text for frame in visual_evidence.frames) if visual_evidence is not None else ""
         arguments = {"title": summary.title, "summary_data": summary.summary}
+        if transcript_text:
+            arguments["transcript_text"] = transcript_text
+        if ai_summary_text:
+            arguments["ai_summary_text"] = ai_summary_text
         visual_frame_paths = _visual_frame_pool_paths(
             source,
             visual_input=self._visual_input,
@@ -117,6 +126,58 @@ class GenerateVideoKnowledgeCards:
         if self._index_refresher is not None:
             self._index_refresher.upsert_video(series_id, video_id)
         return self._workspace.get_video_knowledge_cards(series_id, video_id)
+
+
+def _has_summary_substance(summary_data: object) -> bool:
+    """判断结构化总结是否包含真实内容（非仅标题的空壳）。"""
+    if not isinstance(summary_data, dict):
+        return False
+    chapters = summary_data.get("chapters")
+    if isinstance(chapters, list) and any(
+        isinstance(chapter, dict)
+        and (
+            (isinstance(chapter.get("title"), str) and chapter["title"].strip())
+            or (isinstance(chapter.get("summary"), str) and chapter["summary"].strip())
+            or (
+                isinstance(chapter.get("key_points"), list)
+                and any(isinstance(point, str) and point.strip() for point in chapter["key_points"])
+            )
+        )
+        for chapter in chapters
+    ):
+        return True
+    for field_name in ("one_sentence_summary", "core_problem"):
+        value = summary_data.get(field_name)
+        if isinstance(value, str) and value.strip():
+            return True
+    takeaways = summary_data.get("key_takeaways")
+    if isinstance(takeaways, list) and any(isinstance(item, str) and item.strip() for item in takeaways):
+        return True
+    return False
+
+
+def _read_transcript_text(workspace: object, series_id: str, video_id: str) -> str:
+    reader = getattr(workspace, "get_video_transcript", None)
+    if not callable(reader):
+        return ""
+    transcript = reader(series_id, video_id)
+    segments = getattr(transcript, "segments", None) if transcript is not None else None
+    if not isinstance(segments, (list, tuple)):
+        return ""
+    return "\n".join(
+        segment.text.strip()
+        for segment in segments
+        if isinstance(getattr(segment, "text", None), str) and segment.text.strip()
+    )
+
+
+def _read_ai_summary_text(workspace: object, series_id: str, video_id: str) -> str:
+    reader = getattr(workspace, "get_video_ai_summary", None)
+    if not callable(reader):
+        return ""
+    ai_summary = reader(series_id, video_id)
+    content = getattr(ai_summary, "content", None) if ai_summary is not None else None
+    return content.strip() if isinstance(content, str) else ""
 
 
 def _visual_frame_pool_paths(source, *, visual_input: str, max_visual_input_images: int | None, frame_pool_builder: VisualFramePoolBuilder | None):
