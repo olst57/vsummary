@@ -148,6 +148,7 @@ export function WorkspaceAiSummaryTemplateMenu({
               type="button"
               role="option"
               aria-selected={selected}
+              disabled={disabled}
               onClick={() => {
                 onChange?.(template.id);
                 setOpen(false);

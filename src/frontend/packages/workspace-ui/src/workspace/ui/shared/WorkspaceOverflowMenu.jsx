@@ -64,22 +64,27 @@ export function WorkspaceOverflowMenu({
 
   const updatePosition = useCallback(() => {
     const bounds = triggerRef.current?.getBoundingClientRect();
-    const menuBounds = menuRef.current?.getBoundingClientRect();
-    if (!bounds || !menuBounds) {
+    const menuEl = menuRef.current;
+    const menuBounds = menuEl?.getBoundingClientRect();
+    if (!bounds || !menuEl || !menuBounds) {
       return;
     }
+    // Use unscaled layout dimensions (offsetWidth/offsetHeight) so initial framer-motion
+    // scale(0.96) does not under-measure width and shift right-aligned popovers outward.
+    const menuWidth = menuEl.offsetWidth || menuBounds.width;
+    const menuHeight = menuEl.offsetHeight || menuBounds.height;
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
     const left = Math.max(
       HORIZONTAL_MARGIN,
       Math.min(
-        bounds.right - menuBounds.width,
-        viewportWidth - menuBounds.width - HORIZONTAL_MARGIN,
+        bounds.right - menuWidth,
+        viewportWidth - menuWidth - HORIZONTAL_MARGIN,
       ),
     );
     const spaceBelow = viewportHeight - bounds.bottom - POPOVER_GAP - POPOVER_VIEWPORT_MARGIN;
     const spaceAbove = bounds.top - POPOVER_GAP - POPOVER_VIEWPORT_MARGIN;
-    const neededHeight = menuBounds.height || 0;
+    const neededHeight = menuHeight || 0;
     const openUpward = placement === "top"
       ? !(spaceAbove < neededHeight && spaceBelow > spaceAbove)
       : (spaceBelow < neededHeight && spaceAbove > spaceBelow);
@@ -158,6 +163,12 @@ export function WorkspaceOverflowMenu({
     const firstFocusable = menuNode.querySelector(FIRST_FOCUSABLE_SELECTOR);
     (firstFocusable ?? menuNode).focus?.({ preventScroll: true });
   }, [open, position]);
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+    }
+  }, [disabled, open, setOpen]);
 
   useEffect(() => {
     if (!open) {

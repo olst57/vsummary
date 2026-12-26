@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { WorkspaceProvider } from "@workspace/runtime/WorkspaceProvider";
@@ -39,7 +39,7 @@ describe("AI summary pipeline fixes", () => {
     expect(screen.queryByLabelText("AI 概括风格")).not.toBeInTheDocument();
   });
 
-  it("allows picking a summary style template in both empty and ready states", () => {
+  it("allows picking a summary style template in both empty and ready states", async () => {
     const onGenerate = vi.fn();
     const { rerender } = renderInProvider(
       <WorkspaceAiSummaryView
@@ -81,6 +81,30 @@ describe("AI summary pipeline fixes", () => {
     expect(readySelect).toHaveTextContent("学术论文");
     fireEvent.click(screen.getByTitle("重新生成 AI 概括"));
     expect(onGenerate).toHaveBeenLastCalledWith("academic");
+
+    // Opening the menu and then switching to generating/disabled closes the floating listbox automatically.
+    fireEvent.click(readySelect);
+    expect(screen.getByRole("listbox", { name: "AI 概括风格" })).toBeInTheDocument();
+    rerender(
+      <WorkspaceAiSummaryView
+        aiSummary={{
+          title: "已有概括",
+          content: "## 第一节\n\n内容",
+          citations: [],
+        }}
+        loading={false}
+        generating={true}
+        canGenerate={true}
+        canRegenerate={true}
+        onGenerate={onGenerate}
+      />,
+    );
+    const disabledTrigger = screen.getByRole("button", { name: "AI 概括风格" });
+    expect(disabledTrigger).toBeDisabled();
+    expect(disabledTrigger).toHaveAttribute("aria-expanded", "false");
+    await waitFor(() => {
+      expect(screen.queryByRole("listbox", { name: "AI 概括风格" })).not.toBeInTheDocument();
+    });
   });
 
   it("preserves generatingAiSummary on ai_summary_cleared unless resetGenerating is true", () => {
