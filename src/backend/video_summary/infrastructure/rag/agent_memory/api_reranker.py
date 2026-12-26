@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 
 import httpx
@@ -19,6 +20,21 @@ from backend.video_summary.infrastructure.rag.agent_memory.model_api_types impor
 from backend.video_summary.infrastructure.rag.agent_memory.pinpoint import (
     SemanticScorer,
 )
+
+LOGGER = logging.getLogger(__name__)
+_MAX_ERROR_BODY_PREVIEW_CHARS = 300
+
+
+def _summarize_response_body(response: httpx.Response, *, limit: int = _MAX_ERROR_BODY_PREVIEW_CHARS) -> str:
+    """将非 2xx 响应体压平空白并截断到固定长度，供日志与错误诊断使用。"""
+    try:
+        raw = response.text
+    except Exception:
+        return ""
+    flattened = " ".join(raw.split())
+    if len(flattened) <= limit:
+        return flattened
+    return flattened[: max(0, limit - 3)].rstrip() + "..."
 
 
 def _request(
@@ -59,12 +75,15 @@ def _send_request(settings: ModelApiSettings, resource: str, payload: dict, clie
             else "provider_unavailable",
             retryable=True,
             retry_after=delay,
+            status_code=response.status_code,
+            detail=_summarize_response_body(response) or None,
         )
     if not response.is_success:
         raise ModelApiError(
             "provider_request_rejected",
             retryable=False,
             status_code=response.status_code,
+            detail=_summarize_response_body(response) or None,
         )
     try:
         result = response.json()
@@ -99,17 +118,28 @@ class ApiReranker(SemanticScorer):
     def score(self, *, query: str, texts: list[str]) -> list[float]:
         if not texts:
             return []
-        result = _request(
-            self.settings,
-            "rerank",
-            {
-                "model": self.settings.model,
-                "query": query,
-                "documents": texts,
-                "top_n": len(texts),
-            },
-            self.client,
-        ).get("results")
+        try:
+            result = _request(
+                self.settings,
+                "rerank",
+                {
+                    "model": self.settings.model,
+                    "query": query,
+                    "documents": texts,
+                    "top_n": len(texts),
+                },
+                self.client,
+            ).get("results")
+        except ModelApiError as error:
+            LOGGER.warning(
+                "Cloud rerank request failed (endpoint=%s, model=%s, code=%s, status=%s, detail=%s)",
+                self.settings.endpoint,
+                self.settings.model,
+                error.code,
+                error.status_code,
+                error.detail or "",
+            )
+            raise
         try:
             if not isinstance(result, list) or len(result) != len(texts):
                 raise ValueError("rerank count")

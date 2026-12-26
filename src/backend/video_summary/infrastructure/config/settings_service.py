@@ -1259,13 +1259,24 @@ def _validate_rag_api_fields(
 
 def _describe_model_api_error(label: str, error: Exception) -> str:
     code = getattr(error, "code", str(error))
+    status_code = getattr(error, "status_code", None)
+    detail = str(getattr(error, "detail", "") or "").strip()
+    if len(detail) > 180:
+        detail = detail[:177].rstrip() + "..."
+    suffix = ""
+    if status_code is not None and detail:
+        suffix = f"（HTTP {status_code}：{detail}）"
+    elif status_code is not None:
+        suffix = f"（HTTP {status_code}）"
+    elif detail:
+        suffix = f"（{detail}）"
     if code == "provider_rate_limited":
         return f"{label} 接口触发限流（HTTP 429），请稍后重试。"
     if code == "provider_request_rejected":
-        return f"{label} 接口拒绝了请求，请检查接口地址、模型名称与 API Key 是否正确。"
+        return f"{label} 接口拒绝了请求，请检查接口地址、模型名称与 API Key 是否正确。{suffix}"
     if code in {"provider_invalid_response", "provider_invalid_embedding", "provider_invalid_rerank"}:
         return f"{label} 接口返回格式不符合预期，请确认填写的是完整的 OpenAI 兼容端点。"
-    return f"无法连接 {label} 接口，请检查网络与接口地址。"
+    return f"无法连接 {label} 接口，请检查网络与接口地址。{suffix}"
 
 
 def _provider_model_list_api_base(provider: str, base_url: str) -> str:

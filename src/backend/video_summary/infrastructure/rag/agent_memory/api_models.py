@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from typing import Any
 
@@ -28,6 +29,8 @@ from backend.video_summary.infrastructure.rag.agent_memory.pinpoint import (
 ensure_llama_index_core_imported()
 from llama_index.core.embeddings import BaseEmbedding  # noqa: E402
 
+
+LOGGER = logging.getLogger(__name__)
 
 # Process-wide cache of (endpoint, model) pairs whose upstream API rejects the
 # optional `dimensions` body field (e.g. fixed-dimension models like BAAI/bge-m3).
@@ -93,12 +96,41 @@ class ApiEmbedding(BaseEmbedding):
                 and error.status_code in {400, 422}
             ):
                 fallback_payload = {"model": self.model_name, "input": texts}
-                data = _request(
-                    self._settings, "embedding", fallback_payload, self._client
-                ).get("data")
+                try:
+                    data = _request(
+                        self._settings, "embedding", fallback_payload, self._client
+                    ).get("data")
+                except ModelApiError as retry_error:
+                    LOGGER.warning(
+                        "Cloud embedding request failed even after omitting 'dimensions' "
+                        "(endpoint=%s, model=%s, code=%s, status=%s, detail=%s)",
+                        self._settings.endpoint,
+                        self._settings.model,
+                        retry_error.code,
+                        retry_error.status_code,
+                        retry_error.detail or "",
+                    )
+                    raise
                 self._omit_dimensions = True
                 _MODELS_OMITTING_DIMENSIONS.add((self._settings.endpoint, self._settings.model))
+                LOGGER.info(
+                    "Cloud embedding endpoint rejected 'dimensions' parameter; retry without 'dimensions' "
+                    "succeeded and omission is now cached for this process "
+                    "(endpoint=%s, model=%s, status=%s, detail=%s)",
+                    self._settings.endpoint,
+                    self._settings.model,
+                    error.status_code,
+                    error.detail or "",
+                )
             else:
+                LOGGER.warning(
+                    "Cloud embedding request failed (endpoint=%s, model=%s, code=%s, status=%s, detail=%s)",
+                    self._settings.endpoint,
+                    self._settings.model,
+                    error.code,
+                    error.status_code,
+                    error.detail or "",
+                )
                 raise
         try:
             if not isinstance(data, list) or len(data) != len(texts):

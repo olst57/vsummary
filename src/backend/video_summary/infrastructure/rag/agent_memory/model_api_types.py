@@ -14,12 +14,14 @@ class ModelApiError(RuntimeError):
         retryable: bool,
         retry_after: float | None = None,
         status_code: int | None = None,
+        detail: str | None = None,
     ):
         super().__init__(code)
         self.code = code
         self.retryable = retryable
         self.retry_after = retry_after
         self.status_code = status_code
+        self.detail = detail
 
 
 @dataclass(frozen=True)

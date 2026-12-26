@@ -105,3 +105,89 @@ def test_embedding_fallback_still_rejects_mismatched_native_dimensions():
             model.get_text_embedding("a")
         assert error.value.code == "provider_invalid_embedding"
         assert not error.value.retryable
+
+
+def test_embedding_dimensions_fallback_logs_info_and_does_not_cache_unrecovered_400(caplog):
+    import logging
+    from backend.video_summary.infrastructure.rag.agent_memory.api_models import _MODELS_OMITTING_DIMENSIONS
+
+    _MODELS_OMITTING_DIMENSIONS.clear()
+
+    # 1) 400 -> retry without dimensions succeeds -> INFO log with truncated body & cached
+    def recover_handler(request: httpx.Request) -> httpx.Response:
+        import json
+        body = json.loads(request.content.decode("utf-8"))
+        if "dimensions" in body:
+            return httpx.Response(
+                400,
+                text='{"code":20015,\n  "message":"The parameter is invalid."}',
+            )
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.1, 0.2]}]})
+
+    with caplog.at_level(logging.INFO, logger="backend.video_summary.infrastructure.rag.agent_memory.api_models"):
+        with httpx.Client(transport=httpx.MockTransport(recover_handler)) as client:
+            model = ApiEmbedding(
+                ModelApiSettings("https://api.siliconflow.cn/v1/embeddings", "BAAI/bge-m3", "key", dimensions=2),
+                batch_size=2,
+                client=client,
+            )
+            assert model.get_text_embedding("a") == [0.1, 0.2]
+
+    info_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any(
+        "https://api.siliconflow.cn/v1/embeddings" in msg
+        and "BAAI/bge-m3" in msg
+        and "status=400" in msg
+        and "The parameter is invalid." in msg
+        and "\n" not in msg
+        for msg in info_messages
+    )
+    assert ("https://api.siliconflow.cn/v1/embeddings", "BAAI/bge-m3") in _MODELS_OMITTING_DIMENSIONS
+
+    # 2) Unrecovered 400 (both initial & retry fail) -> NEVER caches omission, preserves truncated detail & logs WARNING
+    _MODELS_OMITTING_DIMENSIONS.clear()
+    caplog.clear()
+    huge_error_body = "line1\n  line2 " + ("X" * 500)
+
+    def fail_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, text=huge_error_body)
+
+    with caplog.at_level(logging.WARNING, logger="backend.video_summary.infrastructure.rag.agent_memory.api_models"):
+        with httpx.Client(transport=httpx.MockTransport(fail_handler)) as client:
+            model = ApiEmbedding(
+                ModelApiSettings("https://api.siliconflow.cn/v1/embeddings", "BAAI/bge-m3", "key", dimensions=2),
+                batch_size=2,
+                client=client,
+            )
+            with pytest.raises(ModelApiError) as error:
+                model.get_text_embedding("a")
+
+    assert ("https://api.siliconflow.cn/v1/embeddings", "BAAI/bge-m3") not in _MODELS_OMITTING_DIMENSIONS
+    assert error.value.status_code == 400
+    assert error.value.detail is not None
+    assert "\n" not in error.value.detail
+    assert len(error.value.detail) <= 300
+    assert error.value.detail.endswith("...")
+    assert any(r.levelno == logging.WARNING and "status=400" in r.getMessage() for r in caplog.records)
+
+
+def test_reranker_non_2xx_attaches_truncated_detail_and_logs_warning(caplog):
+    import logging
+
+    long_body = "error\n  detail " + ("Y" * 400)
+    with caplog.at_level(logging.WARNING, logger="backend.video_summary.infrastructure.rag.agent_memory.api_reranker"):
+        with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(403, text=long_body))) as client:
+            reranker = ApiReranker(
+                ModelApiSettings("https://api.siliconflow.cn/v1/rerank", "BAAI/bge-reranker-v2-m3", "key"),
+                client=client,
+            )
+            with pytest.raises(ModelApiError) as error:
+                reranker.score(query="q", texts=["a"])
+
+    assert error.value.code == "provider_request_rejected"
+    assert error.value.status_code == 403
+    assert error.value.detail is not None
+    assert "\n" not in error.value.detail
+    assert len(error.value.detail) <= 300
+    assert error.value.detail.endswith("...")
+    assert any(r.levelno == logging.WARNING and "status=403" in r.getMessage() for r in caplog.records)
