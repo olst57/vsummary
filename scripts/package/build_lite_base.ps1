@@ -15,7 +15,7 @@ Follows the project packaging rules:
 
 param(
     [string]$Version = "",
-    [string]$BaseRuntime = "D:\AIProgram\vsummary-full-gpu-v0.6.5\runtime",
+    [string]$BaseRuntime = "D:\AIProgram\vsummary-full-gpu-v0.6.6\runtime",
     [string]$OutputDir = "temp/packs",
     [string]$AddonsManifestPath = "",
     [switch]$AllowFallbackAddonsManifest,
