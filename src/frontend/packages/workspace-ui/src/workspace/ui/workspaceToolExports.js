@@ -1,9 +1,12 @@
-function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, toolId, selectedVideo, tools }) {
+function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, seriesMindmap, toolId, selectedVideo, tools }) {
   if (toolId === "series-overview") {
     return buildSeriesExportActions(activeSeries);
   }
   if (toolId === "series-mindmap" && activeSeries) {
-    return buildMindmapExportActions(`/api/series/${encodeURIComponent(activeSeries.id)}/mindmap/export`);
+    return buildMindmapExportActions(
+      `/api/series/${encodeURIComponent(activeSeries.id)}/mindmap/export`,
+      Boolean(seriesMindmap),
+    );
   }
   if (toolId === "series-study-plan" && activeSeries) {
     return [{ href: `/api/series/${encodeURIComponent(activeSeries.id)}/exports/study-plan.md`, enabled: true, label: "学习计划导出" }];
@@ -56,7 +59,10 @@ function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, tool
   }
 
   if (toolId === "mindmap") {
-    return buildMindmapExportActions(`/api/videos/${encodeURIComponent(activeSeries.id)}/${encodeURIComponent(selectedVideo.id)}/mindmap/export`);
+    return buildMindmapExportActions(
+      `/api/videos/${encodeURIComponent(activeSeries.id)}/${encodeURIComponent(selectedVideo.id)}/mindmap/export`,
+      tools?.mindmap?.generated === true,
+    );
   }
   if (toolId === "notes") {
     return [{ href: videoExportUrl(activeSeries.id, selectedVideo.id, "notes"), enabled: Boolean(notes?.notes?.length), label: "笔记导出", disabledReason: "有笔记后才能导出" }];
@@ -64,10 +70,10 @@ function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, tool
   return [];
 }
 
-function buildMindmapExportActions(baseUrl) {
+function buildMindmapExportActions(baseUrl, enabled) {
   return [
-    { href: `${baseUrl}?format=md`, enabled: true, label: "Markdown (.md)" },
-    { href: `${baseUrl}?format=html`, enabled: true, label: "HTML (.html)" },
+    { href: `${baseUrl}?format=md`, enabled, label: "Markdown (.md)", disabledReason: "导图生成后才能导出" },
+    { href: `${baseUrl}?format=html`, enabled, label: "HTML (.html)", disabledReason: "导图生成后才能导出" },
   ];
 }
 

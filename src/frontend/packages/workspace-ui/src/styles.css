@@ -666,9 +666,12 @@
   filter: drop-shadow(0 0 5px color-mix(in srgb, rgb(var(--workspace-accent-color)) 55%, transparent));
 }
 
-.mindmap-selected text {
-  fill: rgb(var(--workspace-accent-color));
+.mindmap-selected .markmap-foreign > div > div {
+  color: rgb(var(--workspace-accent-color));
   font-weight: 700;
+  background: color-mix(in srgb, rgb(var(--workspace-accent-color)) 12%, transparent);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, rgb(var(--workspace-accent-color)) 40%, transparent);
 }
 
 .mindmap-svg .markmap-node {

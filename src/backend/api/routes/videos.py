@@ -1011,9 +1011,12 @@ def generate_video_mindmap(
         JSON 字典，含思维导图节点树。
 
     Raises:
-        HTTPException(404): 总结未生成。
+        HTTPException(404): 视频不存在。
+        HTTPException(400): 视频概括未生成。
     """
     _ensure_video_exists(container, series_id, video_id)
+    if container.get_video_summary.run(series_id, video_id) is None:
+        raise HTTPException(status_code=400, detail="请先生成该视频的 AI 概括。")
     try:
         submitted = job_repository.submit(
             workspace_id=container.workspace_id,
@@ -1114,9 +1117,13 @@ def generate_series_mindmap(
         JSON 字典，含思维导图节点树。
 
     Raises:
+        HTTPException(404): 系列不存在。
         HTTPException(400): 系列下没有已生成概况的视频。
         HTTPException(409): 该系列思维导图正在生成中。
     """
+    source = _digest_source(container, series_id)
+    if not any(version is not None for version in source.versions.values()):
+        raise HTTPException(status_code=400, detail="请先生成至少一集的 AI 概括。")
     return _submit_series_generation(container, job_repository, series_id, "generate_series_mindmap",
                                      {"max_depth": request.max_depth})
 

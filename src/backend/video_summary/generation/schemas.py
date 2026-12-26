@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationInfo, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from backend.shared.llm.diagnostics import log_llm_event
 
@@ -272,12 +272,26 @@ class MindmapNodePayload(BaseModel):
         children: 子节点列表。
     """
 
-    id: str
-    title: str
+    id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
     summary: str = ""
-    start_seconds: float = Field(default=0.0)
-    end_seconds: float = Field(default=0.0)
+    start_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    end_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     children: list["MindmapNodePayload"] = Field(default_factory=list)
+
+    @field_validator("id", "title")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("思维导图节点的 id 与 title 不能为空白。")
+        return stripped
+
+    @model_validator(mode="after")
+    def normalize_time_range(self) -> "MindmapNodePayload":
+        if self.end_seconds < self.start_seconds:
+            self.end_seconds = self.start_seconds
+        return self
 
 
 class FlatMindmapNodePayload(BaseModel):
@@ -291,8 +305,29 @@ class FlatMindmapNodePayload(BaseModel):
     parent_id: str | None
     title: str = Field(min_length=1)
     summary: str = ""
-    start_seconds: float = Field(default=0.0)
-    end_seconds: float = Field(default=0.0)
+    start_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    end_seconds: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+
+    @field_validator("id", "title")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("思维导图节点的 id 与 title 不能为空白。")
+        return stripped
+
+    @field_validator("parent_id")
+    @classmethod
+    def normalize_parent_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
+
+    @model_validator(mode="after")
+    def normalize_time_range(self) -> "FlatMindmapNodePayload":
+        if self.end_seconds < self.start_seconds:
+            self.end_seconds = self.start_seconds
+        return self
 
 
 class FlatMindmapPayload(BaseModel):
@@ -316,7 +351,7 @@ class FlatMindmapPayload(BaseModel):
 
         root = root_nodes[0]
 
-        # 验证所有非根节点都能连接到根节点
+        # 阶段一：先验证全表所有非根节点的 parent_id 均存在，避免阶段二沿父链回溯时抛未捕获 KeyError。
         for node in self.nodes:
             if node.id == root.id:
                 continue
@@ -325,6 +360,10 @@ class FlatMindmapPayload(BaseModel):
             if node.parent_id not in node_by_id:
                 raise ValueError(f"节点 {node.id} 的 parent_id 不存在。")
 
+        # 阶段二：验证所有非根节点都能沿父链无环连接到根节点。
+        for node in self.nodes:
+            if node.id == root.id:
+                continue
             path: set[str] = set()
             current = node
             while current.id != root.id:

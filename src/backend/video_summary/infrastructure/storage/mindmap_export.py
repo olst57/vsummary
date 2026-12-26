@@ -49,7 +49,11 @@ def render_mindmap_html(node: dict, title: str = "Mindmap") -> str:
 <script>
 const root = {data_json};
 const mm = window.markmap.Markmap.create("svg#mindmap", null, root);
-window.markmap.Toolbar.create(mm);
+const {{ el }} = window.markmap.Toolbar.create(mm);
+el.style.position = "fixed";
+el.style.bottom = "0.75rem";
+el.style.right = "0.75rem";
+document.body.append(el);
 if (window.matchMedia("(prefers-color-scheme: dark)").matches) {{
   document.documentElement.classList.add("markmap-dark");
 }}

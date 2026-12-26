@@ -140,4 +140,108 @@ describe("MindmapCanvas XSS hardening", () => {
       end_seconds: 5,
     }));
   });
+
+  it("clears .mindmap-selected when selectedNodeId transitions back to null", async () => {
+    const root = makeRoot();
+    const { container, rerender } = render(
+      <MindmapCanvas root={root} selectedNodeId="child-1" onSelectNode={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelectorAll(".mindmap-selected")).toHaveLength(1);
+    });
+
+    rerender(<MindmapCanvas root={root} selectedNodeId={null} onSelectNode={vi.fn()} />);
+
+    expect(container.querySelectorAll(".mindmap-selected")).toHaveLength(0);
+  });
+
+  it("reacts to document dark class toggles when theme is system or omitted", async () => {
+    const root = makeRoot();
+    document.documentElement.classList.remove("dark");
+    const { container } = render(<MindmapCanvas root={root} onSelectNode={vi.fn()} />);
+
+    const svg = container.querySelector("svg.mindmap-svg");
+    expect(svg).not.toBeNull();
+    expect(svg.classList.contains("markmap-dark")).toBe(false);
+
+    document.documentElement.classList.add("dark");
+    await waitFor(() => {
+      expect(svg.classList.contains("markmap-dark")).toBe(true);
+    });
+
+    document.documentElement.classList.remove("dark");
+    await waitFor(() => {
+      expect(svg.classList.contains("markmap-dark")).toBe(false);
+    });
+  });
+
+  it("refits markmap via ResizeObserver when container size changes and disconnects on unmount", async () => {
+    const observers = [];
+    class MockResizeObserver {
+      constructor(callback) {
+        this.callback = callback;
+        this.observed = [];
+        this.disconnected = false;
+        observers.push(this);
+      }
+      observe(target) {
+        this.observed.push(target);
+      }
+      disconnect() {
+        this.disconnected = true;
+      }
+      trigger(width, height) {
+        this.callback([{ contentRect: { width, height } }]);
+      }
+    }
+
+    const originalResizeObserver = globalThis.ResizeObserver;
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCaf = globalThis.cancelAnimationFrame;
+    globalThis.ResizeObserver = MockResizeObserver;
+    globalThis.requestAnimationFrame = (cb) => {
+      cb();
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    try {
+      const markmapRef = { current: null };
+      const { container, unmount } = render(
+        <MindmapCanvas root={makeRoot()} onSelectNode={vi.fn()} markmapRef={markmapRef} />,
+      );
+
+      await waitFor(() => {
+        expect(markmapRef.current).not.toBeNull();
+      });
+      const svg = container.querySelector("svg.mindmap-svg");
+      const fitSpy = vi.spyOn(markmapRef.current, "fit").mockResolvedValue();
+      const canvasObserver = observers.find((obs) => obs.observed.includes(svg.parentElement));
+      expect(canvasObserver).toBeTruthy();
+
+      // 0x0 size must be ignored
+      canvasObserver.trigger(0, 0);
+      expect(fitSpy).not.toHaveBeenCalled();
+
+      // Positive non-zero dimension change triggers fit()
+      canvasObserver.trigger(640, 480);
+      expect(fitSpy).toHaveBeenCalledTimes(1);
+
+      // Same dimensions again must not spam fit()
+      canvasObserver.trigger(640, 480);
+      expect(fitSpy).toHaveBeenCalledTimes(1);
+
+      // Subsequent resize refits
+      canvasObserver.trigger(900, 480);
+      expect(fitSpy).toHaveBeenCalledTimes(2);
+
+      unmount();
+      expect(canvasObserver.disconnected).toBe(true);
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCaf;
+    }
+  });
 });

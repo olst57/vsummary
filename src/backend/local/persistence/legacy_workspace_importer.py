@@ -58,6 +58,9 @@ class LegacyWorkspaceImporter:
                     try:
                         self._import_linked_series(workspace_id, directory.name, metadata)
                         imported_content += self._import_linked_external_sources(workspace_id, directory.name)
+                        linked_mapping = self._mapped("linked_series", f"linked/{directory.name}")
+                        if linked_mapping is not None and linked_mapping.target_id:
+                            self._import_series_mindmap(linked_mapping.target_id, directory.name)
                     except Exception as error:
                         failures.append(f"{directory.name}: {error}")
         try:
@@ -97,6 +100,7 @@ class LegacyWorkspaceImporter:
                                 raise ValueError(f"Cannot preserve legacy hard link across volumes: {media_path}")
                 series_id, created = self._series_id(workspace_id, series_dir, position, storage_mode)
                 imported_series += int(created)
+                self._import_series_mindmap(series_id, legacy_series_id)
                 if storage_mode == "external_reference":
                     for source_file in source_files:
                         video_id, created_video = self._external_video_id(series_id, legacy_series_id, source_file)
@@ -574,6 +578,32 @@ class LegacyWorkspaceImporter:
                             session.execute(__import__("sqlalchemy").text("INSERT INTO ai_summary_visual_evidence (id,video_id,ordinal,timestamp_ms,text) VALUES (:id,:video,:ordinal,:timestamp,:text)"), {"id": new_ulid(), "video": video_id, "ordinal": ordinal, "timestamp": round(float(frame.get("timestamp_seconds") or 0)*1000), "text": str(frame.get("text") or "")})
                 self._record(kind, f"{legacy_series_id}/{legacy_video_id}", target, video_id, "imported", _sha256(path), session=session)
         self._import_latest_agent_note_as_ai_summary(video_id, legacy_series_id, legacy_video_id)
+
+    def _import_series_mindmap(self, series_id: str, legacy_series_id: str) -> bool:
+        """Preserve legacy series-level ``workspace/<series>/mindmap.json`` during migration."""
+        path = self._root_dir / "workspace" / legacy_series_id / "mindmap.json"
+        if not path.is_file():
+            return False
+        if self._mapped("series_mindmap", legacy_series_id) is not None:
+            return False
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return False
+        title = str(
+            payload.get("title")
+            or _legacy_title(self._root_dir / "workspace" / legacy_series_id / "series_meta.json", fallback=legacy_series_id)
+        )
+        with self._session_factory.begin() as session:
+            session.execute(
+                __import__("sqlalchemy").text(
+                    "INSERT INTO mindmaps (id,series_id,title,payload,row_version,created_at,updated_at) "
+                    "VALUES (:id,:series,:title,CAST(:payload AS JSON),1,NOW(),NOW()) "
+                    "ON DUPLICATE KEY UPDATE title=VALUES(title),payload=VALUES(payload),row_version=row_version+1,updated_at=NOW()"
+                ),
+                {"id": new_ulid(), "series": series_id, "title": title, "payload": json.dumps(payload, ensure_ascii=False)},
+            )
+            self._record("series_mindmap", legacy_series_id, "mindmaps", series_id, "imported", _sha256(path), session=session)
+        return True
 
     def _import_latest_agent_note_as_ai_summary(self, video_id: str, legacy_series_id: str, legacy_video_id: str) -> None:
         """Match v0.4's lazy Agent-note-to-AI-summary compatibility behavior."""

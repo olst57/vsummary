@@ -6,10 +6,13 @@ import unittest
 from pydantic import ValidationError
 
 from backend.shared.llm.litellm_gateway import LiteLLMCompletionGateway, clear_structured_mode_cache
-from backend.video_summary.generation import FlatMindmapPayload
+from backend.video_summary.generation import FlatMindmapPayload, MindmapNodePayload
 from backend.video_summary.infrastructure.llm.litellm_mindmap_generator import (
     LiteLLMMindmapGenerator,
     build_mindmap_prompt,
+)
+from backend.video_summary.infrastructure.llm.litellm_series_mindmap_generator import (
+    LiteLLMSeriesMindmapGenerator,
 )
 
 
@@ -122,6 +125,93 @@ class FlatMindmapPayloadTests(unittest.TestCase):
         self.assertEqual(len(captured_kwargs), 1)
         self.assertEqual(captured_kwargs[0]["timeout"], 300)
         self.assertEqual(captured_kwargs[0]["num_retries"], 0)
+
+    def test_child_before_orphan_parent_raises_validation_error_not_key_error(self) -> None:
+        raw = {
+            "nodes": [
+                {"id": "root", "parent_id": None, "title": "Root"},
+                {"id": "child", "parent_id": "mid", "title": "Child"},
+                {"id": "mid", "parent_id": "missing_parent", "title": "Mid"},
+            ]
+        }
+        with self.assertRaisesRegex(ValidationError, "parent_id 不存在"):
+            FlatMindmapPayload.model_validate(raw)
+
+    def test_rejects_blank_fields_and_non_finite_or_negative_timestamps(self) -> None:
+        with self.assertRaises(ValidationError):
+            FlatMindmapPayload.model_validate(
+                {"nodes": [{"id": "   ", "parent_id": None, "title": "Root"}]}
+            )
+        with self.assertRaises(ValidationError):
+            FlatMindmapPayload.model_validate(
+                {"nodes": [{"id": "root", "parent_id": None, "title": "   "}]}
+            )
+        with self.assertRaises(ValidationError):
+            FlatMindmapPayload.model_validate(
+                {"nodes": [{"id": "root", "parent_id": None, "title": "Root", "start_seconds": -1.0}]}
+            )
+        with self.assertRaises(ValidationError):
+            FlatMindmapPayload.model_validate(
+                {"nodes": [{"id": "root", "parent_id": None, "title": "Root", "start_seconds": float("nan")}]}
+            )
+        with self.assertRaises(ValidationError):
+            FlatMindmapPayload.model_validate(
+                {"nodes": [{"id": "root", "parent_id": None, "title": "Root", "end_seconds": float("inf")}]}
+            )
+        with self.assertRaises(ValidationError):
+            MindmapNodePayload.model_validate({"id": "root", "title": "   "})
+
+    def test_clamps_inverted_end_seconds_to_start_seconds(self) -> None:
+        payload = FlatMindmapPayload.model_validate(
+            {
+                "nodes": [
+                    {
+                        "id": " root ",
+                        "parent_id": None,
+                        "title": " 章节 ",
+                        "start_seconds": 120.0,
+                        "end_seconds": 95.0,
+                    }
+                ]
+            }
+        )
+        tree = payload.to_tree()
+        self.assertEqual(tree.id, "root")
+        self.assertEqual(tree.title, "章节")
+        self.assertEqual(tree.start_seconds, 120.0)
+        self.assertEqual(tree.end_seconds, 120.0)
+
+    def test_series_mindmap_generator_accepts_zero_timestamps_under_strict_payload(self) -> None:
+        clear_structured_mode_cache()
+
+        async def fake_acompletion(**_kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"nodes":[{"id":"root","parent_id":null,"title":"系列总览","summary":"","start_seconds":0,"end_seconds":0},{"id":"t1","parent_id":"root","title":"专题一","summary":"跨视频主题","start_seconds":0,"end_seconds":0}]}'
+                        }
+                    }
+                ]
+            }
+
+        gateway = LiteLLMCompletionGateway(
+            provider="openai",
+            model="test-series-mindmap-model",
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            acompletion_fn=fake_acompletion,
+        )
+        generator = LiteLLMSeriesMindmapGenerator(gateway)
+        tree = asyncio.run(
+            generator.generate(
+                series_title="测试系列",
+                catalog=None,
+                video_summaries=[{"title": "V1", "one_sentence_summary": "S1", "chapters": []}],
+            )
+        )
+        self.assertEqual(tree["id"], "root")
+        self.assertEqual(tree["children"][0]["title"], "专题一")
 
 
 if __name__ == "__main__":

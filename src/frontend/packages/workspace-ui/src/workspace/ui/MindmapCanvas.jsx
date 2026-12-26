@@ -94,7 +94,48 @@ export function MindmapCanvas({ root, selectedNodeId, onSelectNode, markmapRef, 
       selectNode(target);
     });
 
+    let resizeObserver = null;
+    let fitFrameId = null;
+    let lastWidth = Math.round(svgEl.clientWidth || 0);
+    let lastHeight = Math.round(svgEl.clientHeight || 0);
+    const scheduleFrame = typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame
+      : (cb) => setTimeout(cb, 0);
+    const cancelFrame = typeof cancelAnimationFrame === "function"
+      ? cancelAnimationFrame
+      : clearTimeout;
+    if (typeof ResizeObserver === "function") {
+      const scheduleFit = () => {
+        if (fitFrameId !== null) {
+          cancelFrame(fitFrameId);
+        }
+        fitFrameId = scheduleFrame(() => {
+          fitFrameId = null;
+          mm.fit?.();
+        });
+      };
+      resizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        const nextWidth = Math.round(entry?.contentRect?.width ?? svgEl.clientWidth ?? 0);
+        const nextHeight = Math.round(entry?.contentRect?.height ?? svgEl.clientHeight ?? 0);
+        if (nextWidth <= 0 || nextHeight <= 0) {
+          return;
+        }
+        if (nextWidth === lastWidth && nextHeight === lastHeight) {
+          return;
+        }
+        lastWidth = nextWidth;
+        lastHeight = nextHeight;
+        scheduleFit();
+      });
+      resizeObserver.observe(svgEl.parentElement ?? svgEl);
+    }
+
     return () => {
+      resizeObserver?.disconnect();
+      if (fitFrameId !== null) {
+        cancelFrame(fitFrameId);
+      }
       svg.on(".mindmap-hover", null);
       svg.on(".mindmap-click", null);
       svgEl.removeEventListener("mousedown", preventTextSelection, true);
@@ -107,21 +148,38 @@ export function MindmapCanvas({ root, selectedNodeId, onSelectNode, markmapRef, 
   useEffect(() => {
     const svg = mmRef.current?.svg?.node();
     if (!svg || !root) return;
-    const isDark = resolveDarkTheme(theme);
-    if (isDark) {
-      svg.classList.add("markmap-dark");
-    } else {
-      svg.classList.remove("markmap-dark");
+    const syncTheme = () => {
+      const isDark = resolveDarkTheme(theme);
+      svg.classList.toggle("markmap-dark", isDark);
+      applyMindmapTheme(svg);
+    };
+    syncTheme();
+    if (theme != null && theme !== "system") {
+      return undefined;
     }
-    applyMindmapTheme(svg);
+    const observer = typeof MutationObserver === "function" && typeof document !== "undefined"
+      ? new MutationObserver(syncTheme)
+      : null;
+    if (observer && document.documentElement) {
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    }
+    const mediaQuery = typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)")
+      : null;
+    mediaQuery?.addEventListener?.("change", syncTheme);
+    return () => {
+      observer?.disconnect();
+      mediaQuery?.removeEventListener?.("change", syncTheme);
+    };
   }, [root, theme]);
 
   useEffect(() => {
-    if (!svgRef.current || !selectedNodeId) return;
     const svg = svgRef.current;
+    if (!svg) return;
     svg.querySelectorAll(".mindmap-selected").forEach((el) =>
       el.classList.remove("mindmap-selected")
     );
+    if (!selectedNodeId) return;
     svg.querySelectorAll("g.markmap-node").forEach((g) => {
       const data = g.__data__;
       if (data?.payload?.id === selectedNodeId) {
@@ -181,7 +239,9 @@ export function convertToMarkmapNode(node) {
 }
 
 function resolveDarkTheme(theme) {
-  return theme === "dark" || ((theme == null || theme === "system") && document.documentElement.classList.contains("dark"));
+  if (theme === "dark") return true;
+  if (theme === "light") return false;
+  return typeof document !== "undefined" && document.documentElement.classList.contains("dark");
 }
 
 // The theme variables switch with the .dark class, so one set of values covers both modes.

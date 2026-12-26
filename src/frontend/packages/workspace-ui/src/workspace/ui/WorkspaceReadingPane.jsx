@@ -185,6 +185,7 @@ export function WorkspaceReadingPane({
     activeSeries,
     notes,
     summary,
+    seriesMindmap,
     toolId,
     selectedVideo,
     tools,

@@ -127,3 +127,52 @@ class LegacyPayloadConversionTests(unittest.TestCase):
     def test_rejects_ambiguous_duplicate_legacy_knowledge_card_ids(self) -> None:
         with self.assertRaisesRegex(ValueError, "must be unique"):
             _legacy_knowledge_card_rows({"cards": [{"id": "kc-1"}, {"id": "kc-1"}]})
+
+    def test_imports_legacy_series_mindmap_idempotently(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        executed: list[tuple[str, dict]] = []
+
+        class _TxSession:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def execute(self, statement, params=None):
+                executed.append((str(statement), dict(params or {})))
+                return _Rows([])
+
+        class _TxSessions:
+            def begin(self):
+                return _TxSession()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            series_dir = root / "workspace" / "legacy-s1"
+            series_dir.mkdir(parents=True)
+            mindmap_payload = {"id": "root", "title": "系列导图", "children": []}
+            (series_dir / "mindmap.json").write_text(json.dumps(mindmap_payload, ensure_ascii=False), encoding="utf-8")
+
+            importer = LegacyWorkspaceImporter(root_dir=root, session_factory=_TxSessions(), blob_store=Mock())
+            importer._mapped = Mock(return_value=None)
+            importer._record = Mock()
+
+            imported = importer._import_series_mindmap("sql-series-1", "legacy-s1")
+
+            self.assertTrue(imported)
+            self.assertEqual(len(executed), 1)
+            sql_text, params = executed[0]
+            self.assertIn("INSERT INTO mindmaps", sql_text)
+            self.assertEqual(params["series"], "sql-series-1")
+            self.assertEqual(params["title"], "系列导图")
+            self.assertEqual(json.loads(params["payload"]), mindmap_payload)
+            importer._record.assert_called_once()
+            self.assertEqual(importer._record.call_args.args[:4], ("series_mindmap", "legacy-s1", "mindmaps", "sql-series-1"))
+
+            # Already mapped -> idempotent skip
+            importer._mapped = Mock(return_value=Mock(status="imported"))
+            self.assertFalse(importer._import_series_mindmap("sql-series-1", "legacy-s1"))
+            self.assertEqual(len(executed), 1)

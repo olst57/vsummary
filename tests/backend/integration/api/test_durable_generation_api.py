@@ -16,7 +16,7 @@ from backend.video_summary.infrastructure.persistence.models import Job, JobEven
 from backend.core.ids import new_ulid
 from backend.external.ytdlp import ExternalVideoResolutionError
 from backend.video_summary.infrastructure.persistence.job_worker import FailureCopy, SqlJobWorker, WorkerOptions
-from backend.video_summary.library.usecases import GetSeriesMindmap, GetVideoSource, ListVideoLibrary
+from backend.video_summary.library.usecases import GetSeriesMindmap, GetVideoSource, GetVideoSummary, ListVideoLibrary
 
 
 @pytest.fixture
@@ -27,6 +27,7 @@ def generation_client(stored_video, mysql_sessions):
         services=make_workspace_services(
             workspace_id=workspace.workspace_id,
             list_video_library=ListVideoLibrary(workspace), get_video_source=GetVideoSource(workspace),
+            get_video_summary=GetVideoSummary(workspace),
             get_series_mindmap=GetSeriesMindmap(workspace),
             linked_series_workspace=workspace,
         ),
@@ -93,8 +94,22 @@ def test_series_progress_stays_bound_to_the_accepted_job(generation_client, mysq
     ("series-mindmap", {"max_depth": 3}, "generate_series_mindmap"),
 ])
 def test_submission_and_duplicate_request_persist_one_job(generation_client, mysql_sessions, target, body, operation) -> None:
+    from backend.video_summary.infrastructure.persistence.models import Summary
+
     client, workspace_id, series_id, video_id = generation_client
     is_series = target == "series-mindmap"
+    if target in ("mindmap", "series-mindmap"):
+        with mysql_sessions.begin() as session:
+            session.add(
+                Summary(
+                    video_id=video_id,
+                    content_version=1,
+                    title="Lecture",
+                    markdown="# Lecture",
+                    content_format_version=1,
+                    payload={"title": "Lecture", "chapters": []},
+                )
+            )
     url = f"/api/series/{series_id}/mindmap/generate" if is_series else f"/api/videos/{series_id}/{video_id}/{target}/generate"
     first = client.post(url, json=body)
     repeated = client.post(url, json=body)

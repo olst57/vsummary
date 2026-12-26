@@ -95,6 +95,14 @@ class MindmapHtmlExportTests(unittest.TestCase):
         self.assertEqual(parsed["children"][0]["content"], "Promise&lt;string&gt;")
         self.assertEqual(parsed["children"][0]["payload"]["rawTitle"], "Promise<string>")
 
+    def test_html_export_mounts_markmap_toolbar_into_document_body(self):
+        from backend.video_summary.infrastructure.storage.mindmap_export import render_mindmap_html
+
+        node = {"id": "root", "title": "Root", "summary": "", "children": []}
+        result = render_mindmap_html(node, "Root")
+        self.assertIn("const { el } = window.markmap.Toolbar.create(mm);", result)
+        self.assertIn("document.body.append(el);", result)
+
 
 if __name__ == "__main__":
     unittest.main()
