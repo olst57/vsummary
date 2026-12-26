@@ -771,3 +771,51 @@ def test_template_style_instruction_is_forwarded_to_prompt() -> None:
             note_image_min_gap_seconds=0,
         )
         assert expected_label in seen_prompts[-1]
+
+
+def test_all_eight_note_templates_have_distinct_conflict_free_prompt_rules() -> None:
+    from backend.video_summary.infrastructure.llm.prompts.notes import NOTE_TEMPLATES, build_ai_note_prompt
+
+    assert set(NOTE_TEMPLATES.keys()) == {
+        "general",
+        "minimal",
+        "detailed",
+        "tutorial",
+        "academic",
+        "life_journal",
+        "task_oriented",
+        "meeting_minutes",
+    }
+
+    prompts = {
+        key: build_ai_note_prompt(
+            title="示例视频",
+            transcript_text="[S1 | 0.0-10.0] 示例内容",
+            template=key,
+            outline_text="- 00:00 第一章\n- 01:00 第二章",
+        )
+        for key in NOTE_TEMPLATES
+    }
+
+    # 8 套模板产出的提示词必须两两不同
+    assert len(set(prompts.values())) == 8
+
+    # minimal 绝不能包含与精简冲突的“记录全面 / 不要只留骨架”条款，且不强制照搬视频章节
+    assert "300–600 字" in prompts["minimal"]
+    assert "3 到 8 条" in prompts["minimal"]
+    assert "记录全面" not in prompts["minimal"]
+    assert "不要只留骨架" not in prompts["minimal"]
+    assert "不要照搬其时间线章节结构" in prompts["minimal"]
+
+    # detailed 保留深度详记与大纲跟随
+    assert "不要为了简短而删减论据" in prompts["detailed"]
+    assert "章节划分可以参考它" in prompts["detailed"]
+
+    # 功能重组类模板各具专属版式特征且不照搬时间线
+    assert "## 2. 分步操作指南" in prompts["tutorial"]
+    assert "## 1. 摘要与核心命题" in prompts["academic"]
+    assert "- [ ]" in prompts["task_oriented"]
+    assert "### 议题一" in prompts["meeting_minutes"]
+    assert "散文段落为主" in prompts["life_journal"]
+    for reorganized_key in ("minimal", "tutorial", "academic", "task_oriented", "meeting_minutes"):
+        assert "不要照搬其时间线章节结构" in prompts[reorganized_key]
