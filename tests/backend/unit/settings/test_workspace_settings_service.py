@@ -938,9 +938,11 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
 
     def test_cloud_lite_template_defaults_to_unconfigured_cloud_embedding_and_allows_unrelated_updates(self) -> None:
         template_path = Path(__file__).resolve().parents[4] / "scripts" / "package" / "settings.lite.toml"
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with patch.dict(os.environ, {"EMBEDDING_API_KEY": ""}, clear=False), tempfile.TemporaryDirectory() as temp_dir:
+            os.environ.pop("EMBEDDING_API_KEY", None)
             root_dir = Path(temp_dir)
             (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("", encoding="utf-8")
             config_path = root_dir / "config" / "settings.toml"
             config_path.write_text(template_path.read_text(encoding="utf-8"), encoding="utf-8")
 
@@ -1003,6 +1005,131 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
                     video_generation_concurrency=1,
                     web_search_enabled=False,
                 )
+
+    def test_switching_embedding_provider_without_dimensions_preserves_saved_dimensions(self) -> None:
+        with patch.dict(os.environ, {}, clear=False), tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("EMBEDDING_API_KEY=sk-emb\n", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(
+                _sample_settings_toml().replace(
+                    'embedding_provider = "fastembed"\nembedding_model = "BAAI/bge-small-zh-v1.5"',
+                    'embedding_provider = "openai_compatible"\n'
+                    'embedding_endpoint = "https://api.siliconflow.cn/v1/embeddings"\n'
+                    'embedding_model = "BAAI/bge-m3"\n'
+                    "embedding_dimensions = 1024",
+                ),
+                encoding="utf-8",
+            )
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+                rag_model_manager=FakeRagModelManager(downloaded={"embedding"}),
+            )
+
+            # 省略 rag_embedding_dimensions 切回 fastembed 时，磁盘中的 1024 必须保留
+            switched = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_provider="fastembed",
+                rag_embedding_device="cpu",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="low",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+            self.assertEqual(switched.rag_embedding_provider, "fastembed")
+            self.assertEqual(switched.rag_embedding_dimensions, 1024)
+            self.assertEqual(load_settings(config_path, root_dir).agent_retrieval.embedding_dimensions, 1024)
+
+            # 显式传入 rag_embedding_dimensions=None 才会清空
+            cleared = service.update_workspace_settings(
+                theme="light",
+                show_takeaways=True,
+                transcript_enhancement_enabled=True,
+                asr_model_quality="large-v3-turbo",
+                transcription_mode="accurate",
+                rag_embedding_provider="openai_compatible",
+                rag_embedding_endpoint="https://api.siliconflow.cn/v1/embeddings",
+                rag_embedding_model="BAAI/bge-m3",
+                rag_embedding_dimensions=None,
+                rag_embedding_device="cpu",
+                rag_max_hits=5,
+                rag_rerank_enabled=False,
+                window_tokens=1_000_000,
+                answer_detail_level="medium",
+                reasoning_effort="low",
+                video_generation_concurrency=1,
+                web_search_enabled=False,
+            )
+            self.assertIsNone(cleared.rag_embedding_dimensions)
+            self.assertIsNone(load_settings(config_path, root_dir).agent_retrieval.embedding_dimensions)
+
+    def test_cloud_embedding_mode_ignores_persisted_gpu_embedding_device_on_cpu_host(self) -> None:
+        from backend.video_summary.infrastructure.runtime_capabilities import RuntimeCapabilities
+
+        with patch.dict(os.environ, {}, clear=False), tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            (root_dir / ".env").write_text("EMBEDDING_API_KEY=sk-emb\n", encoding="utf-8")
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(
+                _sample_settings_toml()
+                .replace(
+                    'embedding_provider = "fastembed"\nembedding_model = "BAAI/bge-small-zh-v1.5"\nembedding_device = "cpu"',
+                    'embedding_provider = "openai_compatible"\n'
+                    'embedding_endpoint = "https://api.siliconflow.cn/v1/embeddings"\n'
+                    'embedding_model = "BAAI/bge-m3"\n'
+                    'embedding_device = "gpu"',
+                )
+                .replace("rerank_enabled = true", "rerank_enabled = false"),
+                encoding="utf-8",
+            )
+            cpu_only_caps = RuntimeCapabilities(
+                platform="windows",
+                accelerator="cpu",
+                nvidia_cuda_available=False,
+                faster_whisper_available=False,
+                gpu_embedding_available=False,
+                fastembed_available=False,
+                onnxruntime_available=False,
+                unavailable_reason="cloud-lite",
+            )
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+            with patch(
+                "backend.video_summary.infrastructure.config.settings_service.detect_runtime_capabilities",
+                return_value=cpu_only_caps,
+            ):
+                updated = service.update_workspace_settings(
+                    theme="dark",
+                    show_takeaways=True,
+                    transcript_enhancement_enabled=False,
+                    asr_provider="aliyun_bailian",
+                    asr_model_quality="large-v3-turbo",
+                    transcription_mode="accurate",
+                    rag_embedding_device="gpu",
+                    rag_max_hits=5,
+                    rag_rerank_enabled=False,
+                    window_tokens=1_000_000,
+                    answer_detail_level="medium",
+                    reasoning_effort="low",
+                    video_generation_concurrency=1,
+                    web_search_enabled=False,
+                )
+            self.assertEqual(updated.theme, "dark")
+            self.assertEqual(updated.rag_embedding_provider, "openai_compatible")
 
 
 class FakeFasterWhisperModelManager:

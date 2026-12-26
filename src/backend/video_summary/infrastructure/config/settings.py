@@ -346,6 +346,24 @@ class AgentRetrievalSettings:
             ModelApiSettings(self.rerank_endpoint, self.rerank_model, self.rerank_api_key, self.api_timeout_seconds)
 
 
+def is_cloud_embedding_configured(retrieval: AgentRetrievalSettings) -> bool:
+    """判断云端 Embedding API 的必填三元组（endpoint / model / api_key）是否均已配置。"""
+    return bool(
+        retrieval.embedding_endpoint.strip()
+        and retrieval.embedding_model.strip()
+        and retrieval.embedding_api_key.strip()
+    )
+
+
+def is_embedding_ready(retrieval: AgentRetrievalSettings, rag_model_manager=None) -> bool:
+    """统一判断当前 RAG Embedding（云端或本地 FastEmbed）是否已具备执行索引与检索的条件。"""
+    if retrieval.embedding_provider == "openai_compatible":
+        return is_cloud_embedding_configured(retrieval)
+    if rag_model_manager is None:
+        return True
+    return bool(rag_model_manager.is_downloaded("embedding"))
+
+
 @dataclass(frozen=True)
 class GenerationConcurrencySettings:
     """生成阶段的并发上限与章节截图配置。

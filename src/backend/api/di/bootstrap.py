@@ -336,11 +336,9 @@ def build_workspace_services(
     )
     resolved_note_generator = ConfiguredNoteGenerator(root_dir, usage_recorder=usage_store)
     def _rag_index_refresh_ready() -> bool:
-        if rag_model_manager is None:
-            return True
-        if load_settings(config_path, root_dir).agent_retrieval.embedding_provider != "fastembed":
-            return True
-        return rag_model_manager.is_downloaded("embedding")
+        from backend.video_summary.infrastructure.config.settings import is_embedding_ready
+
+        return is_embedding_ready(load_settings(config_path, root_dir).agent_retrieval, rag_model_manager)
 
     def _schedule_index_refresh_if_ready(**change) -> None:
         if not _rag_index_refresh_ready():
@@ -759,6 +757,7 @@ def build_workspace_services(
         debug_mode=settings.debug.mode,
         embedding_provider=settings.agent_retrieval.embedding_provider,
         get_embedding_provider=lambda: load_settings(config_path, root_dir).agent_retrieval.embedding_provider,
+        get_agent_retrieval_settings=lambda: load_settings(config_path, root_dir).agent_retrieval,
         after_summary=auto_artifacts.run,
     )
     return workspace_services
@@ -803,11 +802,12 @@ def build_api_container(
         options=WorkerOptions.local(concurrency=load_settings(container.config_path, root_dir).generation.video_generation_concurrency),
         maintenance=lambda: reconcile_host_jobs(container))
     def invalidate(_event):
+        from backend.video_summary.infrastructure.config.settings import is_embedding_ready
+
         services.invalidate_agent_workspace_indexes()
-        if (
-            container.rag_model_manager is not None
-            and load_settings(container.config_path, root_dir).agent_retrieval.embedding_provider == "fastembed"
-            and not container.rag_model_manager.is_downloaded("embedding")
+        if not is_embedding_ready(
+            load_settings(container.config_path, root_dir).agent_retrieval,
+            container.rag_model_manager,
         ):
             return
         submit_workspace_index_event(repository=container.job_repository, event=_event)

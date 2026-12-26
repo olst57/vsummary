@@ -481,6 +481,68 @@ describe("P1-7 & P2-6: capability-safe onResetSettings, failure safety, and debo
     expect(loaded.settings.hasRagRerankApiKey).toBe(true);
   });
 
+  it("keeps empty ragEmbeddingModel in openai_compatible mode and preserves cloud provider on Cloud-Lite reset", async () => {
+    const normalizedCloud = normalizeUiSettings({
+      ragEmbeddingProvider: "openai_compatible",
+      ragEmbeddingEndpoint: "",
+      ragEmbeddingModel: "",
+    });
+    expect(normalizedCloud.ragEmbeddingModel).toBe("");
+
+    const normalizedLocal = normalizeUiSettings({
+      ragEmbeddingProvider: "fastembed",
+      ragEmbeddingModel: "",
+    });
+    expect(normalizedLocal.ragEmbeddingModel).toBe("BAAI/bge-small-zh-v1.5");
+
+    const api = createSettingsApiMocks({
+      updateWorkspaceSettings: vi.fn().mockResolvedValue({
+        theme: "light",
+        ragEmbeddingProvider: "openai_compatible",
+        ragEmbeddingEndpoint: "",
+        ragEmbeddingModel: "",
+      }),
+    });
+    const actions = [];
+    const controller = createWorkspaceSettingsActions({
+      api,
+      coreApi: { subscribeDurableJobProgress: vi.fn() },
+      state: {
+        ui: normalizeUiSettings({
+          theme: "dark",
+          asrProvider: "aliyun_bailian",
+          ragEmbeddingProvider: "openai_compatible",
+          ragEmbeddingEndpoint: "",
+          ragEmbeddingModel: "",
+          hasRagEmbeddingApiKey: false,
+          runtimeCapabilities: {
+            platform: "windows",
+            accelerator: "unknown",
+            fasterWhisperAvailable: false,
+            gpuEmbeddingAvailable: false,
+            fastembedAvailable: false,
+            onnxruntimeAvailable: false,
+            unavailableReason: "cloud-lite",
+          },
+        }),
+      },
+      dispatch: (action) => actions.push(action),
+    });
+
+    await controller.onResetSettings();
+
+    expect(api.updateWorkspaceSettings).toHaveBeenCalledTimes(1);
+    const [resetPayload] = api.updateWorkspaceSettings.mock.calls[0];
+    expect(resetPayload.asrProvider).toBe("aliyun_bailian");
+    expect(resetPayload).not.toHaveProperty("ragEmbeddingProvider");
+    expect(resetPayload).not.toHaveProperty("ragEmbeddingEndpoint");
+    expect(resetPayload).not.toHaveProperty("ragEmbeddingModel");
+
+    const loaded = actions.filter((a) => a.type === "workspace_settings_loaded").at(-1);
+    expect(loaded.settings.ragEmbeddingProvider).toBe("openai_compatible");
+    expect(loaded.settings.ragEmbeddingModel).toBe("");
+  });
+
   it("cancels pending debounced save when onSaveAsrSettings, onSaveRagSettings, or onResetSettings runs", async () => {
     vi.useFakeTimers();
     const api = createSettingsApiMocks();

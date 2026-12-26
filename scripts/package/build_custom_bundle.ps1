@@ -278,7 +278,11 @@ bundle_root = Path(sys.argv[1])
 selected = set(item for item in sys.argv[2].split(',') if item)
 sys.path.insert(0, str(bundle_root / 'src'))
 
-from backend.video_summary.infrastructure.config.settings import load_settings, save_settings
+from backend.video_summary.infrastructure.config.settings import (
+    DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL,
+    load_settings,
+    save_settings,
+)
 
 cfg_path = bundle_root / 'config' / 'settings.toml'
 cfg = load_settings(cfg_path, bundle_root)
@@ -295,10 +299,16 @@ elif 'asr-cpu' in selected:
     fw_device = 'cpu'
     fw_compute = 'int8'
 
+rag_provider = cfg.agent_retrieval.embedding_provider
+rag_model = cfg.agent_retrieval.embedding_model
 rag_device = cfg.agent_retrieval.embedding_device
 if 'rag-gpu-cu12' in selected:
+    rag_provider = 'fastembed'
+    rag_model = DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL
     rag_device = 'gpu'
 elif 'rag-cpu' in selected:
+    rag_provider = 'fastembed'
+    rag_model = DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL
     rag_device = 'cpu'
 
 updated = replace(
@@ -308,10 +318,15 @@ updated = replace(
         provider=asr_provider,
         faster_whisper=replace(cfg.asr.faster_whisper, device=fw_device, compute_type=fw_compute),
     ),
-    agent_retrieval=replace(cfg.agent_retrieval, embedding_device=rag_device),
+    agent_retrieval=replace(
+        cfg.agent_retrieval,
+        embedding_provider=rag_provider,
+        embedding_model=rag_model,
+        embedding_device=rag_device,
+    ),
 )
 save_settings(cfg_path, updated)
-print(f'[OK] Tuned settings.toml: asr={asr_provider}({fw_device}/{fw_compute}), rag_device={rag_device}')
+print(f'[OK] Tuned settings.toml: asr={asr_provider}({fw_device}/{fw_compute}), rag={rag_provider}({rag_device})')
 "@
         & $BundlePython -c $tuneCode $BundleRoot ($SelectedAddons -join ",")
         if ($LASTEXITCODE -ne 0) {

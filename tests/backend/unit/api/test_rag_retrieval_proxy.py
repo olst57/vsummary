@@ -163,6 +163,38 @@ class RagRetrievalProxyTests(unittest.TestCase):
         proxy.search(query="q8")
         self.assertEqual(len(created_services), 5)
 
+    def test_proxy_blocks_incomplete_cloud_embedding_before_constructing_service(self) -> None:
+        from backend.video_summary.infrastructure.rag.rag_models import RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE
+
+        factory_calls = 0
+
+        def factory() -> FakeSeriesRetrievalService:
+            nonlocal factory_calls
+            factory_calls += 1
+            return FakeSeriesRetrievalService()
+
+        base = load_settings(_path_setup.REPO_ROOT / "config/settings.toml.example", Path(gettempdir()))
+        incomplete_settings = replace(
+            base,
+            agent_retrieval=replace(
+                base.agent_retrieval,
+                embedding_provider="openai_compatible",
+                embedding_endpoint="",
+                embedding_model="",
+                embedding_api_key="",
+            ),
+        )
+        proxy = _RagModelAwareRetrievalService(
+            rag_model_manager=ToggleRagModelManager(embedding=False, reranker=False),
+            factory=factory,
+            settings_loader=lambda: incomplete_settings,
+        )
+
+        with self.assertRaises(RuntimeError) as ctx:
+            proxy.search(query="long video fallback")
+        self.assertEqual(str(ctx.exception), RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE)
+        self.assertEqual(factory_calls, 0)
+
 
 class ToggleRagModelManager:
     def __init__(self, *, embedding: bool, reranker: bool) -> None:

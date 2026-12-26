@@ -802,10 +802,13 @@ def test_installing_and_uninstalling_rag_gpu_syncs_embedding_device_and_conflict
     assert by_id["rag-gpu-cu12"]["recommended"] is True
     assert by_id["rag-cpu"]["recommended"] is False
 
-    # 先装 rag-cpu -> embedding_device = "cpu"
+    # 先装 rag-cpu -> 未配置云端 Embedding 时自动切回 fastembed + bge-small-zh-v1.5 + embedding_device = "cpu"
     manager.start_install("rag-cpu")
     assert _wait_for_terminal(manager, "rag-cpu").status == "completed"
-    assert 'embedding_device = "cpu"' in settings_path.read_text(encoding="utf-8")
+    after_cpu = settings_path.read_text(encoding="utf-8")
+    assert 'embedding_device = "cpu"' in after_cpu
+    assert 'embedding_provider = "fastembed"' in after_cpu
+    assert 'embedding_model = "BAAI/bge-small-zh-v1.5"' in after_cpu
 
     # 切换装 rag-gpu-cu12 -> 替换 rag-cpu 且 embedding_device = "gpu"
     manager.start_install("rag-gpu-cu12")
@@ -818,6 +821,68 @@ def test_installing_and_uninstalling_rag_gpu_syncs_embedding_device_and_conflict
     # 卸载 rag-gpu-cu12 -> embedding_device 回退 "auto"
     manager.uninstall("rag-gpu-cu12")
     assert 'embedding_device = "auto"' in settings_path.read_text(encoding="utf-8")
+
+
+def test_installing_rag_addon_preserves_already_configured_cloud_embedding(tmp_path: Path) -> None:
+    abi = current_python_abi()
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    template = Path(__file__).resolve().parents[3] / "scripts" / "package" / "settings.lite.toml"
+    settings_path = config_dir / "settings.toml"
+    settings_path.write_text(
+        template.read_text(encoding="utf-8")
+        .replace('embedding_endpoint = ""', 'embedding_endpoint = "https://api.siliconflow.cn/v1/embeddings"')
+        .replace('embedding_model = ""', 'embedding_model = "BAAI/bge-m3"'),
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text("EMBEDDING_API_KEY=sk-configured\n", encoding="utf-8")
+
+    archive_dir = tmp_path / "archives"
+    addon_zip, addon_sha, addon_size = _make_addon_zip(
+        archive_dir / "rag-cpu.zip",
+        files={"site-packages/fastembed/__init__.py": b"ok = True\n"},
+    )
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "python_abi": abi,
+                "addons": [
+                    {
+                        "id": "rag-cpu",
+                        "name": "CPU RAG",
+                        "version": "1.0.0",
+                        "accelerator": "cpu",
+                        "size_bytes": addon_size,
+                        "sha256": addon_sha,
+                        "url": str(addon_zip),
+                        "provides": ["fastembed", "onnxruntime"],
+                        "conflicts": ["rag-gpu-cu12"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = RuntimeAddonsManager(
+        root_dir=tmp_path,
+        data_root=tmp_path / "data",
+        abi=abi,
+        manifest_location=str(manifest_path),
+        capabilities_detector=lambda: _cloud_lite_caps(nvidia=False),
+        driver_version_detector=lambda: None,
+        module_exists=lambda _name: False,
+        mounted_ids_provider=lambda: frozenset(),
+        mounted_versions_provider=lambda: {},
+    )
+
+    manager.start_install("rag-cpu")
+    assert _wait_for_terminal(manager, "rag-cpu").status == "completed"
+    updated = settings_path.read_text(encoding="utf-8")
+    assert 'embedding_device = "cpu"' in updated
+    assert 'embedding_provider = "openai_compatible"' in updated
+    assert 'embedding_model = "BAAI/bge-m3"' in updated
 
 
 def test_bundled_addons_mount_offline_and_yield_to_user_conflicting_override(

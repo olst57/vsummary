@@ -445,7 +445,9 @@ function toWorkspaceSettings(payload) {
     asrApiKey: "",
     ragEmbeddingProvider: payload.rag_embedding_provider ?? "fastembed",
     ragEmbeddingEndpoint: payload.rag_embedding_endpoint ?? "",
-    ragEmbeddingModel: payload.rag_embedding_model ?? "BAAI/bge-small-zh-v1.5",
+    ragEmbeddingModel:
+      payload.rag_embedding_model
+      ?? (payload.rag_embedding_provider === "openai_compatible" ? "" : "BAAI/bge-small-zh-v1.5"),
     ragEmbeddingDimensions: payload.rag_embedding_dimensions ?? null,
     hasRagEmbeddingApiKey: Boolean(payload.has_rag_embedding_api_key),
     ragEmbeddingApiKeyMasked: payload.rag_embedding_api_key_masked ?? "",

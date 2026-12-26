@@ -124,6 +124,7 @@ class WorkspaceServices:
     embedding_provider: str = "fastembed"
     after_summary: Callable[..., Awaitable[list[str]]] | None = None
     get_embedding_provider: Callable[[], str] | None = None
+    get_agent_retrieval_settings: Callable[[], object] | None = None
     invalidate_agent_retrieval_runtime: Callable[[], None] | None = None
 
 

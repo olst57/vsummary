@@ -986,10 +986,16 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
     const rerankerDownloaded = fastembedAvailable && rerankerModel?.downloaded === true;
 
     const defaults = resetUiSettings();
+    const resetRagEmbeddingProvider = fastembedAvailable ? defaults.ragEmbeddingProvider : "openai_compatible";
+    const preserveCloudEmbedding = resetRagEmbeddingProvider === "openai_compatible";
     const nextUi = normalizeUiSettings({
       ...latestUi,
       ...defaults,
       asrProvider: fasterWhisperAvailable ? defaults.asrProvider : "aliyun_bailian",
+      ragEmbeddingProvider: resetRagEmbeddingProvider,
+      ragEmbeddingEndpoint: preserveCloudEmbedding ? latestUi.ragEmbeddingEndpoint : defaults.ragEmbeddingEndpoint,
+      ragEmbeddingModel: preserveCloudEmbedding ? latestUi.ragEmbeddingModel : defaults.ragEmbeddingModel,
+      ragEmbeddingDimensions: preserveCloudEmbedding ? latestUi.ragEmbeddingDimensions : defaults.ragEmbeddingDimensions,
       ragRerankEnabled: rerankerDownloaded ? defaults.ragRerankEnabled : false,
       runtimeCapabilities,
       llmProvider: latestUi.llmProvider,
@@ -1009,15 +1015,26 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       ragEmbeddingApiKey: "",
       ragRerankApiKey: "",
     });
+    const includeRagEmbeddingOnReset =
+      !preserveCloudEmbedding || hasPersistedCloudEmbeddingConfig(nextUi);
+    const resetPayload = buildWorkspaceSettingsPayload(nextUi, {
+      includeRagEmbedding: includeRagEmbeddingOnReset,
+      includeRagEmbeddingDetails: includeRagEmbeddingOnReset && preserveCloudEmbedding,
+      includeRagRerank: false,
+      includeRagRerankEnabled: rerankerDownloaded,
+    });
 
     try {
-      const savedSettings = await updateWorkspaceSettings(nextUi);
+      const savedSettings = await updateWorkspaceSettings(resetPayload);
       if (saveSeq !== workspaceSettingsSaveSeq) {
         return;
       }
       const mergedUi = normalizeUiSettings({
-        ...nextUi,
-        ...savedSettings,
+        ...mergePersistedSettingsPreservingOmitted(nextUi, nextUi, savedSettings, {
+          omittedRagEmbedding: !includeRagEmbeddingOnReset,
+          omittedRagEmbeddingDetails: !includeRagEmbeddingOnReset || !preserveCloudEmbedding,
+          omittedRagRerank: true,
+        }),
         runtimeCapabilities: savedSettings?.runtimeCapabilities ?? nextUi.runtimeCapabilities,
         hfEndpoint: nextUi.hfEndpoint,
         llmProvider: nextUi.llmProvider,

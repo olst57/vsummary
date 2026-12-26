@@ -840,7 +840,12 @@ class RuntimeAddonsManager:
             return
         try:
             from dataclasses import replace as dc_replace
-            from backend.video_summary.infrastructure.config.settings import load_settings, save_settings
+            from backend.video_summary.infrastructure.config.settings import (
+                DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL,
+                is_cloud_embedding_configured,
+                load_settings,
+                save_settings,
+            )
 
             current = load_settings(config_path, self._root_dir)
             if addon_id in {"asr-gpu-cu12", "asr-cpu"}:
@@ -873,18 +878,35 @@ class RuntimeAddonsManager:
                 return
 
             target_rag_device = "gpu" if addon_id == "rag-gpu-cu12" else "cpu"
-            if current.agent_retrieval.embedding_device == target_rag_device:
+            switch_to_fastembed = (
+                current.agent_retrieval.embedding_provider == "openai_compatible"
+                and not is_cloud_embedding_configured(current.agent_retrieval)
+            )
+            next_provider = "fastembed" if switch_to_fastembed else current.agent_retrieval.embedding_provider
+            next_model = (
+                (current.agent_retrieval.embedding_model or DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL)
+                if switch_to_fastembed
+                else current.agent_retrieval.embedding_model
+            )
+            if (
+                current.agent_retrieval.embedding_device == target_rag_device
+                and current.agent_retrieval.embedding_provider == next_provider
+                and current.agent_retrieval.embedding_model == next_model
+            ):
                 return
             updated = dc_replace(
                 current,
                 agent_retrieval=dc_replace(
                     current.agent_retrieval,
+                    embedding_provider=next_provider,
+                    embedding_model=next_model,
                     embedding_device=target_rag_device,
                 ),
             )
             save_settings(config_path, updated)
             logger.info(
-                "runtime_addons: synced agent_retrieval.embedding_device=%s for addon '%s'",
+                "runtime_addons: synced agent_retrieval provider=%s device=%s for addon '%s'",
+                next_provider,
                 target_rag_device,
                 addon_id,
             )

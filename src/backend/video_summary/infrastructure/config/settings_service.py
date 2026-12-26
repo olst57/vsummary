@@ -35,6 +35,7 @@ from backend.video_summary.infrastructure.config.settings import (
     VALID_REASONING_EFFORTS,
     MAX_VISUAL_INPUT_IMAGES_LIMIT,
     WorkspaceUiSettings,
+    _UNSET,
     apply_runtime_env_overrides,
     load_env_settings,
     load_settings,
@@ -212,7 +213,7 @@ class SettingsServicePort(Protocol):
         rag_embedding_provider: str | None = None,
         rag_embedding_endpoint: str | None = None,
         rag_embedding_model: str | None = None,
-        rag_embedding_dimensions: int | None = None,
+        rag_embedding_dimensions: int | None | object = _UNSET,
         rag_embedding_api_key: str | None = None,
         rag_rerank_provider: str | None = None,
         rag_rerank_endpoint: str | None = None,
@@ -445,7 +446,7 @@ class SettingsService:
         rag_embedding_provider: str | None = None,
         rag_embedding_endpoint: str | None = None,
         rag_embedding_model: str | None = None,
-        rag_embedding_dimensions: int | None = None,
+        rag_embedding_dimensions: int | None | object = _UNSET,
         rag_embedding_api_key: str | None = None,
         rag_rerank_provider: str | None = None,
         rag_rerank_endpoint: str | None = None,
@@ -503,16 +504,6 @@ class SettingsService:
         )
         if normalized_rerank_provider is not None and normalized_rerank_provider not in {"fastembed", "api"}:
             raise SettingsValidationError(f"unsupported rag rerank provider '{normalized_rerank_provider}'")
-        uses_local_fastembed = (
-            (normalized_embedding_provider or "fastembed") == "fastembed"
-            or (rag_rerank_enabled and (normalized_rerank_provider or "fastembed") == "fastembed")
-        )
-        if (
-            uses_local_fastembed
-            and normalized_embedding_device in {"gpu", "cuda"}
-            and not capabilities.gpu_embedding_available
-        ):
-            raise SettingsValidationError(capabilities.unavailable_reason or "本机不支持 FastEmbed GPU。")
         model_manager = (
             self._whisper_cpp_model_manager
             if normalized_asr_provider == "whisper_cpp"
@@ -582,13 +573,12 @@ class SettingsService:
                 if rag_embedding_model is not None
                 else current_settings.agent_retrieval.embedding_model
             )
-            # When a modern client submits `rag_embedding_provider`, treat its
-            # `rag_embedding_dimensions` value as authoritative so clearing the
-            # optional field (`None`) actually removes it from `settings.toml`.
+            # 仅当调用方显式提交 rag_embedding_dimensions（含显式 None 清空）时覆盖；
+            # 未提交（_UNSET，如切换 provider 时省略细节字段）时保留已保存的维度，避免静默清空。
             effective_embedding_dimensions = (
-                rag_embedding_dimensions
-                if normalized_embedding_provider is not None
-                else current_settings.agent_retrieval.embedding_dimensions
+                current_settings.agent_retrieval.embedding_dimensions
+                if rag_embedding_dimensions is _UNSET
+                else rag_embedding_dimensions
             )
             effective_embedding_api_key = (
                 rag_embedding_api_key.strip()
@@ -600,6 +590,16 @@ class SettingsService:
                 if normalized_rerank_provider is not None
                 else current_settings.agent_retrieval.rerank_provider
             )
+            uses_local_fastembed = (
+                effective_embedding_provider == "fastembed"
+                or (rag_rerank_enabled and effective_rerank_provider == "fastembed")
+            )
+            if (
+                uses_local_fastembed
+                and normalized_embedding_device in {"gpu", "cuda"}
+                and not capabilities.gpu_embedding_available
+            ):
+                raise SettingsValidationError(capabilities.unavailable_reason or "本机不支持 FastEmbed GPU。")
             effective_rerank_endpoint = (
                 rag_rerank_endpoint.strip()
                 if rag_rerank_endpoint is not None

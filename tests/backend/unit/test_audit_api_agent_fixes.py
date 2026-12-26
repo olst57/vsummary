@@ -839,3 +839,190 @@ def test_resolve_local_media_paths_returns_resolved_absolute_paths(tmp_path: Pat
     assert len(resolved) == 1
     assert resolved[0].is_absolute()
     assert resolved[0] == clip.resolve()
+
+
+# ---------------------------------------------------------------------------
+# Cloud-Lite empty-config RAG readiness guards (index refresh + agent chat)
+# ---------------------------------------------------------------------------
+
+
+def test_cloud_lite_unconfigured_embedding_blocks_index_refresh_and_agent_rag(tmp_path: Path) -> None:
+    from backend.api.routes.agent import _resolve_rag_block_message
+    from backend.core.errors import UserVisibleError
+    from backend.video_summary.infrastructure.config.settings import (
+        AgentRetrievalSettings,
+        is_cloud_embedding_configured,
+        is_embedding_ready,
+    )
+    from backend.video_summary.infrastructure.rag.rag_models import (
+        RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE,
+        rag_index_cloud_embedding_required_message,
+    )
+
+    incomplete = AgentRetrievalSettings(
+        embedding_provider="openai_compatible",
+        embedding_endpoint="",
+        embedding_model="",
+        embedding_api_key="",
+        embedding_device="auto",
+        embedding_batch_size=8,
+        max_hits=5,
+        rerank_enabled=False,
+    )
+    configured = AgentRetrievalSettings(
+        embedding_provider="openai_compatible",
+        embedding_endpoint="https://api.siliconflow.cn/v1/embeddings",
+        embedding_model="BAAI/bge-m3",
+        embedding_api_key="sk-test",
+        embedding_device="auto",
+        embedding_batch_size=8,
+        max_hits=5,
+        rerank_enabled=False,
+    )
+    assert is_cloud_embedding_configured(incomplete) is False
+    assert is_embedding_ready(incomplete) is False
+    assert is_cloud_embedding_configured(configured) is True
+    assert is_embedding_ready(configured) is True
+
+    # 1) POST /api/workspace/index/refresh returns 409 instead of queueing a doomed refresh_rag_index job
+    job_repo = MagicMock(spec=SqlJobRepository)
+    services = make_workspace_services(
+        workspace_id="ws-1",
+        get_embedding_provider=lambda: "openai_compatible",
+        get_agent_retrieval_settings=lambda: incomplete,
+    )
+    container = make_api_container(job_repository=job_repo, services=services)
+    resp = TestClient(create_app(container)).post("/api/workspace/index/refresh")
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == rag_index_cloud_embedding_required_message()
+    job_repo.request_index_refresh.assert_not_called()
+
+    # 2) LazyAgentRuntimeProvider.refresh_workspace_indexes raises UserVisibleError instead of raw ValueError
+    (tmp_path / "config").mkdir(parents=True, exist_ok=True)
+    lite_template = Path(__file__).resolve().parents[3] / "scripts" / "package" / "settings.lite.toml"
+    (tmp_path / "config" / "settings.toml").write_text(
+        lite_template.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    provider = LazyAgentRuntimeProvider(root_dir=tmp_path, workspace=object(), session_store=object())
+    with pytest.raises(UserVisibleError) as exc_info:
+        provider.refresh_workspace_indexes()
+    assert exc_info.value.code == "rag_embedding_missing"
+    assert "云端" in str(exc_info.value)
+
+    # 3) Series Agent chat upfront guard returns RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE before any LLM call
+    series_ctx = AgentContext(session_id="s-1", scope_type="series", series_id="series-1")
+    block_msg = _resolve_rag_block_message(series_ctx, services)
+    assert block_msg == RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE
+    ready_services = make_workspace_services(
+        workspace_id="ws-1",
+        get_embedding_provider=lambda: "openai_compatible",
+        get_agent_retrieval_settings=lambda: configured,
+    )
+    assert _resolve_rag_block_message(series_ctx, ready_services) is None
+
+
+def test_update_workspace_settings_route_only_forwards_rag_embedding_dimensions_when_explicitly_set() -> None:
+    captured_calls: list[dict[str, object]] = []
+
+    def _fake_settings():
+        return SimpleNamespace(
+            theme="light",
+            show_takeaways=True,
+            transcript_enhancement_enabled=False,
+            asr_provider="aliyun_bailian",
+            asr_model_quality="small",
+            transcription_mode="accurate",
+            asr_cloud_model="paraformer-v2",
+            asr_base_url="",
+            has_asr_api_key=False,
+            asr_api_key_masked="",
+            rag_embedding_provider="fastembed",
+            rag_embedding_endpoint="",
+            rag_embedding_model="",
+            rag_embedding_dimensions=1024,
+            has_rag_embedding_api_key=False,
+            rag_embedding_api_key_masked="",
+            rag_embedding_device="cpu",
+            rag_max_hits=5,
+            rag_rerank_enabled=False,
+            rag_rerank_provider="fastembed",
+            rag_rerank_endpoint="",
+            rag_rerank_model="",
+            has_rag_rerank_api_key=False,
+            rag_rerank_api_key_masked="",
+            window_tokens=16000,
+            answer_detail_level="medium",
+            reasoning_effort="low",
+            generation_reasoning_effort="follow",
+            talk_custom_prompt="",
+            video_generation_concurrency=1,
+            chapter_visual_mode="off",
+            max_visual_input_images=4,
+            note_visual_mode="off",
+            ai_summary_multimodal_enabled=False,
+            mindmap_visual_input="none",
+            cards_visual_input="none",
+            note_max_images=4,
+            auto_generate_artifacts=[],
+            web_search_enabled=False,
+            chaoxing_request_delay_seconds=0.5,
+            chaoxing_init_course_delay_seconds=1.0,
+            output_language="auto",
+        )
+
+    def _record_update(**kwargs):
+        captured_calls.append(kwargs)
+        return _fake_settings()
+
+    container = SimpleNamespace(
+        settings_service=SimpleNamespace(
+            get_workspace_settings=_fake_settings,
+            update_workspace_settings=_record_update,
+        ),
+        job_worker=SimpleNamespace(update_concurrency=Mock()),
+        chaoxing_importer=SimpleNamespace(configure_delays=Mock()),
+    )
+    services = SimpleNamespace(
+        workspace_id="ws-1",
+        invalidate_agent_graph_service=Mock(),
+        invalidate_agent_workspace_indexes=Mock(),
+        invalidate_agent_retrieval_runtime=Mock(),
+    )
+
+    omitted_req = UpdateWorkspaceSettingsRequest(
+        theme="light",
+        show_takeaways=True,
+        transcript_enhancement_enabled=False,
+        asr_model_quality="small",
+        transcription_mode="accurate",
+        rag_embedding_provider="fastembed",
+        rag_embedding_device="cpu",
+        rag_max_hits=5,
+        rag_rerank_enabled=False,
+        window_tokens=16000,
+        video_generation_concurrency=1,
+        web_search_enabled=False,
+    )
+    explicit_null_req = UpdateWorkspaceSettingsRequest(
+        theme="light",
+        show_takeaways=True,
+        transcript_enhancement_enabled=False,
+        asr_model_quality="small",
+        transcription_mode="accurate",
+        rag_embedding_provider="openai_compatible",
+        rag_embedding_dimensions=None,
+        rag_embedding_device="cpu",
+        rag_max_hits=5,
+        rag_rerank_enabled=False,
+        window_tokens=16000,
+        video_generation_concurrency=1,
+        web_search_enabled=False,
+    )
+
+    asyncio.run(update_workspace_settings(omitted_req, container, services))
+    asyncio.run(update_workspace_settings(explicit_null_req, container, services))
+
+    assert "rag_embedding_dimensions" not in captured_calls[0]
+    assert "rag_embedding_dimensions" in captured_calls[1]
+    assert captured_calls[1]["rag_embedding_dimensions"] is None

@@ -4,8 +4,13 @@ import hashlib
 from threading import Lock
 from typing import TYPE_CHECKING, Callable
 
+from backend.video_summary.infrastructure.config.settings import is_cloud_embedding_configured
 from backend.video_summary.infrastructure.rag.agent_memory.index_metadata import resolve_effective_embedding_model
-from backend.video_summary.infrastructure.rag.rag_models import RAG_EMBEDDING_REQUIRED_MESSAGE, RagModelManager
+from backend.video_summary.infrastructure.rag.rag_models import (
+    RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE,
+    RAG_EMBEDDING_REQUIRED_MESSAGE,
+    RagModelManager,
+)
 
 if TYPE_CHECKING:
     from backend.video_summary.infrastructure.rag.agent_memory import SeriesRetrievalService
@@ -82,6 +87,11 @@ class _RagModelAwareRetrievalService:
                 and not self._rag_model_manager.is_downloaded("embedding")
             ):
                 raise RuntimeError(RAG_EMBEDDING_REQUIRED_MESSAGE)
+            if (
+                retrieval.embedding_provider == "openai_compatible"
+                and not is_cloud_embedding_configured(retrieval)
+            ):
+                raise RuntimeError(RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE)
             signature = self._build_signature(settings)
             if self._service is None or self._signature != signature:
                 self._service = self._factory()

@@ -10,7 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from backend.api.dependencies import JobRepositoryDep, WorkspaceServicesDep, get_workspace_context
-from backend.video_summary.infrastructure.rag.rag_models import rag_index_embedding_required_message
+from backend.video_summary.infrastructure.config.settings import is_cloud_embedding_configured
+from backend.video_summary.infrastructure.rag.rag_models import (
+    rag_index_cloud_embedding_required_message,
+    rag_index_embedding_required_message,
+)
 from backend.core.context import WorkspaceContext
 from backend.core.jobs import job_snapshot_payload
 from backend.core.workspace_events import WORKSPACE_EVENTS
@@ -95,9 +99,15 @@ def _active_embedding_provider(services) -> str:
 @router.post("/api/workspace/index/refresh", status_code=202)
 def refresh_workspace_index(job_repository: JobRepositoryDep, services: WorkspaceServicesDep,
     context: WorkspaceContext = Depends(get_workspace_context)):
-    # A rebuild without the local embedding model can only fail; point the user at the download instead.
-    if _active_embedding_provider(services) == "fastembed" and not services.rag_model_manager.is_downloaded("embedding"):
+    # A rebuild without a ready embedding model (local or cloud) can only fail; guide the user upfront.
+    provider = _active_embedding_provider(services)
+    if provider == "fastembed" and not services.rag_model_manager.is_downloaded("embedding"):
         raise HTTPException(status_code=409, detail=rag_index_embedding_required_message())
+    if provider == "openai_compatible":
+        retrieval_loader = getattr(services, "get_agent_retrieval_settings", None)
+        retrieval = retrieval_loader() if callable(retrieval_loader) else None
+        if retrieval is not None and not is_cloud_embedding_configured(retrieval):
+            raise HTTPException(status_code=409, detail=rag_index_cloud_embedding_required_message())
     job_repository.request_index_refresh(context.workspace_id)
     return {"status": "queued"}
 

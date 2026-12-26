@@ -177,7 +177,7 @@ begin
     'root = Path(sys.argv[1])'#13#10 +
     'selected = {x for x in sys.argv[2].split(",") if x}'#13#10 +
     'sys.path.insert(0, str(root / "src"))'#13#10 +
-    'from backend.video_summary.infrastructure.config.settings import load_settings, save_settings'#13#10 +
+    'from backend.video_summary.infrastructure.config.settings import DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL, load_settings, save_settings'#13#10 +
     'cfg_path = root / "config" / "settings.toml"'#13#10 +
     'cfg = load_settings(cfg_path, root)'#13#10 +
     'asr_provider = cfg.asr.provider'#13#10 +
@@ -187,15 +187,17 @@ begin
     '    asr_provider, fw_device, fw_compute = "faster_whisper", "gpu", "float16"'#13#10 +
     'elif "asr-cpu" in selected:'#13#10 +
     '    asr_provider, fw_device, fw_compute = "faster_whisper", "cpu", "int8"'#13#10 +
+    'rag_provider = cfg.agent_retrieval.embedding_provider'#13#10 +
+    'rag_model = cfg.agent_retrieval.embedding_model'#13#10 +
     'rag_device = cfg.agent_retrieval.embedding_device'#13#10 +
     'if "rag-gpu-cu12" in selected:'#13#10 +
-    '    rag_device = "gpu"'#13#10 +
+    '    rag_provider, rag_model, rag_device = "fastembed", DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL, "gpu"'#13#10 +
     'elif "rag-cpu" in selected:'#13#10 +
-    '    rag_device = "cpu"'#13#10 +
+    '    rag_provider, rag_model, rag_device = "fastembed", DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL, "cpu"'#13#10 +
     'updated = replace('#13#10 +
     '    cfg,'#13#10 +
     '    asr=replace(cfg.asr, provider=asr_provider, faster_whisper=replace(cfg.asr.faster_whisper, device=fw_device, compute_type=fw_compute)),'#13#10 +
-    '    agent_retrieval=replace(cfg.agent_retrieval, embedding_device=rag_device),'#13#10 +
+    '    agent_retrieval=replace(cfg.agent_retrieval, embedding_provider=rag_provider, embedding_model=rag_model, embedding_device=rag_device),'#13#10 +
     ')'#13#10 +
     'save_settings(cfg_path, updated)'#13#10;
   if SaveStringToFile(ScriptPath, ScriptContent, False) then begin

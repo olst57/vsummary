@@ -10,12 +10,17 @@ from backend.core.preferences import preference_cache_key
 from backend.shared.llm.litellm_gateway import allows_empty_api_key
 from backend.shared.llm.usage import LlmUsageRecorder
 from backend.video_summary.infrastructure.config.settings import (
+    is_cloud_embedding_configured,
     load_env_settings,
     load_settings,
     normalize_openai_base_url,
 )
 from backend.video_summary.infrastructure.config.user_preferences import load_effective_settings
-from backend.video_summary.infrastructure.rag.rag_models import RagModelManager, rag_index_embedding_required_message
+from backend.video_summary.infrastructure.rag.rag_models import (
+    RagModelManager,
+    rag_index_cloud_embedding_required_message,
+    rag_index_embedding_required_message,
+)
 from backend.video_summary.library.ports import VideoLibraryReader
 
 if TYPE_CHECKING:
@@ -215,9 +220,10 @@ class LazyAgentRuntimeProvider:
     def refresh_workspace_indexes(self, target_dir: Path | None = None, *, source_dir: Path | None = None,
         changes=(), progress=None, check_cancelled=None) -> None:
         # The durable index job builds its service directly, skipping RagRetrievalProxy's check;
-        # without it FastEmbed tries to download the model itself and fails with a bare ValueError.
-        if self._embedding_model_missing():
-            raise UserVisibleError("rag_embedding_missing", rag_index_embedding_required_message())
+        # guard both missing local FastEmbed models and incomplete cloud Embedding configs upfront.
+        missing_detail = self._embedding_missing_detail()
+        if missing_detail is not None:
+            raise UserVisibleError("rag_embedding_missing", missing_detail)
         service = self._get_or_create_retrieval_service() if target_dir is None else self._build_series_retrieval_service(target_dir)
         if source_dir is None or any(change["action"] == "refresh_all" for change in changes):
             from backend.video_summary.infrastructure.rag.agent_memory.index_builder import AgentWorkspaceIndexBuilder
@@ -272,12 +278,23 @@ class LazyAgentRuntimeProvider:
             env_loader=lambda: load_env_settings(self._root_dir),
         )
 
-    def _embedding_model_missing(self) -> bool:
-        if self._rag_model_manager is None:
-            return False
+    def _embedding_missing_detail(self) -> str | None:
         settings_path = self._root_dir / "config" / "settings.toml"
-        provider = load_settings(settings_path, self._root_dir).agent_retrieval.embedding_provider if settings_path.exists() else "fastembed"
-        return provider == "fastembed" and not self._rag_model_manager.is_downloaded("embedding")
+        if settings_path.exists():
+            retrieval = load_settings(settings_path, self._root_dir).agent_retrieval
+            if retrieval.embedding_provider == "openai_compatible":
+                if not is_cloud_embedding_configured(retrieval):
+                    return rag_index_cloud_embedding_required_message()
+                return None
+            provider = retrieval.embedding_provider
+        else:
+            provider = "fastembed"
+        if self._rag_model_manager is not None and provider == "fastembed" and not self._rag_model_manager.is_downloaded("embedding"):
+            return rag_index_embedding_required_message()
+        return None
+
+    def _embedding_model_missing(self) -> bool:
+        return self._embedding_missing_detail() is not None
 
     def _build_series_retrieval_service(self, target_dir: Path | None = None) -> SeriesRetrievalService:
         from backend.video_summary.infrastructure.rag.agent_memory.retrieval import SeriesRetrievalService

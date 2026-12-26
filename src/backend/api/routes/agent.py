@@ -32,7 +32,9 @@ from backend.api.schemas.responses import (
     CitationResponse,
 )
 from backend.api.schemas.sse import encode_sse_event, context_bound_iterator
+from backend.video_summary.infrastructure.config.settings import is_cloud_embedding_configured
 from backend.video_summary.infrastructure.rag.rag_models import (
+    RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE,
     RAG_EMBEDDING_REQUIRED_MESSAGE,
     RAG_MODEL_DOWNLOAD_MESSAGE,
 )
@@ -348,7 +350,14 @@ def _resolve_rag_block_message(context: AgentContext | None, container) -> str |
     """
     if context is None or context.scope_type != ScopeType.SERIES.value:
         return None
-    if _active_embedding_provider(container) != "fastembed":
+    provider = _active_embedding_provider(container)
+    if provider == "openai_compatible":
+        retrieval_loader = getattr(container, "get_agent_retrieval_settings", None)
+        retrieval = retrieval_loader() if callable(retrieval_loader) else None
+        if retrieval is not None and not is_cloud_embedding_configured(retrieval):
+            return RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE
+        return None
+    if provider != "fastembed":
         return None
     rag_model_manager = container.rag_model_manager
     if rag_model_manager.has_active_download():

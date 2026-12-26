@@ -37,6 +37,10 @@ _HF_DOWNLOAD_SCRATCH_DIR = ".vsummary-download"
 
 RAG_MODEL_DOWNLOAD_MESSAGE = "正在下载 RAG 模型，请等待下载完成后再提问。"
 RAG_EMBEDDING_REQUIRED_MESSAGE = "向量检索模型尚未下载，请先到设置中下载 RAG 向量模型后再使用系列问答。"
+RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE = (
+    "尚未配置云端 Embedding API，请先前往「设置 → 模型与服务 → 向量与重排」填写接口地址、模型名称与 API Key，"
+    "或在「本地环境与模型」安装本地检索扩展后再使用。"
+)
 RAG_RERANKER_REQUIRED_MESSAGE = "重排序模型尚未下载，请先到设置中下载后再开启重排序。"
 
 
@@ -45,6 +49,14 @@ def rag_index_embedding_required_message() -> str:
     model = RAG_MODEL_SPECS["embedding"].model_name.split("/")[-1]
     return (f"RAG 索引未建立：未检测到向量模型 {model}。请到设置中下载 RAG 向量模型；"
         "下载失败时检查 Hugging Face 镜像或代理配置。")
+
+
+def rag_index_cloud_embedding_required_message() -> str:
+    """索引任务启用云端 Embedding 但尚未填完整时的用户提示。"""
+    return (
+        "RAG 索引未建立：尚未配置云端 Embedding API。请前往「设置 → 模型与服务 → 向量与重排」"
+        "填写接口地址、模型名称与 API Key，或在「本地环境与模型」安装本地检索扩展。"
+    )
 
 
 def fastembed_model_roots(root_dir: Path) -> tuple[Path, ...]:

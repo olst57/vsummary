@@ -114,9 +114,13 @@ export function normalizeUiSettings(value) {
     ragEmbeddingEndpoint:
       typeof record.ragEmbeddingEndpoint === "string" ? record.ragEmbeddingEndpoint.trim() : "",
     ragEmbeddingModel:
-      typeof record.ragEmbeddingModel === "string" && record.ragEmbeddingModel.trim()
-        ? record.ragEmbeddingModel.trim()
-        : "BAAI/bge-small-zh-v1.5",
+      record.ragEmbeddingProvider === "openai_compatible"
+        ? (typeof record.ragEmbeddingModel === "string" ? record.ragEmbeddingModel.trim() : "")
+        : (
+            typeof record.ragEmbeddingModel === "string" && record.ragEmbeddingModel.trim()
+              ? record.ragEmbeddingModel.trim()
+              : "BAAI/bge-small-zh-v1.5"
+          ),
     ragEmbeddingDimensions: normalizeOptionalPositiveInt(record.ragEmbeddingDimensions),
     ragEmbeddingApiKey: typeof record.ragEmbeddingApiKey === "string" ? record.ragEmbeddingApiKey : "",
     hasRagEmbeddingApiKey: typeof record.hasRagEmbeddingApiKey === "boolean" ? record.hasRagEmbeddingApiKey : false,

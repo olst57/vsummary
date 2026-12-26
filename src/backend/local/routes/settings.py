@@ -266,6 +266,9 @@ async def update_workspace_settings(
                     previous_settings = get_workspace_settings()
                 except ValueError:
                     previous_settings = None
+            optional_kwargs: dict[str, object] = {}
+            if "rag_embedding_dimensions" in request.model_fields_set:
+                optional_kwargs["rag_embedding_dimensions"] = request.rag_embedding_dimensions
             settings = container.settings_service.update_workspace_settings(
                 theme=request.theme,
                 show_takeaways=request.show_takeaways,
@@ -279,7 +282,6 @@ async def update_workspace_settings(
                 rag_embedding_provider=request.rag_embedding_provider,
                 rag_embedding_endpoint=request.rag_embedding_endpoint,
                 rag_embedding_model=request.rag_embedding_model,
-                rag_embedding_dimensions=request.rag_embedding_dimensions,
                 rag_embedding_api_key=request.rag_embedding_api_key,
                 rag_embedding_device=request.rag_embedding_device,
                 rag_max_hits=request.rag_max_hits,
@@ -306,6 +308,7 @@ async def update_workspace_settings(
                 chaoxing_init_course_delay_seconds=request.chaoxing_init_course_delay_seconds,
                 output_language=request.output_language,
                 generation_reasoning_effort=request.generation_reasoning_effort,
+                **optional_kwargs,
             )
             services.invalidate_agent_graph_service()
             services.invalidate_agent_workspace_indexes()
