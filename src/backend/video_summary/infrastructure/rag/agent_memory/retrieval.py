@@ -21,7 +21,13 @@ from threading import RLock, Thread
 
 import lancedb
 import pyarrow as pa
-from llama_index.core import Document, Settings, StorageContext, VectorStoreIndex
+
+from backend.video_summary.infrastructure.rag.agent_memory._llama_index_import import (
+    ensure_llama_index_core_imported,
+)
+
+ensure_llama_index_core_imported()
+from llama_index.core import Document, Settings, StorageContext, VectorStoreIndex  # noqa: E402
 from llama_index.core.ingestion import run_transformations
 from llama_index.core.schema import MetadataMode
 from llama_index.core.vector_stores.utils import metadata_dict_to_node, node_to_metadata_dict

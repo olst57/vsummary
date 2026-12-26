@@ -320,7 +320,8 @@ class LazyAgentRuntimeProvider:
         if not settings.rerank_enabled:
             return None
         if settings.rerank_provider == "api":
-            from backend.video_summary.infrastructure.rag.agent_memory.api_models import ApiReranker, ModelApiSettings
+            from backend.video_summary.infrastructure.rag.agent_memory.api_reranker import ApiReranker
+            from backend.video_summary.infrastructure.rag.agent_memory.model_api_types import ModelApiSettings
             return ApiReranker(ModelApiSettings(settings.rerank_endpoint, settings.rerank_model,
                 settings.rerank_api_key, settings.api_timeout_seconds), client=self._model_http_client)
         from backend.video_summary.infrastructure.rag.agent_memory.pinpoint import BGEReranker

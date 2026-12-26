@@ -20,10 +20,14 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from llama_index.core.embeddings import BaseEmbedding
-from pydantic import PrivateAttr
-
 from backend.core.errors import UserVisibleError
+from backend.video_summary.infrastructure.rag.agent_memory._llama_index_import import (
+    ensure_llama_index_core_imported,
+)
+
+ensure_llama_index_core_imported()
+from llama_index.core.embeddings import BaseEmbedding  # noqa: E402
+from pydantic import PrivateAttr  # noqa: E402
 
 
 _CUDA_PREPARE_LOCK = threading.Lock()

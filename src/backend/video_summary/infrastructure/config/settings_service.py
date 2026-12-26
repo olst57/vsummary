@@ -897,8 +897,8 @@ class SettingsService:
         rag_rerank_api_key: str | None,
     ) -> str:
         """测试云端 Rerank 连接，不持久化配置。"""
-        from backend.video_summary.infrastructure.rag.agent_memory.api_models import (
-            ApiReranker,
+        from backend.video_summary.infrastructure.rag.agent_memory.api_reranker import ApiReranker
+        from backend.video_summary.infrastructure.rag.agent_memory.model_api_types import (
             ModelApiError,
             ModelApiSettings,
         )
