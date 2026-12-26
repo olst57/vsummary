@@ -936,6 +936,74 @@ class WorkspaceSettingsServiceTests(unittest.TestCase):
             self.assertIn("query", kwargs)
             self.assertIn("texts", kwargs)
 
+    def test_cloud_lite_template_defaults_to_unconfigured_cloud_embedding_and_allows_unrelated_updates(self) -> None:
+        template_path = Path(__file__).resolve().parents[4] / "scripts" / "package" / "settings.lite.toml"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_dir = Path(temp_dir)
+            (root_dir / "config").mkdir(parents=True, exist_ok=True)
+            config_path = root_dir / "config" / "settings.toml"
+            config_path.write_text(template_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+            loaded = load_settings(config_path, root_dir)
+            self.assertEqual(loaded.agent_retrieval.embedding_provider, "openai_compatible")
+            self.assertEqual(loaded.agent_retrieval.embedding_endpoint, "")
+            self.assertEqual(loaded.agent_retrieval.embedding_model, "")
+            self.assertEqual(loaded.agent_retrieval.embedding_api_key, "")
+
+            service = SettingsService(
+                config_path=config_path,
+                root_dir=root_dir,
+                faster_whisper_model_manager=FakeFasterWhisperModelManager(),
+            )
+            initial = service.get_workspace_settings()
+            self.assertEqual(initial.rag_embedding_provider, "openai_compatible")
+            self.assertEqual(initial.rag_embedding_endpoint, "")
+            self.assertEqual(initial.rag_embedding_model, "")
+            self.assertFalse(initial.has_rag_embedding_api_key)
+
+            # 尚未填写云端 Embedding Key 时，修改主题/思考深度等无关设置必须成功落盘
+            updated = service.update_workspace_settings(
+                theme="dark",
+                show_takeaways=initial.show_takeaways,
+                transcript_enhancement_enabled=initial.transcript_enhancement_enabled,
+                asr_provider=initial.asr_provider,
+                asr_model_quality=initial.asr_model_quality,
+                transcription_mode=initial.transcription_mode,
+                rag_embedding_device=initial.rag_embedding_device,
+                rag_max_hits=initial.rag_max_hits,
+                rag_rerank_enabled=False,
+                window_tokens=initial.window_tokens,
+                answer_detail_level=initial.answer_detail_level,
+                reasoning_effort="low",
+                generation_reasoning_effort="none",
+                video_generation_concurrency=initial.video_generation_concurrency,
+                web_search_enabled=initial.web_search_enabled,
+            )
+            self.assertEqual(updated.theme, "dark")
+            self.assertEqual(updated.rag_embedding_provider, "openai_compatible")
+
+            # 显式提交不完整的云端向量配置仍会被强校验拦截
+            with self.assertRaisesRegex(SettingsValidationError, "接口地址"):
+                service.update_workspace_settings(
+                    theme="dark",
+                    show_takeaways=True,
+                    transcript_enhancement_enabled=False,
+                    asr_provider="aliyun_bailian",
+                    asr_model_quality="large-v3-turbo",
+                    transcription_mode="accurate",
+                    rag_embedding_provider="openai_compatible",
+                    rag_embedding_endpoint="",
+                    rag_embedding_model="",
+                    rag_embedding_device="auto",
+                    rag_max_hits=5,
+                    rag_rerank_enabled=False,
+                    window_tokens=1000000,
+                    answer_detail_level="medium",
+                    reasoning_effort="low",
+                    video_generation_concurrency=1,
+                    web_search_enabled=False,
+                )
+
 
 class FakeFasterWhisperModelManager:
     def is_supported(self, model_id: str) -> bool:

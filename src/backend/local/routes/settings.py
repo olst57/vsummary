@@ -218,6 +218,13 @@ def _schedule_index_refresh_if_ready(container, services, settings) -> None:
         rag_model_manager = getattr(container, "rag_model_manager", None)
         if rag_model_manager is not None and not rag_model_manager.is_downloaded("embedding"):
             return
+    elif settings.rag_embedding_provider == "openai_compatible":
+        if not (
+            settings.rag_embedding_endpoint.strip()
+            and settings.rag_embedding_model.strip()
+            and settings.has_rag_embedding_api_key
+        ):
+            return
     job_repository = getattr(container, "job_repository", None)
     workspace_id = getattr(services, "workspace_id", None)
     if job_repository is not None and isinstance(workspace_id, str) and workspace_id:

@@ -616,7 +616,16 @@ class SettingsService:
                 else current_env.rerank_api_key
             )
 
-            if effective_embedding_provider == "openai_compatible":
+            updating_rag_embedding = any(
+                value is not None
+                for value in (
+                    normalized_embedding_provider,
+                    rag_embedding_endpoint,
+                    rag_embedding_model,
+                    rag_embedding_api_key,
+                )
+            )
+            if effective_embedding_provider == "openai_compatible" and updating_rag_embedding:
                 _validate_rag_api_fields(
                     kind="Embedding",
                     endpoint=effective_embedding_endpoint,

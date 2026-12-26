@@ -42,10 +42,11 @@ direct_summary_threshold_ratio = 0.9
 planner_transport = "structured"
 
 [agent_retrieval]
-# Cloud-Lite 首次启动保持 fastembed 占位以便优雅引导用户配置云端 Embedding API
-# 或在「本地环境与模型」一键安装 rag-cpu / rag-gpu-cu12 扩展，避免空云端 endpoint 触发启动校验失败。
-embedding_provider = "fastembed"
-embedding_model = "BAAI/bge-small-zh-v1.5"
+# Cloud-Lite 默认采用云端 Embedding API（开箱即匹配「云端极速模式」），
+# 填写接口与 Key 即可使用；如需离线本地检索，可在「本地环境与模型」安装 rag-cpu / rag-gpu-cu12 扩展。
+embedding_provider = "openai_compatible"
+embedding_endpoint = ""
+embedding_model = ""
 embedding_device = "auto"
 embedding_batch_size = 8
 max_hits = 5

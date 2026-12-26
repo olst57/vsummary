@@ -662,7 +662,15 @@ export function SetupTab({
                         >
                           改用本地 FastEmbed
                         </button>
-                      ) : null}
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate("runtime")}
+                          className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-subtle hover:text-strong"
+                        >
+                          查看本地运行环境
+                        </button>
+                      )}
                     </div>
                   ) : !fastembedAvailable ? (
                     <div className="flex flex-wrap items-center gap-2">

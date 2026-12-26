@@ -325,10 +325,21 @@ class AgentRetrievalSettings:
     rerank_api_key: str = ""
 
     def __post_init__(self):
+        from urllib.parse import urlsplit
         from backend.video_summary.infrastructure.rag.agent_memory.model_api_types import ModelApiSettings
         if self.embedding_provider == "openai_compatible":
-            ModelApiSettings(self.embedding_endpoint, self.embedding_model, self.embedding_api_key,
-                self.api_timeout_seconds, self.embedding_dimensions)
+            # 允许 Cloud-Lite 首次启动以空的云端 endpoint/model/api_key 占位进入引导配置；
+            # 仅校验已填写字段的格式，实际构建 ApiEmbedding 时仍由 ModelApiSettings 强校验完整性。
+            if self.api_timeout_seconds <= 0:
+                raise ValueError("Model API requires model, key and positive timeout.")
+            if self.embedding_dimensions is not None and self.embedding_dimensions < 1:
+                raise ValueError("Embedding dimensions must be positive.")
+            if self.embedding_endpoint.strip():
+                uri = urlsplit(self.embedding_endpoint.strip())
+                if uri.scheme not in {"http", "https"} or not uri.netloc or uri.query or uri.fragment:
+                    raise ValueError(
+                        "Model API endpoint must be an absolute HTTP URL without query or fragment."
+                    )
         if self.rerank_provider not in {"fastembed", "api"}:
             raise ValueError("Unsupported agent_retrieval.rerank_provider.")
         if self.rerank_enabled and self.rerank_provider == "api":
@@ -596,14 +607,18 @@ def load_settings(config_path: Path, root_dir: Path) -> AppSettings:
     )
     agent_retrieval_payload = payload.get("agent_retrieval", {})
     rag_secrets = _load_dotenv(root_dir / ".env")
+    normalized_embedding_provider = _normalize_embedding_provider(
+        agent_retrieval_payload.get("embedding_provider")
+    )
+    raw_embedding_model = str(agent_retrieval_payload.get("embedding_model", "")).strip()
+    resolved_embedding_model = (
+        raw_embedding_model
+        if normalized_embedding_provider == "openai_compatible"
+        else (raw_embedding_model or DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL)
+    )
     agent_retrieval_settings = AgentRetrievalSettings(
-        embedding_provider=_normalize_embedding_provider(
-            agent_retrieval_payload.get("embedding_provider")
-        ),
-        embedding_model=_normalize_non_empty_string(
-            agent_retrieval_payload.get("embedding_model"),
-            default=DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL,
-        ),
+        embedding_provider=normalized_embedding_provider,
+        embedding_model=resolved_embedding_model,
         embedding_device=_normalize_device(
             agent_retrieval_payload.get("embedding_device"),
             field_name="agent_retrieval.embedding_device",
@@ -960,7 +975,11 @@ def replace_agent_retrieval_runtime_settings(
         else current.embedding_endpoint
     )
     next_embedding_model = (
-        embedding_model.strip() or DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL
+        (
+            embedding_model.strip()
+            if next_embedding_provider == "openai_compatible"
+            else (embedding_model.strip() or DEFAULT_AGENT_RETRIEVAL_EMBEDDING_MODEL)
+        )
         if embedding_model is not None
         else current.embedding_model
     )
