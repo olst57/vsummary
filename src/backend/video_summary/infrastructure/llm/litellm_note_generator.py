@@ -56,16 +56,51 @@ _VISUAL_EVIDENCE_COLON_LINE_RE = re.compile(
     r"^[ \t]*(?:[-*+]\s*)?(\d+(?::\d{2}){1,2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*[:：\-—]\s*(.+?)\s*$"
 )
 _INLINE_CITATION_MARKER_RE = re.compile(
-    r"\[\[(V?REF)\s*[:：]\s*([^\]]*?)\]\]",
+    r"\[\[(V?REF)\s*[:：]\s*([^\]]*?)\]\]"
+    r"|(?<!\[)\[(V?REF)\s*[:：]\s*([^\]]*?)\](?!\()"
+    r"|\[\[(\s*S\d+(?:(?:\s*[-–—~]\s*S?\d+)|(?:\s*[,，;；、\s]\s*S\d+))*\s*)\]\]",
     re.IGNORECASE,
 )
 _MALFORMED_CITATION_MARKER_RE = re.compile(
-    r"\[\[(?:V?REF)\b[^\n\]]*\]?",
+    r"\[\[(?:V?REF)\b[^\n\]]*\]?"
+    r"|(?<!\[)\[(?:V?REF)\s*[:：][^\n\]]*\]?(?!\()"
+    r"|\[\[\s*S\d+(?:\s*[-–—~]\s*S?\d+|\s*[,，;；、\s]\s*S?\d+)*\s*\]?",
     re.IGNORECASE,
 )
 _SEGMENT_INDEX_TOKEN_RE = re.compile(r"^S(\d+)$", re.IGNORECASE)
+_SEGMENT_RANGE_TOKEN_RE = re.compile(r"^S(\d+)\s*[-–—~]\s*S?(\d+)$", re.IGNORECASE)
 _MARKER_TOKEN_SPLIT_RE = re.compile(r"[\[\],，;；、\s]+")
 _PREEXISTING_NUMERIC_BRACKET_RE = re.compile(r"\[(\d+)\](?!\()")
+
+
+def _extract_citation_match(match: re.Match[str]) -> tuple[str, str]:
+    """统一提取标准 ``[[REF:...]]``、单括号 ``[REF:...]`` 与省略前缀的 ``[[S1]]`` 标记。"""
+    if match.group(1) is not None:
+        return match.group(1).upper(), (match.group(2) or "").strip()
+    if match.group(3) is not None:
+        return match.group(3).upper(), (match.group(4) or "").strip()
+    return "REF", (match.group(5) or "").strip()
+
+
+def _expand_citation_tokens(kind: str, payload: str) -> list[str]:
+    """拆解引用标记内的多值列表与短区间（如 ``S1-S3`` → ``['S1', 'S2', 'S3']``）。"""
+    if not payload:
+        return []
+    raw_tokens = [token for token in _MARKER_TOKEN_SPLIT_RE.split(payload) if token]
+    if kind == "VREF":
+        return raw_tokens
+    expanded: list[str] = []
+    for token in raw_tokens:
+        range_match = _SEGMENT_RANGE_TOKEN_RE.match(token)
+        if range_match:
+            start_idx, end_idx = int(range_match.group(1)), int(range_match.group(2))
+            if start_idx <= end_idx and (end_idx - start_idx) <= 10:
+                expanded.extend(f"S{i}" for i in range(start_idx, end_idx + 1))
+            else:
+                expanded.append(f"S{start_idx}")
+        else:
+            expanded.append(token)
+    return expanded
 
 
 class LiteLLMNoteGenerator:
@@ -679,13 +714,8 @@ def _resolve_inline_citations(
         if is_code:
             continue
         for match in _INLINE_CITATION_MARKER_RE.finditer(seg_text):
-            kind = match.group(1).upper()
-            payload = match.group(2).strip()
-            if not payload:
-                continue
-            for token in _MARKER_TOKEN_SPLIT_RE.split(payload):
-                if not token:
-                    continue
+            kind, payload = _extract_citation_match(match)
+            for token in _expand_citation_tokens(kind, payload):
                 resolved = (
                     _lookup_visual_source(token) if kind == "VREF" else _lookup_transcript_source(token)
                 )
@@ -714,11 +744,10 @@ def _resolve_inline_citations(
     sentinel = _pick_strip_sentinel(markdown)
 
     def _replace_marker(match: re.Match[str]) -> str:
-        kind = match.group(1).upper()
-        payload = match.group(2).strip()
-        if not payload:
+        kind, payload = _extract_citation_match(match)
+        tokens = _expand_citation_tokens(kind, payload)
+        if not tokens:
             return sentinel
-        tokens = [token for token in _MARKER_TOKEN_SPLIT_RE.split(payload) if token]
         emitted_ids: list[int] = []
         for token in tokens:
             resolved = (

@@ -819,3 +819,37 @@ def test_all_eight_note_templates_have_distinct_conflict_free_prompt_rules() -> 
     assert "散文段落为主" in prompts["life_journal"]
     for reorganized_key in ("minimal", "tutorial", "academic", "task_oriented", "meeting_minutes"):
         assert "不要照搬其时间线章节结构" in prompts[reorganized_key]
+
+
+def test_shorthand_double_bracket_and_single_bracket_citation_markers_are_resolved_and_never_leak() -> None:
+    from backend.video_summary.infrastructure.llm.litellm_note_generator import parse_markdown_ai_summary
+
+    transcript = _sample_transcript()
+    indexed_segments = list(transcript.segments)
+    raw = (
+        "# 标题\n\n"
+        "## 1. 第一节\n\n"
+        "模型省略 REF 前缀写了双括号 [[S1]][[S2]]，区间写法 [[S1-S2]]，单括号 [REF:S3]，"
+        "越界缩写 [[S999]]，以及正常配图与代码块 `[[S1]]`。\n\n"
+        "[[IMG:12.0]]\n"
+    )
+    dto = parse_markdown_ai_summary(
+        raw_text=raw,
+        indexed_segments=indexed_segments,
+        transcript=transcript,
+        allowed_timestamps=(),
+        multimodal_enabled=False,
+        note_visual_mode="screenshots",
+        note_max_images=5,
+        note_image_min_gap_seconds=0,
+    )
+    assert "[[S1]]" not in dto.content.replace("`[[S1]]`", "")
+    assert "[[S2]]" not in dto.content
+    assert "[[S1-S2]]" not in dto.content
+    assert "[REF:S3]" not in dto.content
+    assert "[[S999]]" not in dto.content
+    assert "`[[S1]]`" in dto.content
+    assert "[[IMG:12.0]]" in dto.content
+    assert "[1][2]" in dto.content
+    assert "[3]" in dto.content
+    assert [c.id for c in dto.citations] == ["1", "2", "3"]
