@@ -973,7 +973,7 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     if (!state.selectedSeriesId || !state.selectedVideoId) return;
     const seriesId = state.selectedSeriesId;
     const videoId = state.selectedVideoId;
-    dispatch({ type: "ai_summary_generation_started" });
+    dispatch({ type: "ai_summary_generation_started", template });
     try {
       const submitted = await generateVideoAiSummary(seriesId, videoId, template);
       if (callEpoch !== contentActionsEpoch) return;
@@ -981,11 +981,14 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
         if (snapshot.notices?.length) {
           dispatch({ type: "generation_notice_recorded", snapshot, jobId: submitted.jobId, seriesId, videoId });
         }
+        if (snapshot.status !== "completed" && snapshot.status !== "failed" && snapshot.status !== "cancelled") {
+          dispatch({ type: "ai_summary_generation_progress_updated", snapshot, template, seriesId, videoId });
+        }
         if (snapshot.status === "completed") {
           unsubscribe();
           try {
             const [summary, tools] = await Promise.all([loadVideoAiSummary(seriesId, videoId), loadVideoTools(seriesId, videoId)]);
-            dispatch({ type: "ai_summary_loaded", summary, seriesId, videoId });
+            dispatch({ type: "ai_summary_loaded", summary, seriesId, videoId, source: "generation" });
             dispatch({ type: "tools_loaded", tools, seriesId, videoId });
           } catch (error) {
             dispatch({
@@ -1004,6 +1007,13 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
             videoId,
             message: snapshot.error || snapshot.detail || "AI 概括生成失败",
           });
+          loadVideoTools(seriesId, videoId)
+            .then((tools) => {
+              if (callEpoch === contentActionsEpoch) {
+                dispatch({ type: "tools_loaded", tools, seriesId, videoId });
+              }
+            })
+            .catch(() => {});
         }
       }));
     } catch (error) {
@@ -1016,6 +1026,10 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     }
   }
 
+  function onSelectAiSummaryTemplate(template) {
+    dispatch({ type: "ai_summary_template_selected", template });
+  }
+
   async function onUpdateAiSummary(summary) {
     if (!state.selectedSeriesId || !state.selectedVideoId) return false;
     const seriesId = state.selectedSeriesId;
@@ -1023,11 +1037,11 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     dispatch({ type: "ai_summary_loading_started" });
     try {
       const updated = await updateVideoAiSummary(seriesId, videoId, summary);
-      dispatch({ type: "ai_summary_loaded", summary: updated, seriesId, videoId });
+      dispatch({ type: "ai_summary_loaded", summary: updated, seriesId, videoId, source: "edit" });
       return true;
     } catch (error) {
       dispatch({
-        type: "ai_summary_generation_failed",
+        type: "ai_summary_update_failed",
         seriesId,
         videoId,
         message: error instanceof Error ? error.message : "AI 概括更新失败",
@@ -1430,6 +1444,7 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     onCancelGeneration,
     onCreateNote,
     onGenerateAiSummary,
+    onSelectAiSummaryTemplate,
     onUpdateAiSummary,
     onUpdateNote,
     onDeleteNote,

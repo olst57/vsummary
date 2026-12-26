@@ -212,6 +212,7 @@ class VideoAiSummaryStore(Protocol):
         title: str,
         content: str,
         citations: list[CitationReference] | None = None,
+        template: str = "general",
     ) -> VideoAiSummaryDTO | None:
         """原子替换唯一 AI 概括。"""
 

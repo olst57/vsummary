@@ -433,6 +433,7 @@ class VideoAiSummaryDTO:
     created_at: str
     updated_at: str
     citations: list[CitationReference] = field(default_factory=list)
+    template: str = "general"
 
 
 @dataclass(frozen=True)
@@ -498,6 +499,7 @@ class VideoWorkspaceToolsDTO:
     ai_summary: WorkspaceToolDTO | None = None
     study_plan: WorkspaceToolDTO | None = None
     courseware: WorkspaceToolDTO | None = None
+    has_transcript: bool | None = None
 
 
 @dataclass(frozen=True)

@@ -69,6 +69,7 @@ function handleTemplateGridKeyDown(event) {
  */
 export function WorkspaceAiSummaryTemplateMenu({
   value,
+  appliedValue = null,
   onChange,
   disabled = false,
   placement = "bottom",
@@ -78,6 +79,8 @@ export function WorkspaceAiSummaryTemplateMenu({
 }) {
   const [open, setOpen] = useState(false);
   const selectedTemplate = getAiSummaryTemplate(value);
+  const appliedTemplate = appliedValue ? getAiSummaryTemplate(appliedValue) : null;
+  const hasPendingChange = Boolean(appliedTemplate && appliedTemplate.id !== selectedTemplate.id);
   const SelectedIcon = TEMPLATE_ICONS[selectedTemplate.icon] ?? Sparkles;
 
   const triggerClassName =
@@ -88,7 +91,11 @@ export function WorkspaceAiSummaryTemplateMenu({
             open ? "border-accent/50 bg-accent/5 text-accent" : "border-line hover:border-line-strong hover:bg-soft/70"
           }`
         : `inline-flex h-8 shrink-0 items-center gap-1.5 rounded-l-full pl-3 pr-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-            open ? "bg-accent/10 text-accent" : "text-body hover:bg-soft/80 hover:text-strong"
+            open
+              ? "bg-accent/10 text-accent"
+              : hasPendingChange
+                ? "bg-accent/8 text-accent hover:bg-accent/14"
+                : "text-body hover:bg-soft/80 hover:text-strong"
           }`;
 
   const triggerContent =
@@ -104,10 +111,16 @@ export function WorkspaceAiSummaryTemplateMenu({
           size={13}
           strokeWidth={2.2}
           aria-hidden="true"
-          className={`shrink-0 ${open ? "text-accent" : "text-accent/80"}`}
+          className={`shrink-0 ${open || hasPendingChange ? "text-accent" : "text-accent/80"}`}
         />
         {prefixLabel ? <span className="text-faint">{prefixLabel}</span> : null}
         <span className="whitespace-nowrap font-semibold">{selectedTemplate.label}</span>
+        {hasPendingChange ? (
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+            aria-hidden="true"
+          />
+        ) : null}
         <ChevronDown
           size={13}
           strokeWidth={2.2}
@@ -116,6 +129,10 @@ export function WorkspaceAiSummaryTemplateMenu({
         />
       </>
     );
+
+  const headerStatusText = appliedTemplate
+    ? (hasPendingChange ? `已生成：${appliedTemplate.label}` : `当前已生成：${appliedTemplate.label}`)
+    : `当前：${selectedTemplate.label}`;
 
   return (
     <WorkspaceOverflowMenu
@@ -133,7 +150,7 @@ export function WorkspaceAiSummaryTemplateMenu({
     >
       <div className="flex items-center justify-between border-b border-line-soft px-2.5 pb-1.5 pt-1">
         <span className="text-[11px] font-semibold tracking-wide text-faint">概括风格</span>
-        <span className="text-[11px] font-medium text-subtle">当前：{selectedTemplate.label}</span>
+        <span className="text-[11px] font-medium text-subtle">{headerStatusText}</span>
       </div>
       <div
         className="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2"
@@ -141,6 +158,7 @@ export function WorkspaceAiSummaryTemplateMenu({
       >
         {AI_SUMMARY_TEMPLATES.map((template) => {
           const selected = template.id === selectedTemplate.id;
+          const isApplied = Boolean(appliedTemplate && template.id === appliedTemplate.id);
           const Icon = TEMPLATE_ICONS[template.icon] ?? Sparkles;
           return (
             <button
@@ -179,6 +197,10 @@ export function WorkspaceAiSummaryTemplateMenu({
                   </span>
                   {selected ? (
                     <Check size={13} strokeWidth={2.6} aria-hidden="true" className="shrink-0 text-accent" />
+                  ) : isApplied && hasPendingChange ? (
+                    <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-subtle">
+                      已生成
+                    </span>
                   ) : null}
                 </span>
                 {template.description ? (
@@ -191,6 +213,17 @@ export function WorkspaceAiSummaryTemplateMenu({
           );
         })}
       </div>
+      {variant === "split" && appliedTemplate ? (
+        <div className="mt-1.5 border-t border-line-soft px-2.5 pb-0.5 pt-1.5 text-[11px] leading-4">
+          {hasPendingChange ? (
+            <span className="font-medium text-accent">
+              已选「{selectedTemplate.label}」，点击右侧“重新生成”按钮生效
+            </span>
+          ) : (
+            <span className="text-faint">切换风格后，点击右侧刷新按钮重新生成</span>
+          )}
+        </div>
+      ) : null}
     </WorkspaceOverflowMenu>
   );
 }

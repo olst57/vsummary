@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from backend.core.citations import CitationReference
-from backend.core.preferences import current_preferences
+from backend.core.preferences import current_preferences, normalize_ai_summary_template
 from backend.video_summary.domain.models import ManualTranscriptInput
 from backend.video_summary.generation.cancellation import GenerationCancellationContext
 from backend.video_summary.generation.ports import ProgressReporter
@@ -166,6 +166,7 @@ class SqlBackedVideoSummaryGenerator:
                     title=str(ai_summary.get("title") or source.title),
                     content=str(ai_summary.get("content") or ""),
                     citations=parsed_citations,
+                    template=normalize_ai_summary_template(ai_summary.get("template") or ai_summary_template),
                 )
                 evidence_path = output_dir / "ai_summary.visual_evidence.json"
                 if evidence_path.is_file():

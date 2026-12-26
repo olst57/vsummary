@@ -25,6 +25,14 @@ VALID_AI_SUMMARY_TEMPLATES = frozenset({
     "general", "minimal", "detailed", "tutorial", "academic", "life_journal", "task_oriented", "meeting_minutes",
 })
 
+
+def normalize_ai_summary_template(value: object, *, default: str = "general") -> str:
+    if isinstance(value, str):
+        candidate = value.strip()
+        if candidate in VALID_AI_SUMMARY_TEMPLATES:
+            return candidate
+    return default
+
 USER_OVERRIDABLE = frozenset({
     "ai_summary_multimodal_enabled", "auto_generate_artifacts", "answer_detail_level", "model_profile",
     "ai_summary_template", "study_plan_daily_minutes", "output_language",

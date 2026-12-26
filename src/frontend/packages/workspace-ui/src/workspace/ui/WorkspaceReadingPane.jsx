@@ -113,6 +113,8 @@ export function WorkspaceReadingPane({
   summaryLoading,
   aiSummaryLoading,
   generatingAiSummary,
+  aiSummaryGenerationProgress = null,
+  aiSummarySelectedTemplate = null,
   mindmapLoading,
   knowledgeCardsLoading,
   notesLoading,
@@ -137,6 +139,7 @@ export function WorkspaceReadingPane({
   onGenerateSeriesStudyPlan,
   onGenerateVideoCourseware,
   onGenerateAiSummary,
+  onSelectAiSummaryTemplate = null,
   onUpdateAiSummary,
   onCreateNote,
   onUpdateNote,
@@ -383,13 +386,30 @@ export function WorkspaceReadingPane({
                       aiSummary={aiSummary}
                       loading={aiSummaryLoading}
                       generating={generatingAiSummary || tools?.aiSummary?.status === "running"}
+                      generationProgress={aiSummaryGenerationProgress}
                       canGenerate={Boolean(
-                        tools?.aiSummary
-                          ? tools.aiSummary.available
-                          : (selectedVideo?.hasTranscript || selectedVideo?.processed),
+                        !(
+                          tools?.hasTranscript === false
+                          || (
+                            tools?.hasTranscript == null
+                            && selectedVideo?.hasTranscript === false
+                            && !tools?.preview?.subtitleUrl
+                            && tools?.aiSummary?.status !== "available"
+                            && tools?.overview?.generated !== true
+                            && selectedVideo?.processed !== true
+                          )
+                        )
+                        && (
+                          tools?.aiSummary
+                            ? tools.aiSummary.available
+                            : (selectedVideo?.hasTranscript || selectedVideo?.processed)
+                        ),
                       )}
                       canEdit={host.features?.aiSummaryEditing !== false}
                       canRegenerate={host.features?.sourceRegeneration !== false}
+                      defaultTemplate={aiSummary?.template || "general"}
+                      selectedTemplate={aiSummarySelectedTemplate}
+                      onSelectedTemplateChange={onSelectAiSummaryTemplate}
                       onGenerate={onGenerateAiSummary}
                       onUpdate={onUpdateAiSummary}
                       noteImageContext={activeSeries && selectedVideo ? { seriesId: activeSeries.id, videoId: selectedVideo.id, durationSeconds: Number.POSITIVE_INFINITY } : null}

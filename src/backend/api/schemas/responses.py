@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.agent.schemas.action_plan import AgentTurnResult
 from backend.core.citations import CitationReference, CitationSlot, CitationSlotCandidate
+from backend.core.preferences import normalize_ai_summary_template
 from backend.video_summary.library.models import (
     ChapterCardDTO,
     KnowledgeCardDTO,
@@ -219,6 +220,7 @@ class VideoWorkspaceToolsResponse(BaseModel):
     ai_summary: WorkspaceToolResponse | None = None
     study_plan: WorkspaceToolResponse | None = None
     courseware: WorkspaceToolResponse | None = None
+    has_transcript: bool | None = None
 
     @classmethod
     def from_model(cls, tools: VideoWorkspaceToolsDTO) -> "VideoWorkspaceToolsResponse":
@@ -242,6 +244,7 @@ class VideoWorkspaceToolsResponse(BaseModel):
             ai_summary=WorkspaceToolResponse.from_model(tools.ai_summary) if tools.ai_summary is not None else None,
             study_plan=WorkspaceToolResponse.from_model(tools.study_plan) if tools.study_plan is not None else None,
             courseware=WorkspaceToolResponse.from_model(tools.courseware) if tools.courseware is not None else None,
+            has_transcript=tools.has_transcript,
         )
 
 
@@ -441,6 +444,7 @@ class VideoAiSummaryResponse(BaseModel):
     created_at: str
     updated_at: str
     citations: list["CitationResponse"] = Field(default_factory=list)
+    template: str = "general"
 
     @classmethod
     def from_model(cls, summary: VideoAiSummaryDTO) -> "VideoAiSummaryResponse":
@@ -452,6 +456,7 @@ class VideoAiSummaryResponse(BaseModel):
             created_at=summary.created_at,
             updated_at=summary.updated_at,
             citations=[CitationResponse.from_model(citation) for citation in summary.citations],
+            template=normalize_ai_summary_template(summary.template),
         )
 
 

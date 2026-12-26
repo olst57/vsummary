@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { buildAgentChatContextPayload } from "./workspaceChatRuntime";
 import { BACKEND_HEALTH_RETRY_DELAY_MS } from "./workspaceControllerConstants";
 import {
@@ -742,26 +742,42 @@ function useWorkspaceDataEffects(state, dispatch) {
     };
   }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.knowledgeCards.generated]);
 
+  const loadedAiSummaryScopeRef = useRef(null);
+
   useEffect(() => {
     if (!selectedVideoExists || state.selectedContextType !== "video") {
+      loadedAiSummaryScopeRef.current = null;
       dispatch({ type: "ai_summary_cleared", resetGenerating: true });
       return;
     }
     // Switching videos resets tools to null; until they arrive, "not generated" is not known yet.
     if (!state.tools) {
+      loadedAiSummaryScopeRef.current = null;
       dispatch({ type: "ai_summary_loading_started" });
       return;
     }
     if (!state.tools.aiSummary.generated) {
+      loadedAiSummaryScopeRef.current = null;
       dispatch({ type: "ai_summary_cleared" });
       return;
     }
     const seriesId = state.selectedSeriesId;
     const videoId = state.selectedVideoId;
+    const scopeKey = `${seriesId}/${videoId}`;
+    // When regenerating an already-loaded summary, tools status transitions to "running";
+    // avoid re-fetching the stale summary and disturbing active generation state.
+    if (state.tools.aiSummary.status === "running" && loadedAiSummaryScopeRef.current === scopeKey) {
+      return;
+    }
     let cancelled = false;
     dispatch({ type: "ai_summary_loading_started" });
     loadVideoAiSummary(seriesId, videoId)
-      .then((summary) => { if (!cancelled) dispatch({ type: "ai_summary_loaded", summary, seriesId, videoId }); })
+      .then((summary) => {
+        if (!cancelled) {
+          loadedAiSummaryScopeRef.current = scopeKey;
+          dispatch({ type: "ai_summary_loaded", summary, seriesId, videoId });
+        }
+      })
       .catch((error) => {
         if (!cancelled) {
           dispatch({

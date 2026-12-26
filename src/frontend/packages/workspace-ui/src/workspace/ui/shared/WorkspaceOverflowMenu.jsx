@@ -23,6 +23,51 @@ const FIRST_FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
+const DISMISS_POPOVERS_EVENT = "vsummary:dismiss-popovers";
+const CLIPPING_OVERFLOW_VALUES = new Set(["auto", "scroll", "overlay", "hidden", "clip"]);
+
+function isTriggerClippedOutOfView(trigger) {
+  if (!trigger || typeof window === "undefined") {
+    return false;
+  }
+  if (typeof trigger.closest === "function" && trigger.closest("[inert]")) {
+    return true;
+  }
+  const bounds = trigger.getBoundingClientRect();
+  // In test environments (e.g. jsdom) layout geometry is unmeasured (all zeros);
+  // avoid falsely dismissing menus when no real layout box exists.
+  if (bounds.width === 0 && bounds.height === 0) {
+    return false;
+  }
+  if (
+    bounds.bottom <= 0
+    || bounds.top >= window.innerHeight
+    || bounds.right <= 0
+    || bounds.left >= window.innerWidth
+  ) {
+    return true;
+  }
+  let parent = trigger.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const style = window.getComputedStyle(parent);
+    const clipsY = CLIPPING_OVERFLOW_VALUES.has(style.overflowY);
+    const clipsX = CLIPPING_OVERFLOW_VALUES.has(style.overflowX);
+    if (clipsY || clipsX) {
+      const clip = parent.getBoundingClientRect();
+      const collapsedY = style.height === "0px" || style.maxHeight === "0px";
+      const collapsedX = style.width === "0px" || style.maxWidth === "0px";
+      if (clipsY && (collapsedY || (clip.height > 0 && (bounds.bottom <= clip.top + 4 || bounds.top >= clip.bottom - 4)))) {
+        return true;
+      }
+      if (clipsX && (collapsedX || (clip.width > 0 && (bounds.right <= clip.left + 4 || bounds.left >= clip.right - 4)))) {
+        return true;
+      }
+    }
+    parent = parent.parentElement;
+  }
+  return false;
+}
+
 /** A shared overflow menu that escapes scroll containers through a portal. */
 export function WorkspaceOverflowMenu({
   open,
@@ -63,7 +108,13 @@ export function WorkspaceOverflowMenu({
   }, []);
 
   const updatePosition = useCallback(() => {
-    const bounds = triggerRef.current?.getBoundingClientRect();
+    const trigger = triggerRef.current;
+    if (isTriggerClippedOutOfView(trigger)) {
+      skipRestoreFocusRef.current = true;
+      setOpen(false);
+      return;
+    }
+    const bounds = trigger?.getBoundingClientRect();
     const menuEl = menuRef.current;
     const menuBounds = menuEl?.getBoundingClientRect();
     if (!bounds || !menuEl || !menuBounds) {
@@ -103,12 +154,18 @@ export function WorkspaceOverflowMenu({
     if (!open) {
       return undefined;
     }
+    const handleScroll = (event) => {
+      if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) {
+        return;
+      }
+      updatePosition();
+    };
     updatePosition();
     window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("scroll", handleScroll, true);
     return () => {
       window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("scroll", handleScroll, true);
     };
   }, [open, updatePosition]);
 
@@ -160,9 +217,25 @@ export function WorkspaceOverflowMenu({
       return;
     }
     didInitialFocusRef.current = true;
-    const firstFocusable = menuNode.querySelector(FIRST_FOCUSABLE_SELECTOR);
+    const selectedOption = menuNode.querySelector('[role="option"][aria-selected="true"]:not([disabled]):not([aria-disabled="true"])');
+    if (selectedOption) {
+      selectedOption.scrollIntoView?.({ block: "nearest" });
+    }
+    const firstFocusable = selectedOption ?? menuNode.querySelector(FIRST_FOCUSABLE_SELECTOR);
     (firstFocusable ?? menuNode).focus?.({ preventScroll: true });
   }, [open, position]);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") {
+      return undefined;
+    }
+    const dismissOnModalOpen = () => {
+      skipRestoreFocusRef.current = true;
+      setOpen(false);
+    };
+    window.addEventListener(DISMISS_POPOVERS_EVENT, dismissOnModalOpen);
+    return () => window.removeEventListener(DISMISS_POPOVERS_EVENT, dismissOnModalOpen);
+  }, [open, setOpen]);
 
   useEffect(() => {
     if (disabled && open) {

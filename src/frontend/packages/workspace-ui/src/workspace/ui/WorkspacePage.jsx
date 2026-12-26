@@ -302,6 +302,11 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     || pendingRename != null
     || commandPaletteOpen;
   useEffect(() => {
+    if (anyModalOpen && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("vsummary:dismiss-popovers"));
+    }
+  }, [anyModalOpen]);
+  useEffect(() => {
     if (typeof window === "undefined") {
       return undefined;
     }
@@ -620,7 +625,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
           || target.tagName === "TEXTAREA"
           || target.tagName === "SELECT"
           || target.isContentEditable
-          || target.closest('[contenteditable="true"], [role="textbox"], [role="dialog"], [role="menu"], video')
+          || target.closest('[contenteditable="true"], [role="textbox"], [role="dialog"], [role="menu"], [role="listbox"], [role="option"], video')
         )
       ) {
         return;

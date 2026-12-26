@@ -483,6 +483,8 @@ export function workspaceReducer(state, action) {
         tools: null,
         aiSummary: null,
         generatingAiSummary: false,
+        aiSummaryGenerationProgress: null,
+        aiSummarySelectedTemplate: null,
         selectedSeriesId: action.seriesId,
         selectedVideoId: null,
         selectedContextType: "series",
@@ -526,6 +528,8 @@ export function workspaceReducer(state, action) {
         tools: null,
         aiSummary: null,
         generatingAiSummary: false,
+        aiSummaryGenerationProgress: null,
+        aiSummarySelectedTemplate: null,
         summary: null,
         mindmap: null,
         knowledgeCards: null,
@@ -591,6 +595,8 @@ export function workspaceReducer(state, action) {
         tools: null,
         aiSummary: null,
         generatingAiSummary: false,
+        aiSummaryGenerationProgress: null,
+        aiSummarySelectedTemplate: null,
         summary: null,
         mindmap: null,
         knowledgeCards: null,
@@ -649,6 +655,10 @@ export function workspaceReducer(state, action) {
         selectedContextType: "series",
         selectedVideoId: null,
         tools: null,
+        aiSummary: null,
+        generatingAiSummary: false,
+        aiSummaryGenerationProgress: null,
+        aiSummarySelectedTemplate: null,
         summary: null,
         mindmap: null,
         knowledgeCards: null,
@@ -708,6 +718,8 @@ export function workspaceReducer(state, action) {
         aiSummary: isCurrentVideo && action.aiSummary !== undefined ? action.aiSummary : state.aiSummary,
         aiSummaryLoading: isCurrentVideo ? false : state.aiSummaryLoading,
         generatingAiSummary: isCurrentVideo ? false : state.generatingAiSummary,
+        aiSummaryGenerationProgress: isCurrentVideo ? null : state.aiSummaryGenerationProgress,
+        aiSummarySelectedTemplate: isCurrentVideo ? null : state.aiSummarySelectedTemplate,
       };
     }
     case "summary_loading_started":
@@ -857,25 +869,120 @@ export function workspaceReducer(state, action) {
       };
     case "ai_summary_loading_started":
       return { ...state, aiSummaryLoading: true, error: "" };
-    case "ai_summary_loaded":
+    case "ai_summary_loaded": {
       if (!matchesLoadScope(state, action)) {
         return state;
       }
-      return { ...state, aiSummary: action.summary, aiSummaryLoading: false, generatingAiSummary: false, error: "" };
+      if (action.source === "edit") {
+        return {
+          ...state,
+          aiSummary: action.summary,
+          aiSummaryLoading: false,
+          error: "",
+        };
+      }
+      const isGenerationComplete = action.source === "generation";
+      const stillGenerating = !isGenerationComplete
+        && (state.generatingAiSummary || state.tools?.aiSummary?.status === "running");
+      const nextTools = isGenerationComplete && state.tools?.aiSummary?.status === "running"
+        ? {
+            ...state.tools,
+            aiSummary: {
+              ...state.tools.aiSummary,
+              available: true,
+              generated: true,
+              status: "ready",
+            },
+          }
+        : state.tools;
+      return {
+        ...state,
+        aiSummary: action.summary,
+        aiSummaryLoading: false,
+        tools: nextTools,
+        generatingAiSummary: stillGenerating ? state.generatingAiSummary : false,
+        aiSummaryGenerationProgress: stillGenerating ? state.aiSummaryGenerationProgress : null,
+        aiSummarySelectedTemplate: stillGenerating ? state.aiSummarySelectedTemplate : null,
+        error: "",
+      };
+    }
     case "ai_summary_cleared":
       return {
         ...state,
         aiSummary: null,
         aiSummaryLoading: false,
         generatingAiSummary: action.resetGenerating ? false : state.generatingAiSummary,
+        aiSummaryGenerationProgress: action.resetGenerating ? null : state.aiSummaryGenerationProgress,
+        aiSummarySelectedTemplate: action.resetGenerating ? null : state.aiSummarySelectedTemplate,
       };
     case "ai_summary_generation_started":
-      return { ...state, generatingAiSummary: true, error: "" };
-    case "ai_summary_generation_failed":
+      return {
+        ...state,
+        generatingAiSummary: true,
+        aiSummaryGenerationProgress: {
+          stage: "queued",
+          progress: 0,
+          detail: state.aiSummary ? "任务已进入队列，正在准备重新生成…" : "任务已进入队列，正在准备生成…",
+          template: typeof action.template === "string" && action.template.trim() ? action.template.trim() : null,
+        },
+        error: "",
+      };
+    case "ai_summary_generation_progress_updated":
       if (!matchesLoadScope(state, action)) {
         return state;
       }
-      return { ...state, aiSummaryLoading: false, generatingAiSummary: false, error: action.message };
+      return {
+        ...state,
+        generatingAiSummary: true,
+        aiSummaryGenerationProgress: {
+          stage: action.snapshot?.stage ?? state.aiSummaryGenerationProgress?.stage ?? null,
+          progress: typeof action.snapshot?.progress === "number"
+            ? action.snapshot.progress
+            : (state.aiSummaryGenerationProgress?.progress ?? null),
+          detail: action.snapshot?.detail ?? state.aiSummaryGenerationProgress?.detail ?? null,
+          template: typeof action.template === "string" && action.template.trim()
+            ? action.template.trim()
+            : (state.aiSummaryGenerationProgress?.template ?? null),
+        },
+      };
+    case "ai_summary_generation_failed": {
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
+      const nextTools = state.tools?.aiSummary?.status === "running"
+        ? {
+            ...state.tools,
+            aiSummary: {
+              ...state.tools.aiSummary,
+              status: state.tools.aiSummary.generated ? "ready" : "available",
+            },
+          }
+        : state.tools;
+      return {
+        ...state,
+        tools: nextTools,
+        aiSummaryLoading: false,
+        generatingAiSummary: false,
+        aiSummaryGenerationProgress: null,
+        error: action.message,
+      };
+    }
+    case "ai_summary_update_failed":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
+      return {
+        ...state,
+        aiSummaryLoading: false,
+        error: action.message,
+      };
+    case "ai_summary_template_selected":
+      return {
+        ...state,
+        aiSummarySelectedTemplate: typeof action.template === "string" && action.template.trim()
+          ? action.template.trim()
+          : null,
+      };
     case "note_created":
       if (!matchesLoadScope(state, action)) {
         return state;

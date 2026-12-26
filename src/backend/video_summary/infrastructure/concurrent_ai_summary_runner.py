@@ -8,6 +8,7 @@ import asyncio
 from collections.abc import Callable
 from pathlib import Path
 
+from backend.core.preferences import normalize_ai_summary_template
 from backend.shared.filesystem import atomic_write_text
 from backend.video_summary.domain.models import Transcript, VideoAsset
 from backend.video_summary.generation.cancellation import GenerationCancellationContext
@@ -159,6 +160,7 @@ class ConcurrentAiSummaryRunner:
                 {
                     "title": title,
                     "content": content,
+                    "template": normalize_ai_summary_template(template),
                     "citations": [citation.model_dump(mode="json") for citation in generated.citations],
                     "created_at": now,
                     "updated_at": now,

@@ -15,6 +15,7 @@ from backend.core.blob_store import BlobReference, BlobStore, BlobStoreError
 from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.current_content_repository import SqlCurrentContentRepository
 from backend.core.ids import new_ulid
+from backend.core.preferences import normalize_ai_summary_template
 from backend.video_summary.infrastructure.persistence.models import Artifact, ExternalMediaReference, LegacyImportItem, MediaObject
 from backend.video_summary.infrastructure.persistence.sql_rag_source import SqlRagSourceRepository
 from backend.video_summary.library.constants import AUDIO_SUFFIXES, MEDIA_STORAGE_MODES, MEDIA_SUFFIXES, PLAYGROUND_SERIES_ID
@@ -565,7 +566,8 @@ class LegacyWorkspaceImporter:
                 elif target == "mindmaps":
                     session.execute(__import__("sqlalchemy").text("INSERT INTO mindmaps (id,video_id,content_version,title,payload,row_version,created_at,updated_at) VALUES (:id,:video,1,:title,CAST(:payload AS JSON),1,NOW(),NOW())"), {"id": new_ulid(), "video": video_id, "title": legacy_video_id, "payload": json.dumps(payload, ensure_ascii=False)})
                 elif target == "ai_summaries":
-                    session.execute(__import__("sqlalchemy").text("INSERT INTO ai_summaries (video_id,title,content,citations,status,created_at,updated_at) VALUES (:video,:title,:content,CAST(:citations AS JSON),'ready',NOW(),NOW())"), {"video": video_id, "title": str(payload.get("title") or "Untitled"), "content": str(payload.get("content") or ""), "citations": json.dumps(payload.get("citations") or [])})
+                    template = normalize_ai_summary_template(payload.get("template"))
+                    session.execute(__import__("sqlalchemy").text("INSERT INTO ai_summaries (video_id,title,content,citations,template,status,created_at,updated_at) VALUES (:video,:title,:content,CAST(:citations AS JSON),:template,'ready',NOW(),NOW())"), {"video": video_id, "title": str(payload.get("title") or "Untitled"), "content": str(payload.get("content") or ""), "citations": json.dumps(payload.get("citations") or []), "template": template})
                 else:
                     for ordinal, frame in enumerate(payload.get("frames", [])):
                         if isinstance(frame, dict):

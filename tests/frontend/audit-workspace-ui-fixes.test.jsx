@@ -656,7 +656,7 @@ describe("P2-1: AI summary outline anchor IDs survive math expansion and <think>
       "第三节 结论",
     ]);
 
-    renderWithHost(
+    const { container } = renderWithHost(
       <WorkspaceAiSummaryView
         aiSummary={{ title: "测试概括", content: markdown, citations: [] }}
         loading={false}
@@ -664,9 +664,13 @@ describe("P2-1: AI summary outline anchor IDs survive math expansion and <think>
       />,
     );
 
-    for (const item of outline.items) {
-      const heading = document.getElementById(item.id);
-      expect(heading).not.toBeNull();
+    const renderedHeadings = Array.from(container.querySelectorAll("h2[id], h3[id]"));
+    expect(renderedHeadings).toHaveLength(outline.items.length);
+    for (let index = 0; index < outline.items.length; index += 1) {
+      const item = outline.items[index];
+      const heading = renderedHeadings[index];
+      expect(heading.id).toMatch(/^ai-summary-outline-/);
+      expect(document.getElementById(heading.id)).toBe(heading);
       expect(heading.tagName).toBe(item.depth === 2 ? "H2" : "H3");
       expect(heading.textContent).toBe(item.label);
     }

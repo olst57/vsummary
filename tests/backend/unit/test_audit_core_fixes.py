@@ -351,6 +351,8 @@ def test_p1_13_submit_job_sets_idempotency_expires_at_from_db_clock() -> None:
 
 
 def test_p1_14_update_video_ai_summary_preserves_existing_citations() -> None:
+    from contextlib import contextmanager
+
     existing_citations = [
         CitationReference(
             id="1",
@@ -369,28 +371,45 @@ def test_p1_14_update_video_ai_summary_preserves_existing_citations() -> None:
             ],
         )
     ]
-    existing_dto = VideoAiSummaryDTO(
+    updated_dto = VideoAiSummaryDTO(
         series_id="s-1",
         video_id="v-1",
-        title="Old Title",
-        content="Old content [1]",
-        created_at="2026-01-01T00:00:00",
-        updated_at="2026-01-01T00:00:00",
-        citations=existing_citations,
-    )
-    workspace = SqlVideoWorkspace.__new__(SqlVideoWorkspace)
-    workspace.get_video_ai_summary = MagicMock(return_value=existing_dto)
-    workspace.save_video_ai_summary = MagicMock(return_value=existing_dto)
-
-    workspace.update_video_ai_summary("s-1", "v-1", title="New Title", content="Edited [1]")
-
-    workspace.save_video_ai_summary.assert_called_once_with(
-        "s-1",
-        "v-1",
         title="New Title",
         content="Edited [1]",
+        created_at="2026-01-01T00:00:00",
+        updated_at="2026-01-01T00:01:00",
         citations=existing_citations,
+        template="detailed",
     )
+    executed_sql: list[tuple[str, dict]] = []
+
+    class _FakeSession:
+        def execute(self, stmt, params=None):
+            executed_sql.append((str(stmt), dict(params or {})))
+            return SimpleNamespace(rowcount=1)
+
+    class _FakeSessions:
+        @contextmanager
+        def begin(self):
+            yield _FakeSession()
+
+    workspace = SqlVideoWorkspace.__new__(SqlVideoWorkspace)
+    workspace._sessions = _FakeSessions()
+    workspace._workspace_id = "ws-1"
+    workspace._enqueue_index_change = MagicMock()
+    workspace.get_video_ai_summary = MagicMock(return_value=updated_dto)
+
+    result = workspace.update_video_ai_summary("s-1", "v-1", title="New Title", content="Edited [1]")
+
+    assert result == updated_dto
+    assert len(executed_sql) == 1
+    sql_text, sql_params = executed_sql[0]
+    assert "UPDATE ai_summaries" in sql_text
+    assert "citations" not in sql_text.lower()
+    assert "template" not in sql_text.lower()
+    assert sql_params["title"] == "New Title"
+    assert sql_params["content"] == "Edited [1]"
+    workspace._enqueue_index_change.assert_called_once()
 
 
 # ---------------------------------------------------------------------------

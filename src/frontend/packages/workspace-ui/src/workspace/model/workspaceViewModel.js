@@ -1,3 +1,5 @@
+import { getAiSummaryTemplate } from "./aiSummaryTemplates";
+
 function asRecord(value, label) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} 格式不正确。`);
@@ -127,6 +129,7 @@ function asAiSummary(value, label) {
     createdAt: asString(record.created_at, `${label}.created_at`),
     updatedAt: asString(record.updated_at, `${label}.updated_at`),
     citations: Array.isArray(record.citations) ? record.citations : [],
+    template: getAiSummaryTemplate(record.template).id,
   };
 }
 
@@ -228,6 +231,7 @@ export function toWorkspaceTools(payload) {
       ? asTool(record.courseware, "tools.courseware")
       : { id: "courseware", title: "视频课件", available: false, generated: false, status: "blocked", previewUrl: null, subtitleUrl: null },
     aiTodo: asOptionalString(record.ai_todo),
+    hasTranscript: typeof record.has_transcript === "boolean" ? record.has_transcript : null,
   };
 }
 

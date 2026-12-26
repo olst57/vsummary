@@ -100,6 +100,8 @@ export function WorkspaceVideoScopePane({
       aiSummary={shell.aiSummary}
       aiSummaryLoading={generation.aiSummaryLoading}
       generatingAiSummary={generation.generatingAiSummary}
+      aiSummaryGenerationProgress={generation.aiSummaryGenerationProgress}
+      aiSummarySelectedTemplate={shell.aiSummarySelectedTemplate}
       isGeneratingMindmapSelectedVideo={generation.isGeneratingMindmap}
       isGeneratingSelectedVideo={generation.isGeneratingSummary}
       onSelectTool={(toolId) => onPanelSelectTool?.(toolId)}
@@ -123,6 +125,7 @@ export function WorkspaceVideoScopePane({
       onGenerateSeriesStudyPlan={actions.generateSeriesStudyPlan}
       onGenerateVideoCourseware={actions.generateVideoCourseware}
       onGenerateAiSummary={actions.generateAiSummary}
+      onSelectAiSummaryTemplate={actions.selectAiSummaryTemplate}
       onUpdateAiSummary={actions.updateAiSummary}
       onCreateNote={actions.createNote}
       onUpdateNote={actions.updateNote}

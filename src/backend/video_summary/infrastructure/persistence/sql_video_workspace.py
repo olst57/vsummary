@@ -29,6 +29,7 @@ from backend.core.errors import ActiveJobConflictError
 from backend.video_summary.infrastructure.persistence.control_plane_repository import SqlControlPlaneRepository
 from backend.video_summary.infrastructure.persistence.current_content_repository import SqlCurrentContentRepository
 from backend.core.ids import new_ulid
+from backend.core.preferences import normalize_ai_summary_template
 from backend.core.workspace_events import WORKSPACE_EVENTS
 from backend.video_summary.infrastructure.persistence.models import Artifact, ExternalMediaReference, MediaObject, OutboxEvent, Video
 from backend.video_summary.infrastructure.media_tools import FfmpegMediaProcessor
@@ -508,12 +509,13 @@ class SqlVideoWorkspace:
 
     def get_video_ai_summary(self, series_id: str, video_id: str) -> VideoAiSummaryDTO | None:
         with self._sessions() as session:
-            row = session.execute(text("""SELECT a.title,a.content,a.citations,a.created_at,a.updated_at FROM ai_summaries a JOIN videos v ON v.id=a.video_id
+            row = session.execute(text("""SELECT a.title,a.content,a.citations,a.template,a.created_at,a.updated_at FROM ai_summaries a JOIN videos v ON v.id=a.video_id
                 JOIN series s ON s.id=v.series_id WHERE a.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND a.status='ready'"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
         if row is None:
             return None
         citations = _json_list_of_objects(row["citations"])
-        return VideoAiSummaryDTO(series_id=series_id, video_id=video_id, title=row["title"], content=row["content"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat(), citations=[CitationReference.model_validate(item) for item in citations])
+        template = normalize_ai_summary_template(row.get("template"))
+        return VideoAiSummaryDTO(series_id=series_id, video_id=video_id, title=row["title"], content=row["content"], created_at=row["created_at"].isoformat(), updated_at=row["updated_at"].isoformat(), citations=[CitationReference.model_validate(item) for item in citations], template=template)
 
     def get_video_ai_summary_visual_evidence(self, series_id: str, video_id: str) -> VideoAiSummaryVisualEvidenceDTO | None:
         if self.get_video_title(series_id, video_id) is None:
@@ -527,11 +529,12 @@ class SqlVideoWorkspace:
         # artifacts. The legacy separate JSON payload has no SQL-only consumer.
         return None
 
-    def save_video_ai_summary(self, series_id: str, video_id: str, *, title: str, content: str, citations=None) -> VideoAiSummaryDTO | None:
+    def save_video_ai_summary(self, series_id: str, video_id: str, *, title: str, content: str, citations=None, template: str = "general") -> VideoAiSummaryDTO | None:
         if not title.strip() or not content.strip():
             raise ValueError("AI 概括标题和正文不能为空。")
         if self.get_video_title(series_id, video_id) is None:
             return None
+        normalized_template = normalize_ai_summary_template(template)
         normalized_citations = []
         for item in citations or []:
             dumped = item.model_dump(mode="json")
@@ -543,23 +546,40 @@ class SqlVideoWorkspace:
             normalized_citations.append(dumped)
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
-            session.execute(text("""INSERT INTO ai_summaries (video_id,title,content,citations,status,created_at,updated_at)
-                VALUES (:video,:title,:content,CAST(:citations AS JSON),'ready',NOW(),NOW())
-                ON DUPLICATE KEY UPDATE title=VALUES(title),content=VALUES(content),citations=VALUES(citations),status='ready',updated_at=NOW()"""), {"video": video_id, "title": title.strip(), "content": content.strip(), "citations": json.dumps(normalized_citations)})
+            session.execute(text("""INSERT INTO ai_summaries (video_id,title,content,citations,template,status,created_at,updated_at)
+                VALUES (:video,:title,:content,CAST(:citations AS JSON),:template,'ready',NOW(),NOW())
+                ON DUPLICATE KEY UPDATE title=VALUES(title),content=VALUES(content),citations=VALUES(citations),template=VALUES(template),status='ready',updated_at=NOW()"""), {"video": video_id, "title": title.strip(), "content": content.strip(), "citations": json.dumps(normalized_citations), "template": normalized_template})
             self._enqueue_index_change(session, series_id=series_id, video_id=video_id)
         return self.get_video_ai_summary(series_id, video_id)
 
     def update_video_ai_summary(self, series_id: str, video_id: str, *, title: str, content: str) -> VideoAiSummaryDTO | None:
-        existing = self.get_video_ai_summary(series_id, video_id)
-        if existing is None:
-            return None
-        return self.save_video_ai_summary(
-            series_id,
-            video_id,
-            title=title,
-            content=content,
-            citations=existing.citations,
-        )
+        if not title.strip() or not content.strip():
+            raise ValueError("AI 概括标题和正文不能为空。")
+        with self._sessions.begin() as session:
+            require_execution_lease(session, self._workspace_id)
+            updated = session.execute(
+                text(
+                    """UPDATE ai_summaries
+                    SET title=:title, content=:content, updated_at=NOW()
+                    WHERE video_id=:video AND status='ready'
+                      AND EXISTS (
+                        SELECT 1 FROM videos v
+                        JOIN series s ON s.id=v.series_id
+                        WHERE v.id=ai_summaries.video_id AND v.series_id=:series AND s.workspace_id=:workspace
+                      )"""
+                ),
+                {
+                    "video": video_id,
+                    "series": series_id,
+                    "workspace": self._workspace_id,
+                    "title": title.strip(),
+                    "content": content.strip(),
+                },
+            )
+            if not getattr(updated, "rowcount", 0):
+                return None
+            self._enqueue_index_change(session, series_id=series_id, video_id=video_id)
+        return self.get_video_ai_summary(series_id, video_id)
 
     def save_video_ai_summary_visual_evidence(self, series_id: str, video_id: str, *, frames: list[AiSummaryVisualEvidenceDTO]) -> None:
         if self.get_video_title(series_id, video_id) is None:
@@ -1140,6 +1160,7 @@ class SqlVideoWorkspace:
             ai_todo="继续生成可用内容。",
             study_plan=WorkspaceToolDTO(id="study-plan", title="学习计划", available=has_summary, generated=has_study_plan, status="ready" if has_study_plan else ("available" if has_summary else "blocked")),
             courseware=WorkspaceToolDTO(id="courseware", title="视频课件", available=courseware_available, generated=has_courseware, status=courseware_status),
+            has_transcript=has_transcript,
         )
 
     def get_series_export_flags(self, series_id: str) -> dict[str, dict[str, bool]]:

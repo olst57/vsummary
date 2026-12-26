@@ -75,11 +75,13 @@ def test_ai_summary_tool_status_reflects_transcript_and_running_job() -> None:
     assert blocked is not None
     assert blocked.ai_summary.available is False
     assert blocked.ai_summary.status == "blocked"
+    assert blocked.has_transcript is False
 
     available = _make_stub_workspace_for_tools({**base, "has_transcript": True}).get_video_workspace_tools("s1", "v1")
     assert available is not None
     assert available.ai_summary.available is True
     assert available.ai_summary.status == "available"
+    assert available.has_transcript is True
 
     running = _make_stub_workspace_for_tools(
         {**base, "has_transcript": True, "ai_summary_running": True}
@@ -321,3 +323,117 @@ def test_audio_only_media_disables_screenshots_and_strips_unmaterializable_img_m
     assert seen_kwargs[0]["note_visual_mode"] == "off"
     written = json.loads((out_dir / "ai_summary.json").read_text(encoding="utf-8"))
     assert "[[IMG:" not in written["content"]
+    assert written["template"] == "general"
+
+
+def test_ai_summary_template_is_persisted_and_preserved_across_saves_and_edits(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    from backend.api.schemas.responses import VideoAiSummaryResponse
+    from backend.video_summary.library.models import VideoAiSummaryDTO
+
+    captured_params: list[dict] = []
+    stored_row: dict[str, object] = {
+        "title": "T",
+        "content": "C",
+        "citations": "[]",
+        "template": "detailed",
+        "created_at": datetime(2026, 12, 26, tzinfo=timezone.utc),
+        "updated_at": datetime(2026, 12, 26, tzinfo=timezone.utc),
+    }
+
+    class FakeSession:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if params and "title" in params:
+                captured_params.append({"sql": sql, **dict(params)})
+                stored_row["title"] = params["title"]
+                stored_row["content"] = params["content"]
+                if "template" in params:
+                    stored_row["template"] = params["template"]
+
+            class _Res:
+                rowcount = 1
+
+                def mappings(self):
+                    return self
+
+                def first(self):
+                    return dict(stored_row)
+
+            return _Res()
+
+    class FakeSessions:
+        @contextmanager
+        def __call__(self):
+            yield FakeSession()
+
+        @contextmanager
+        def begin(self):
+            yield FakeSession()
+
+    ws = SqlVideoWorkspace.__new__(SqlVideoWorkspace)
+    ws._sessions = FakeSessions()
+    ws._workspace_id = "ws-1"
+    ws.get_video_title = lambda _s, _v: "Demo Video"
+    ws._enqueue_index_change = lambda _session, *, series_id, video_id: None
+
+    saved = ws.save_video_ai_summary("s1", "v1", title="深度标题", content="详细正文", template="detailed")
+    assert saved is not None
+    assert saved.template == "detailed"
+    assert captured_params[-1]["template"] == "detailed"
+
+    # Manual edit uses atomic SQL UPDATE that preserves template and citations without rewriting them.
+    updated = ws.update_video_ai_summary("s1", "v1", title="手动修订标题", content="手动修订正文")
+    assert updated is not None
+    assert updated.template == "detailed"
+    assert "UPDATE ai_summaries" in captured_params[-1]["sql"]
+    assert "template" not in captured_params[-1]["sql"].lower()
+    assert "citations" not in captured_params[-1]["sql"].lower()
+
+    # Unknown or overlong template values normalize safely to "general" (preventing MySQL VARCHAR(32) overflow / 422).
+    fallback_saved = ws.save_video_ai_summary("s1", "v1", title="回退标题", content="正文", template="x" * 64)
+    assert fallback_saved is not None
+    assert fallback_saved.template == "general"
+    assert captured_params[-1]["template"] == "general"
+
+    # API response exposes the stored template.
+    response = VideoAiSummaryResponse.from_model(
+        VideoAiSummaryDTO(
+            series_id="s1",
+            video_id="v1",
+            title="标题",
+            content="正文",
+            created_at="2026-12-26T00:00:00+00:00",
+            updated_at="2026-12-26T00:00:00+00:00",
+            template="academic",
+        )
+    )
+    assert response.template == "academic"
+
+    # GenerateVideoAiSummary passes requested template to save_video_ai_summary.
+    usecase_ws = Mock()
+    usecase_ws.is_audio_only_media.return_value = False
+    usecase_ws.get_video_source.return_value = None
+    usecase_ws.get_video_transcript.return_value = VideoTranscriptDTO(
+        "s1", "v1", "Video", 60.0, [TranscriptSegmentDTO(0.0, 10.0, "Hello")]
+    )
+    saved_templates: list[str] = []
+
+    def _save(_s, _v, *, title, content, citations=None, template="general"):
+        saved_templates.append(template)
+        return SimpleNamespace(title=title, content=content, template=template)
+
+    usecase_ws.save_video_ai_summary.side_effect = _save
+    note = SimpleNamespace(
+        arun_ai_summary=AsyncMock(
+            return_value=GeneratedVideoAiNoteDTO(
+                content="# 教程标题\n\n步骤一。",
+                note_visual_mode="off",
+                note_max_images=0,
+                note_image_min_gap_seconds=5.0,
+            )
+        )
+    )
+    use_case = GenerateVideoAiSummary(usecase_ws, note, multimodal_enabled=False)
+    asyncio.run(use_case.arun("s1", "v1", template="tutorial"))
+    assert saved_templates == ["tutorial"]

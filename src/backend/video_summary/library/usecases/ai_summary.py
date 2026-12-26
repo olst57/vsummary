@@ -50,8 +50,10 @@ class VideoAiSummaryStore(VideoLibraryReader, VideoAiSummaryStorePort, Protocol)
 
 
 def _accepts_kwarg(callable_obj: object, name: str) -> bool:
+    side_effect = getattr(callable_obj, "side_effect", None)
+    target = side_effect if callable(side_effect) else callable_obj
     try:
-        params = inspect.signature(callable_obj).parameters
+        params = inspect.signature(target).parameters
     except (TypeError, ValueError):
         return False
     return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
@@ -175,6 +177,7 @@ class GenerateVideoAiSummary:
         *,
         series_id: str,
         video_id: str,
+        template: str = "general",
         generated: GeneratedVideoAiNoteDTO,
         transcript: VideoTranscriptDTO,
         source: object | None,
@@ -231,12 +234,17 @@ class GenerateVideoAiSummary:
         _raise_if_cancelled(cancellation)
         if on_progress is not None:
             on_progress("save", 95.0, "正在保存 AI 概括")
+        save_kwargs: dict[str, object] = {
+            "title": title,
+            "content": content,
+            "citations": list(generated.citations),
+        }
+        if _accepts_kwarg(self._workspace.save_video_ai_summary, "template"):
+            save_kwargs["template"] = template
         result = self._workspace.save_video_ai_summary(
             series_id,
             video_id,
-            title=title,
-            content=content,
-            citations=list(generated.citations),
+            **save_kwargs,
         )
         evidence_writer = getattr(self._workspace, "save_video_ai_summary_visual_evidence", None)
         if result is not None and callable(evidence_writer):
@@ -268,6 +276,7 @@ class GenerateVideoAiSummary:
         return self._finalize_result(
             series_id=series_id,
             video_id=video_id,
+            template=template,
             generated=generated,
             transcript=transcript,
             source=source,
@@ -308,6 +317,7 @@ class GenerateVideoAiSummary:
             self._finalize_result,
             series_id=series_id,
             video_id=video_id,
+            template=template,
             generated=generated,
             transcript=transcript,
             source=source,

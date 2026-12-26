@@ -48,6 +48,7 @@ export function buildWorkspacePageModel(controller) {
       knowledgeCardsFeedback: controller.knowledgeCardsFeedback,
       notes: controller.notes,
       aiSummary: controller.aiSummary,
+      aiSummarySelectedTemplate: controller.aiSummarySelectedTemplate,
       tools: controller.tools,
     },
     chat: {
@@ -82,6 +83,7 @@ export function buildWorkspacePageModel(controller) {
       savingNote: controller.savingNote,
       aiSummaryLoading: controller.aiSummaryLoading,
       generatingAiSummary: controller.generatingAiSummary,
+      aiSummaryGenerationProgress: controller.aiSummaryGenerationProgress,
       fasterWhisperModels: controller.fasterWhisperModels,
       fasterWhisperModelsLoading: controller.fasterWhisperModelsLoading,
       ragModels: controller.ragModels,
@@ -130,6 +132,7 @@ export function buildWorkspacePageModel(controller) {
       generateVideoCourseware: controller.onGenerateVideoCourseware,
       createNote: controller.onCreateNote,
       generateAiSummary: controller.onGenerateAiSummary,
+      selectAiSummaryTemplate: controller.onSelectAiSummaryTemplate,
       updateAiSummary: controller.onUpdateAiSummary,
       updateNote: controller.onUpdateNote,
       deleteNote: controller.onDeleteNote,
