@@ -495,6 +495,8 @@ export function workspaceReducer(state, action) {
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
         knowledgeCards: null,
+        knowledgeCardsLoading: false,
+        knowledgeCardsLoadError: "",
         knowledgeCardsGenerating: false,
         knowledgeCardsGenerationProgress: null,
         knowledgeCardsFeedback: null,
@@ -540,6 +542,8 @@ export function workspaceReducer(state, action) {
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
         knowledgeCards: null,
+        knowledgeCardsLoading: false,
+        knowledgeCardsLoadError: "",
         knowledgeCardsGenerating: false,
         knowledgeCardsGenerationProgress: null,
         knowledgeCardsFeedback: null,
@@ -598,6 +602,8 @@ export function workspaceReducer(state, action) {
       const targetVideoKey = buildVideoKey(action.seriesId, action.videoId);
       const activeVideoMindmap = targetVideoKey ? state.mindmapGenerationByKey?.[`video:${targetVideoKey}`] ?? null : null;
       const restoringVideoMindmap = Boolean(activeVideoMindmap && isGenerationSnapshotActive(activeVideoMindmap.snapshot));
+      const activeVideoKnowledgeCards = targetVideoKey ? state.knowledgeCardsGenerationByKey?.[`video:${targetVideoKey}`] ?? null : null;
+      const restoringVideoKnowledgeCards = Boolean(activeVideoKnowledgeCards && isGenerationSnapshotActive(activeVideoKnowledgeCards.snapshot));
       return {
         ...state,
         selectedSeriesId: action.seriesId,
@@ -613,6 +619,10 @@ export function workspaceReducer(state, action) {
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
         knowledgeCards: null,
+        knowledgeCardsLoading: false,
+        knowledgeCardsLoadError: "",
+        knowledgeCardsGenerating: restoringVideoKnowledgeCards,
+        knowledgeCardsGenerationProgress: restoringVideoKnowledgeCards ? activeVideoKnowledgeCards.snapshot : null,
         knowledgeCardsFeedback: null,
         notes: null,
         selectedChapterId: action.seek?.chapterId ?? action.seek?.chapter_id ?? action.chapterId ?? null,
@@ -700,6 +710,10 @@ export function workspaceReducer(state, action) {
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
         knowledgeCards: null,
+        knowledgeCardsLoading: false,
+        knowledgeCardsLoadError: "",
+        knowledgeCardsGenerating: false,
+        knowledgeCardsGenerationProgress: null,
         knowledgeCardsFeedback: null,
         notes: null,
         selectedChapterId: null,
@@ -747,6 +761,15 @@ export function workspaceReducer(state, action) {
         state.selectedContextType === "video" &&
         state.selectedSeriesId === action.seriesId &&
         state.selectedVideoId === action.videoId;
+      const refreshedCardsScopeKey = action.seriesId && action.videoId
+        ? `video:${buildVideoKey(action.seriesId, action.videoId)}`
+        : null;
+      const nextCardsByKey =
+        refreshedCardsScopeKey &&
+        action.knowledgeCards !== undefined &&
+        Object.prototype.hasOwnProperty.call(state.knowledgeCardsGenerationByKey ?? {}, refreshedCardsScopeKey)
+          ? removeScopedValue(state.knowledgeCardsGenerationByKey, refreshedCardsScopeKey)
+          : (state.knowledgeCardsGenerationByKey ?? {});
       return {
         ...state,
         library: action.library,
@@ -769,6 +792,62 @@ export function workspaceReducer(state, action) {
           : state.selectedNodeId,
         knowledgeCards: isCurrentVideo && action.knowledgeCards !== undefined ? action.knowledgeCards : state.knowledgeCards,
         knowledgeCardsLoading: isCurrentVideo && action.knowledgeCards !== undefined ? false : state.knowledgeCardsLoading,
+        knowledgeCardsLoadError: isCurrentVideo && action.knowledgeCards !== undefined
+          ? (action.knowledgeCards === null && action.tools?.knowledgeCards?.generated ? (action.knowledgeCardsError || "知识卡片加载失败") : "")
+          : state.knowledgeCardsLoadError,
+        knowledgeCardsGenerating: isCurrentVideo && action.knowledgeCards !== undefined ? false : state.knowledgeCardsGenerating,
+        knowledgeCardsGenerationProgress: isCurrentVideo && action.knowledgeCards !== undefined ? null : state.knowledgeCardsGenerationProgress,
+        knowledgeCardsFeedback: isCurrentVideo && action.knowledgeCards !== undefined ? null : state.knowledgeCardsFeedback,
+        knowledgeCardsGenerationByKey: nextCardsByKey,
+      };
+    }
+    case "video_derived_artifacts_invalidated": {
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
+      const nextTools = state.tools == null
+        ? state.tools
+        : {
+          ...state.tools,
+          ...(state.tools.knowledgeCards
+            ? {
+              knowledgeCards: {
+                ...state.tools.knowledgeCards,
+                generated: false,
+                status: state.tools.knowledgeCards.available ? "available" : "blocked",
+              },
+            }
+            : {}),
+          ...(state.tools.mindmap
+            ? {
+              mindmap: {
+                ...state.tools.mindmap,
+                generated: false,
+                status: state.tools.mindmap.available ? "available" : "blocked",
+              },
+            }
+            : {}),
+          ...(state.tools.studyPlan
+            ? {
+              studyPlan: {
+                ...state.tools.studyPlan,
+                generated: false,
+                status: state.tools.studyPlan.available ? "available" : "blocked",
+              },
+            }
+            : {}),
+        };
+      return {
+        ...state,
+        tools: nextTools,
+        knowledgeCards: null,
+        knowledgeCardsLoading: false,
+        knowledgeCardsLoadError: "",
+        knowledgeCardsFeedback: null,
+        mindmap: null,
+        mindmapLoading: false,
+        mindmapLoadError: "",
+        selectedNodeId: null,
       };
     }
     case "summary_loading_started":
@@ -835,43 +914,112 @@ export function workspaceReducer(state, action) {
       return {
         ...state,
         knowledgeCardsLoading: true,
-        knowledgeCardsGenerating: false,
-        knowledgeCardsGenerationProgress: null,
+        knowledgeCardsLoadError: "",
         error: "",
       };
-    case "knowledge_cards_generation_started":
+    case "knowledge_cards_generation_started": {
+      const initialSnapshot = {
+        ...createRunningSnapshot("正在准备生成知识卡片"),
+        startedAt: action.startedAt,
+      };
+      const seriesId = action.seriesId ?? state.selectedSeriesId;
+      const videoId = action.videoId ?? state.selectedVideoId;
+      const scopeKey = seriesId && videoId ? `video:${buildVideoKey(seriesId, videoId)}` : null;
+      const nextByKey = scopeKey
+        ? { ...(state.knowledgeCardsGenerationByKey ?? {}), [scopeKey]: { jobId: action.jobId ?? null, snapshot: initialSnapshot } }
+        : (state.knowledgeCardsGenerationByKey ?? {});
       return {
         ...state,
         knowledgeCardsLoading: true,
+        knowledgeCardsLoadError: "",
         knowledgeCardsGenerating: true,
-        knowledgeCardsGenerationProgress: {
-          ...createRunningSnapshot("正在准备生成知识卡片"),
-          startedAt: action.startedAt,
-        },
+        knowledgeCardsGenerationByKey: nextByKey,
+        knowledgeCardsGenerationProgress: initialSnapshot,
         knowledgeCardsFeedback: null,
         error: "",
       };
-    case "knowledge_cards_generation_progress_updated":
+    }
+    case "knowledge_cards_generation_progress_updated": {
+      const scopeKey = action.seriesId && action.videoId ? `video:${buildVideoKey(action.seriesId, action.videoId)}` : null;
+      const hasTracked = Boolean(scopeKey && Object.prototype.hasOwnProperty.call(state.knowledgeCardsGenerationByKey ?? {}, scopeKey));
+      const prevEntry = hasTracked ? state.knowledgeCardsGenerationByKey[scopeKey] : null;
+      const mergedSnapshot = {
+        ...action.snapshot,
+        startedAt: action.snapshot.startedAt ?? prevEntry?.snapshot?.startedAt ?? state.knowledgeCardsGenerationProgress?.startedAt,
+      };
+      const active = isGenerationSnapshotActive(mergedSnapshot);
       if (!matchesLoadScope(state, action)) {
-        return state;
+        if (!hasTracked) {
+          return state;
+        }
+        const nextByKey = active
+          ? { ...(state.knowledgeCardsGenerationByKey ?? {}), [scopeKey]: { jobId: action.jobId ?? prevEntry?.jobId ?? null, snapshot: mergedSnapshot } }
+          : removeScopedValue(state.knowledgeCardsGenerationByKey, scopeKey);
+        return {
+          ...state,
+          knowledgeCardsGenerationByKey: nextByKey,
+        };
       }
+      const nextByKey = scopeKey
+        ? (active
+          ? { ...(state.knowledgeCardsGenerationByKey ?? {}), [scopeKey]: { jobId: action.jobId ?? prevEntry?.jobId ?? null, snapshot: mergedSnapshot } }
+          : (hasTracked ? removeScopedValue(state.knowledgeCardsGenerationByKey, scopeKey) : (state.knowledgeCardsGenerationByKey ?? {})))
+        : (state.knowledgeCardsGenerationByKey ?? {});
       return {
         ...state,
+        knowledgeCardsGenerationByKey: nextByKey,
+        knowledgeCardsGenerating: active,
+        knowledgeCardsLoadError: "",
         generationNotice: resolveNextGenerationNotice(state.generationNotice, action.snapshot, action.jobId),
-        knowledgeCardsGenerationProgress: {
-          ...action.snapshot,
-          startedAt: action.snapshot.startedAt ?? state.knowledgeCardsGenerationProgress?.startedAt,
-        },
+        knowledgeCardsGenerationProgress: mergedSnapshot,
       };
-    case "knowledge_cards_loaded":
+    }
+    case "knowledge_cards_generation_progress_cleared": {
+      const scopeKey = action.seriesId && action.videoId ? `video:${buildVideoKey(action.seriesId, action.videoId)}` : null;
+      const hasTracked = Boolean(scopeKey && Object.prototype.hasOwnProperty.call(state.knowledgeCardsGenerationByKey ?? {}, scopeKey));
       if (!matchesLoadScope(state, action)) {
-        return state;
+        if (!hasTracked) {
+          return state;
+        }
+        return {
+          ...state,
+          knowledgeCardsGenerationByKey: removeScopedValue(state.knowledgeCardsGenerationByKey, scopeKey),
+        };
       }
+      const nextByKey = hasTracked
+        ? removeScopedValue(state.knowledgeCardsGenerationByKey, scopeKey)
+        : (state.knowledgeCardsGenerationByKey ?? {});
+      return {
+        ...state,
+        knowledgeCardsGenerationByKey: nextByKey,
+        knowledgeCardsLoading: false,
+        knowledgeCardsGenerating: false,
+        knowledgeCardsGenerationProgress: null,
+      };
+    }
+    case "knowledge_cards_loaded": {
+      const scopeKey = action.seriesId && action.videoId ? `video:${buildVideoKey(action.seriesId, action.videoId)}` : null;
+      const hasTracked = Boolean(scopeKey && Object.prototype.hasOwnProperty.call(state.knowledgeCardsGenerationByKey ?? {}, scopeKey));
+      if (!matchesLoadScope(state, action)) {
+        if (!hasTracked) {
+          return state;
+        }
+        return {
+          ...state,
+          knowledgeCardsGenerationByKey: removeScopedValue(state.knowledgeCardsGenerationByKey, scopeKey),
+        };
+      }
+      const nextByKey = hasTracked
+        ? removeScopedValue(state.knowledgeCardsGenerationByKey, scopeKey)
+        : (state.knowledgeCardsGenerationByKey ?? {});
+      const hasCards = Array.isArray(action.cards?.cards) && action.cards.cards.length > 0;
       return {
         ...state,
         knowledgeCards: action.cards,
         knowledgeCardsLoading: false,
+        knowledgeCardsLoadError: "",
         knowledgeCardsGenerating: false,
+        knowledgeCardsGenerationByKey: nextByKey,
         knowledgeCardsGenerationProgress: null,
         knowledgeCardsFeedback:
           action.feedbackMessage == null
@@ -886,21 +1034,46 @@ export function workspaceReducer(state, action) {
             ...state.tools,
             knowledgeCards: {
               ...state.tools.knowledgeCards,
-              available: true,
-              generated: true,
-              status: "ready",
+              available: hasCards ? true : Boolean(state.tools.knowledgeCards?.available),
+              generated: hasCards,
+              status: hasCards ? "ready" : (state.tools.knowledgeCards?.available ? "available" : "blocked"),
             },
           },
       };
-    case "knowledge_cards_cleared":
+    }
+    case "knowledge_cards_load_failed":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
+      return {
+        ...state,
+        knowledgeCardsLoading: false,
+        knowledgeCardsLoadError: action.message || "知识卡片加载失败",
+        error: action.message || "知识卡片加载失败",
+      };
+    case "knowledge_cards_reload_requested":
+      return {
+        ...state,
+        knowledgeCardsLoadError: "",
+        knowledgeCardsReloadNonce: (state.knowledgeCardsReloadNonce ?? 0) + 1,
+      };
+    case "knowledge_cards_cleared": {
+      const currentVideoKey =
+        state.selectedContextType === "video" && state.selectedSeriesId && state.selectedVideoId
+          ? `video:${buildVideoKey(state.selectedSeriesId, state.selectedVideoId)}`
+          : null;
+      const activeEntry = currentVideoKey ? state.knowledgeCardsGenerationByKey?.[currentVideoKey] ?? null : null;
+      const keepGenerating = !action.resetGenerating && Boolean(activeEntry && isGenerationSnapshotActive(activeEntry.snapshot));
       return {
         ...state,
         knowledgeCards: null,
         knowledgeCardsLoading: false,
-        knowledgeCardsGenerating: false,
-        knowledgeCardsGenerationProgress: null,
+        knowledgeCardsLoadError: "",
+        knowledgeCardsGenerating: keepGenerating,
+        knowledgeCardsGenerationProgress: keepGenerating ? activeEntry.snapshot : null,
         knowledgeCardsFeedback: null,
       };
+    }
     case "knowledge_cards_feedback_cleared":
       return {
         ...state,

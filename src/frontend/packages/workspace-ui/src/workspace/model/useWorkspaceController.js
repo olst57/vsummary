@@ -185,6 +185,10 @@ export function useWorkspaceController() {
     dispatch({ type: "series_mindmap_reload_requested" });
   }
 
+  function onRetryLoadKnowledgeCards() {
+    dispatch({ type: "knowledge_cards_reload_requested" });
+  }
+
   function onDismissGenerationNotice() {
     dispatch({ type: "generation_notice_dismissed" });
   }
@@ -276,6 +280,7 @@ export function useWorkspaceController() {
     generatingSeriesMindmap,
     mindmapGenerationProgress,
     knowledgeCards: state.knowledgeCards,
+    knowledgeCardsLoadError: state.knowledgeCardsLoadError,
     knowledgeCardsGenerating: state.knowledgeCardsGenerating,
     knowledgeCardsGenerationProgress: state.knowledgeCardsGenerationProgress,
     knowledgeCardsFeedback: state.knowledgeCardsFeedback,
@@ -334,6 +339,7 @@ export function useWorkspaceController() {
     onGenerateSeries: contentActions.onGenerateSeries,
     onCancelGeneration: contentActions.onCancelGeneration,
     onGenerateKnowledgeCards: contentActions.onGenerateKnowledgeCards,
+    onRetryLoadKnowledgeCards,
     onClearKnowledgeCardsFeedback: contentActions.onClearKnowledgeCardsFeedback,
     onGenerateVideoStudyPlan: contentActions.onGenerateVideoStudyPlan,
     onGenerateSeriesStudyPlan: contentActions.onGenerateSeriesStudyPlan,

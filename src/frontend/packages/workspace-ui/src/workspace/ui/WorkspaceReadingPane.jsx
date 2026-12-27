@@ -1,5 +1,5 @@
 import {useWorkspaceRuntime} from "../../runtime/WorkspaceProvider";
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 
 import { MOTION_TRANSITIONS } from "./shared/motionTokens";
@@ -97,6 +97,7 @@ export function WorkspaceReadingPane({
   mindmap,
   mindmapLoadError = "",
   knowledgeCards,
+  knowledgeCardsLoadError = "",
   knowledgeCardsGenerating,
   knowledgeCardsGenerationProgress,
   knowledgeCardsFeedback,
@@ -111,6 +112,7 @@ export function WorkspaceReadingPane({
   citationFocus,
   toolId,
   selectedChapterId,
+  toolsLoading = false,
   summaryLoading,
   aiSummaryLoading,
   generatingAiSummary,
@@ -137,6 +139,7 @@ export function WorkspaceReadingPane({
   onSeek,
   onGenerateMindmap,
   onGenerateKnowledgeCards,
+  onRetryLoadKnowledgeCards = null,
   onClearKnowledgeCardsFeedback,
   onOpenSeriesStudyPlan,
   onOpenVideoTool,
@@ -172,6 +175,45 @@ export function WorkspaceReadingPane({
   const isMindmapTool = toolId === "mindmap" || toolId === "series-mindmap";
   const isPlaygroundHome = isPlaygroundSeries(activeSeries) && !selectedVideo;
   const seriesVideos = activeSeries?.videos ?? [];
+  const seriesIdForExports = toolId === "series-overview" ? (activeSeries?.id ?? null) : null;
+  const seriesVideosExportSignature = seriesIdForExports
+    ? seriesVideos.map((video) => `${video?.id ?? ""}:${video?.processed ? 1 : 0}`).join(",")
+    : "";
+  const [seriesExportAvailabilityState, setSeriesExportAvailabilityState] = useState({
+    seriesId: null,
+    status: "idle",
+    kinds: null,
+  });
+  useEffect(() => {
+    if (!seriesIdForExports || typeof api?.fetchJson !== "function") {
+      return undefined;
+    }
+    let cancelled = false;
+    setSeriesExportAvailabilityState({ seriesId: seriesIdForExports, status: "loading", kinds: null });
+    api
+      .fetchJson(`/api/series/${encodeURIComponent(seriesIdForExports)}/exports/availability`)
+      .then((payload) => {
+        if (!cancelled) {
+          setSeriesExportAvailabilityState({
+            seriesId: seriesIdForExports,
+            status: "ready",
+            kinds: payload?.kinds ?? null,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSeriesExportAvailabilityState({ seriesId: seriesIdForExports, status: "error", kinds: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, seriesIdForExports, seriesVideosExportSignature]);
+  const seriesExportAvailability =
+    seriesIdForExports && seriesExportAvailabilityState.seriesId === seriesIdForExports
+      ? seriesExportAvailabilityState
+      : null;
   const currentToolMeta = resolveToolMeta(toolId);
   const rawPreviewSource = tools?.preview?.previewUrl ?? previewUrl;
   const previewSource = rawPreviewSource ? api.resourceUrl(rawPreviewSource) : undefined;
@@ -186,6 +228,8 @@ export function WorkspaceReadingPane({
     notes,
     summary,
     seriesMindmap,
+    knowledgeCards,
+    seriesExportAvailability,
     toolId,
     selectedVideo,
     tools,
@@ -445,12 +489,15 @@ export function WorkspaceReadingPane({
                   {toolId === "knowledge-cards" ? (
                     <WorkspaceKnowledgeCardsView
                       tools={tools}
+                      toolsLoading={toolsLoading}
                       knowledgeCards={knowledgeCards}
+                      knowledgeCardsLoadError={knowledgeCardsLoadError}
                       knowledgeCardsGenerating={knowledgeCardsGenerating}
                       knowledgeCardsGenerationProgress={knowledgeCardsGenerationProgress}
                       knowledgeCardsFeedback={knowledgeCardsFeedback}
                       knowledgeCardsLoading={knowledgeCardsLoading}
                       onGenerateKnowledgeCards={onGenerateKnowledgeCards}
+                      onRetryLoadKnowledgeCards={onRetryLoadKnowledgeCards}
                       onClearKnowledgeCardsFeedback={onClearKnowledgeCardsFeedback}
                     />
                   ) : null}

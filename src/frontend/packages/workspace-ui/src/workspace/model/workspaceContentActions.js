@@ -178,46 +178,84 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
 
     const seriesId = state.selectedSeriesId;
     const videoId = state.selectedVideoId;
-    dispatch({ type: "knowledge_cards_generation_started", startedAt: Date.now() / 1000 });
+    dispatch({ type: "knowledge_cards_generation_started", startedAt: Date.now() / 1000, seriesId, videoId });
     try {
       const submitted = await generateVideoKnowledgeCards(seriesId, videoId);
       if (callEpoch !== contentActionsEpoch) return;
-      const unsubscribe = trackSubscriptionFor(callEpoch)(subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
-        dispatch({ type: "knowledge_cards_generation_progress_updated", snapshot, seriesId, videoId });
-        if (snapshot.status === "completed") {
-          unsubscribe();
-          try {
-            const cards = await loadVideoKnowledgeCards(seriesId, videoId);
-            dispatch({
-              type: "knowledge_cards_loaded",
-              cards,
-              seriesId,
-              videoId,
-              feedbackTone: "success",
-              feedbackMessage: Array.isArray(cards?.cards) && cards.cards.length
-                ? `已生成 ${cards.cards.length} 张知识卡片`
-                : "知识卡片已生成，但这次没有抽取出稳定卡片",
-            });
-          } catch (error) {
+      const subscriptionKey = submitted.jobId ? `knowledge-cards:${submitted.jobId}` : null;
+      if (subscriptionKey && hasActiveGenerationSubscription(api, subscriptionKey)) {
+        return;
+      }
+      const releaseRegistry = subscriptionKey
+        ? registerActiveGenerationSubscription(api, subscriptionKey)
+        : () => {};
+      let rawUnsubscribe = null;
+      let finished = false;
+      const unsubscribe = trackSubscriptionFor(callEpoch)(() => {
+        finished = true;
+        releaseRegistry();
+        if (typeof rawUnsubscribe === "function") {
+          const fn = rawUnsubscribe;
+          rawUnsubscribe = null;
+          fn();
+        }
+      });
+      try {
+        rawUnsubscribe = subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
+          dispatch({
+            type: "knowledge_cards_generation_progress_updated",
+            snapshot,
+            jobId: submitted.jobId,
+            seriesId,
+            videoId,
+          });
+          if (snapshot.status === "completed") {
+            unsubscribe();
+            try {
+              const cards = await loadVideoKnowledgeCards(seriesId, videoId);
+              dispatch({ type: "knowledge_cards_generation_progress_cleared", seriesId, videoId });
+              dispatch({
+                type: "knowledge_cards_loaded",
+                cards,
+                seriesId,
+                videoId,
+                feedbackTone: "success",
+                feedbackMessage: Array.isArray(cards?.cards) && cards.cards.length
+                  ? `已生成 ${cards.cards.length} 张知识卡片`
+                  : "知识卡片已生成，但这次没有抽取出稳定卡片",
+              });
+            } catch (error) {
+              dispatch({ type: "knowledge_cards_generation_progress_cleared", seriesId, videoId });
+              dispatch({
+                type: "knowledge_cards_load_failed",
+                seriesId,
+                videoId,
+                message: error instanceof Error ? error.message : "知识卡片加载失败",
+              });
+            }
+          }
+          if (snapshot.status === "failed" || snapshot.status === "cancelled") {
+            unsubscribe();
+            dispatch({ type: "knowledge_cards_generation_progress_cleared", seriesId, videoId });
             dispatch({
               type: "load_failed",
               seriesId,
               videoId,
-              message: error instanceof Error ? error.message : "知识卡片加载失败",
+              message: snapshot.error || snapshot.detail || "知识卡片生成失败",
             });
           }
-        }
-        if (snapshot.status === "failed" || snapshot.status === "cancelled") {
-          unsubscribe();
-          dispatch({
-            type: "load_failed",
-            seriesId,
-            videoId,
-            message: snapshot.error || snapshot.detail || "知识卡片生成失败",
-          });
-        }
-      }));
+        });
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      if (finished && typeof rawUnsubscribe === "function") {
+        const fn = rawUnsubscribe;
+        rawUnsubscribe = null;
+        fn();
+      }
     } catch (error) {
+      dispatch({ type: "knowledge_cards_generation_progress_cleared", seriesId, videoId });
       dispatch({
         type: "load_failed",
         seriesId,
@@ -440,7 +478,7 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
                 loadWorkspaceLibrary(),
                 loadVideoTools(seriesId, videoId),
               ]);
-              const [summary, aiSummary, mindmapResult, knowledgeCards] = await Promise.all([
+              const [summary, aiSummary, mindmapResult, knowledgeCardsResult] = await Promise.all([
                 tools?.overview?.generated ? loadVideoSummary(seriesId, videoId) : Promise.resolve(null),
                 tools?.aiSummary?.generated ? loadVideoAiSummary(seriesId, videoId) : Promise.resolve(null),
                 tools?.mindmap?.generated && typeof loadVideoMindmap === "function"
@@ -449,8 +487,10 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
                     .catch((err) => ({ value: null, error: errorMessage(err, "思维导图加载失败") }))
                   : Promise.resolve({ value: null, error: "" }),
                 tools?.knowledgeCards?.generated && typeof loadVideoKnowledgeCards === "function"
-                  ? loadVideoKnowledgeCards(seriesId, videoId).catch(() => null)
-                  : Promise.resolve(null),
+                  ? loadVideoKnowledgeCards(seriesId, videoId)
+                    .then((value) => ({ value, error: "" }))
+                    .catch((err) => ({ value: null, error: errorMessage(err, "知识卡片加载失败") }))
+                  : Promise.resolve({ value: null, error: "" }),
               ]);
               dispatch({
                 type: "video_generation_content_refreshed",
@@ -461,7 +501,8 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
                 aiSummary,
                 mindmap: mindmapResult.value,
                 mindmapError: mindmapResult.error,
-                knowledgeCards,
+                knowledgeCards: knowledgeCardsResult.value,
+                knowledgeCardsError: knowledgeCardsResult.error,
                 tools,
               });
             } catch (error) {
@@ -1191,6 +1232,18 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     return loadVideoSummaryMarkdown(state.selectedSeriesId, state.selectedVideoId);
   }
 
+  async function refreshToolsAfterManualEdit(seriesId, videoId) {
+    dispatch({ type: "video_derived_artifacts_invalidated", seriesId, videoId });
+    if (typeof loadVideoTools === "function") {
+      try {
+        const tools = await loadVideoTools(seriesId, videoId);
+        dispatch({ type: "tools_loaded", tools, seriesId, videoId });
+      } catch {
+        // Optimistic derived-artifact invalidation above already cleared stale state.
+      }
+    }
+  }
+
   async function onUpdateSummary(summary) {
     if (!state.selectedSeriesId || !state.selectedVideoId) {
       throw new Error("请先选择视频。");
@@ -1200,6 +1253,7 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     const updated = await updateVideoSummary(seriesId, videoId, summary);
     await reloadWorkspaceLibrary();
     dispatch({ type: "summary_loaded", summary: updated, seriesId, videoId });
+    await refreshToolsAfterManualEdit(seriesId, videoId);
     return updated;
   }
 
@@ -1213,6 +1267,7 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     const updatedSummary = await loadVideoSummary(seriesId, videoId);
     await reloadWorkspaceLibrary();
     dispatch({ type: "summary_loaded", summary: updatedSummary, seriesId, videoId });
+    await refreshToolsAfterManualEdit(seriesId, videoId);
     return updatedSummary;
   }
 

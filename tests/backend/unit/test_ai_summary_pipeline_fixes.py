@@ -91,6 +91,38 @@ def test_ai_summary_tool_status_reflects_transcript_and_running_job() -> None:
     assert running.ai_summary.status == "running"
 
 
+def test_knowledge_cards_tool_status_reflects_running_and_legacy_cards() -> None:
+    base = {
+        "has_source": True,
+        "has_summary": False,
+        "has_transcript": False,
+        "has_cards": False,
+        "knowledge_cards_running": False,
+        "has_mindmap": False,
+        "has_ai_summary": False,
+        "ai_summary_running": False,
+        "has_notes": False,
+        "has_study_plan": False,
+        "has_courseware": False,
+    }
+
+    running = _make_stub_workspace_for_tools(
+        {**base, "has_summary": True, "knowledge_cards_running": True}
+    ).get_video_workspace_tools("s1", "v1")
+    assert running is not None
+    assert running.knowledge_cards.available is True
+    assert running.knowledge_cards.generated is False
+    assert running.knowledge_cards.status == "running"
+
+    legacy_only = _make_stub_workspace_for_tools(
+        {**base, "has_cards": True}
+    ).get_video_workspace_tools("s1", "v1")
+    assert legacy_only is not None
+    assert legacy_only.knowledge_cards.available is True
+    assert legacy_only.knowledge_cards.generated is True
+    assert legacy_only.knowledge_cards.status == "ready"
+
+
 def test_ai_summary_status_endpoint_returns_durable_job_status() -> None:
     job_repo = MagicMock(spec=SqlJobRepository)
     job_repo.latest_for_resource.return_value = job_snapshot(

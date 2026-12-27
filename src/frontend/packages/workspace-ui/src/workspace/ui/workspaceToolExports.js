@@ -1,6 +1,6 @@
-function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, seriesMindmap, toolId, selectedVideo, tools }) {
+function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, seriesMindmap, knowledgeCards, seriesExportAvailability, toolId, selectedVideo, tools }) {
   if (toolId === "series-overview") {
-    return buildSeriesExportActions(activeSeries);
+    return buildSeriesExportActions(activeSeries, seriesExportAvailability);
   }
   if (toolId === "series-mindmap" && activeSeries) {
     return buildMindmapExportActions(
@@ -44,7 +44,10 @@ function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, seri
     }];
   }
   if (toolId === "knowledge-cards") {
-    return [{ href: videoExportUrl(activeSeries.id, selectedVideo.id, "knowledge-cards"), enabled: tools?.knowledgeCards?.generated === true, label: "知识卡片导出", disabledReason: "知识卡片生成后才能导出" }];
+    const hasLoadedCards = knowledgeCards != null;
+    const enabled = tools?.knowledgeCards?.generated === true
+      && (!hasLoadedCards || (Array.isArray(knowledgeCards.cards) && knowledgeCards.cards.length > 0));
+    return [{ href: videoExportUrl(activeSeries.id, selectedVideo.id, "knowledge-cards"), enabled, label: "知识卡片导出", disabledReason: "知识卡片生成后才能导出" }];
   }
   if (toolId === "study-plan") {
     return []; // 视频页显示的是课程计划的一部分，在课程计划里导出。
@@ -77,12 +80,40 @@ function buildMindmapExportActions(baseUrl, enabled) {
   ];
 }
 
-function buildSeriesExportActions(activeSeries) {
+function buildSeriesExportActions(activeSeries, seriesExportAvailability = null) {
   if (!activeSeries) return [];
+  const kinds = seriesExportAvailability?.kinds ?? null;
+  const hasProcessedVideo = Array.isArray(activeSeries.videos)
+    && activeSeries.videos.some((video) => video?.processed === true);
+  const availabilityLoading = seriesExportAvailability?.status === "loading";
+  const resolveEnabled = (kind) => {
+    if (kinds && typeof kinds[kind]?.available === "number") {
+      return kinds[kind].available > 0;
+    }
+    if (availabilityLoading) {
+      return false;
+    }
+    return hasProcessedVideo;
+  };
   return [
-    { href: seriesExportUrl(activeSeries.id, "mixed"), enabled: true, label: "AI 概括混合导出" },
-    { href: seriesExportUrl(activeSeries.id, "knowledge-cards"), enabled: true, label: "知识卡片导出" },
-    { href: seriesExportUrl(activeSeries.id, "mindmaps"), enabled: true, label: "导图导出" },
+    {
+      href: seriesExportUrl(activeSeries.id, "mixed"),
+      enabled: resolveEnabled("mixed"),
+      label: "AI 概括混合导出",
+      disabledReason: availabilityLoading ? "正在检查可导出内容..." : "当前系列暂无可导出的 AI 概括",
+    },
+    {
+      href: seriesExportUrl(activeSeries.id, "knowledge-cards"),
+      enabled: resolveEnabled("knowledge-cards"),
+      label: "知识卡片导出",
+      disabledReason: availabilityLoading ? "正在检查可导出内容..." : "当前系列暂无可导出的知识卡片",
+    },
+    {
+      href: seriesExportUrl(activeSeries.id, "mindmaps"),
+      enabled: resolveEnabled("mindmaps"),
+      label: "导图导出",
+      disabledReason: availabilityLoading ? "正在检查可导出内容..." : "当前系列暂无可导出的思维导图",
+    },
   ];
 }
 

@@ -48,17 +48,22 @@ export function buildCardMarkdown(card) {
 
 export function WorkspaceKnowledgeCardsView({
   tools,
+  toolsLoading = false,
   knowledgeCards,
+  knowledgeCardsLoadError = "",
   knowledgeCardsGenerating,
   knowledgeCardsGenerationProgress,
   knowledgeCardsFeedback,
   knowledgeCardsLoading,
   onGenerateKnowledgeCards,
+  onRetryLoadKnowledgeCards = null,
   onClearKnowledgeCardsFeedback,
 }) {
   const hasKnowledgeCards = Boolean(knowledgeCards?.cards?.length);
+  const cardsTool = tools?.knowledgeCards ?? null;
+  const isGenerating = Boolean(knowledgeCardsGenerating || cardsTool?.status === "running");
 
-  if (knowledgeCardsGenerating) {
+  if (isGenerating) {
     return (
       <WorkspaceStateBlock
         title="正在生成知识卡片"
@@ -68,7 +73,17 @@ export function WorkspaceKnowledgeCardsView({
     );
   }
 
-  if (!tools?.knowledgeCards.available) {
+  if (!tools && toolsLoading) {
+    return (
+      <WorkspaceStateBlock
+        title="载入知识卡片"
+        description="正在读取知识卡片状态。"
+        loading
+      />
+    );
+  }
+
+  if (!cardsTool?.generated && !cardsTool?.available) {
     return (
       <WorkspaceStateBlock
         title="需要先生成 AI 概括"
@@ -77,7 +92,7 @@ export function WorkspaceKnowledgeCardsView({
     );
   }
 
-  if (!tools.knowledgeCards.generated) {
+  if (!cardsTool?.generated) {
     return (
       <WorkspaceStateBlock
         title="知识卡片尚未生成"
@@ -102,6 +117,41 @@ export function WorkspaceKnowledgeCardsView({
         description="正在读取已生成的知识卡片。"
         loading
       />
+    );
+  }
+
+  if (knowledgeCardsLoadError && !hasKnowledgeCards) {
+    return (
+      <div className="flex flex-col gap-4">
+        <WorkspaceFeedbackBanner feedback={knowledgeCardsFeedback} onDismiss={onClearKnowledgeCardsFeedback} />
+        <WorkspaceStateBlock
+          title="知识卡片加载失败"
+          description={knowledgeCardsLoadError}
+        >
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {typeof onRetryLoadKnowledgeCards === "function" ? (
+              <button
+                type="button"
+                onClick={onRetryLoadKnowledgeCards}
+                className="inline-flex items-center gap-2 rounded-xl bg-inverse px-4 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent"
+              >
+                <RefreshCw size={16} strokeWidth={2.2} />
+                重试加载
+              </button>
+            ) : null}
+            {cardsTool?.available ? (
+              <button
+                type="button"
+                onClick={onGenerateKnowledgeCards}
+                className="inline-flex items-center gap-2 rounded-xl border border-accent/30 bg-accent/8 px-4 py-2.5 text-sm font-semibold text-accent transition-colors hover:bg-accent/14"
+              >
+                <RefreshCw size={16} strokeWidth={2.2} />
+                重新生成知识卡片
+              </button>
+            ) : null}
+          </div>
+        </WorkspaceStateBlock>
+      </div>
     );
   }
 

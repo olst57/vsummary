@@ -58,6 +58,7 @@ export function WorkspaceVideoScopePane({
       generatingSeriesMindmap={generation.generatingSeriesMindmap}
       mindmapGenerationProgress={generation.mindmapGenerationProgress}
       knowledgeCards={shell.knowledgeCards}
+      knowledgeCardsLoadError={shell.knowledgeCardsLoadError}
       knowledgeCardsGenerating={shell.knowledgeCardsGenerating}
       knowledgeCardsGenerationProgress={shell.knowledgeCardsGenerationProgress}
       knowledgeCardsFeedback={shell.knowledgeCardsFeedback}
@@ -95,6 +96,7 @@ export function WorkspaceVideoScopePane({
       activePane={activePane}
       onSwitchPane={onSwitchPane}
       selectedChapterId={shell.state.selectedChapterId}
+      toolsLoading={shell.state.toolsLoading}
       summaryLoading={shell.state.summaryLoading}
       mindmapLoading={shell.state.mindmapLoading}
       knowledgeCardsLoading={generation.knowledgeCardsLoading}
@@ -124,6 +126,7 @@ export function WorkspaceVideoScopePane({
       onRetryLoadMindmap={actions.retryLoadMindmap}
       onRetryLoadSeriesMindmap={actions.retryLoadSeriesMindmap}
       onGenerateKnowledgeCards={actions.generateKnowledgeCards}
+      onRetryLoadKnowledgeCards={actions.retryLoadKnowledgeCards}
       onClearKnowledgeCardsFeedback={actions.clearKnowledgeCardsFeedback}
       onOpenSeriesStudyPlan={onOpenSeriesStudyPlan}
       onOpenVideoTool={onOpenVideoTool}

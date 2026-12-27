@@ -1102,6 +1102,8 @@ class SqlVideoWorkspace:
                     EXISTS(SELECT 1 FROM summaries su WHERE su.video_id=v.id) AS has_summary,
                     EXISTS(SELECT 1 FROM transcripts t WHERE t.video_id=v.id) AS has_transcript,
                     EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
+                    EXISTS(SELECT 1 FROM jobs j WHERE j.workspace_id=:workspace AND j.resource_id=v.id
+                        AND j.operation='generate_video_knowledge_cards' AND j.status IN ('queued','running','retrying')) AS knowledge_cards_running,
                     EXISTS(SELECT 1 FROM mindmaps mm WHERE mm.video_id=v.id) AS has_mindmap,
                     EXISTS(SELECT 1 FROM ai_summaries a WHERE a.video_id=v.id AND a.status='ready') AS has_ai_summary,
                     EXISTS(SELECT 1 FROM jobs j WHERE j.workspace_id=:workspace AND j.resource_id=v.id
@@ -1122,6 +1124,7 @@ class SqlVideoWorkspace:
         has_summary = bool(row["has_summary"])
         has_transcript = bool(row["has_transcript"])
         has_cards = bool(row["has_cards"])
+        knowledge_cards_running = bool(row.get("knowledge_cards_running"))
         has_mindmap = bool(row["has_mindmap"])
         has_ai_summary = bool(row["has_ai_summary"])
         ai_summary_running = bool(row["ai_summary_running"])
@@ -1149,13 +1152,19 @@ class SqlVideoWorkspace:
             if ai_summary_running
             else ("ready" if has_ai_summary else ("available" if has_transcript else "blocked"))
         )
+        knowledge_cards_available = has_cards or has_summary or knowledge_cards_running
+        knowledge_cards_status = (
+            "running"
+            if knowledge_cards_running
+            else ("ready" if has_cards else ("available" if has_summary else "blocked"))
+        )
         ready = lambda value: "ready" if value else "pending"
         return VideoWorkspaceToolsDTO(
             series_id=series_id,
             video_id=video_id,
             overview=WorkspaceToolDTO(id="overview", title="AI整理逐字稿", available=True, generated=has_summary, status=ready(has_summary)),
             ai_summary=WorkspaceToolDTO(id="ai-summary", title="AI概括", available=ai_summary_available, generated=has_ai_summary, status=ai_summary_status),
-            knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=has_summary, generated=has_cards, status="ready" if has_cards else ("available" if has_summary else "blocked")),
+            knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=knowledge_cards_available, generated=has_cards, status=knowledge_cards_status),
             mindmap=WorkspaceToolDTO(id="mindmap", title="思维导图", available=has_summary, generated=has_mindmap, status="ready" if has_mindmap else ("available" if has_summary else "blocked")),
             notes=WorkspaceToolDTO(id="notes", title="笔记", available=True, generated=has_notes, status="ready"),
             preview=WorkspaceToolDTO(id="preview", title="视频预览", available=has_media, generated=has_media, status="ready" if has_media else "unavailable", preview_url=f"/api/videos/{series_id}/{video_id}/preview" if has_media else None, subtitle_url=f"/api/videos/{series_id}/{video_id}/subtitles.vtt" if has_transcript else None),

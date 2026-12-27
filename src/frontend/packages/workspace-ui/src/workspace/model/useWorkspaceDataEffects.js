@@ -35,7 +35,7 @@ async function refreshCompletedVideoContent({ seriesId, videoId, dispatch }) {
     loadWorkspaceLibrary(),
     loadVideoTools(seriesId, videoId),
   ]);
-  const [summary, aiSummary, mindmapResult, knowledgeCards] = await Promise.all([
+  const [summary, aiSummary, mindmapResult, knowledgeCardsResult] = await Promise.all([
     tools?.overview?.generated ? loadVideoSummary(seriesId, videoId) : Promise.resolve(null),
     tools?.aiSummary?.generated ? loadVideoAiSummary(seriesId, videoId) : Promise.resolve(null),
     tools?.mindmap?.generated && typeof loadVideoMindmap === "function"
@@ -44,8 +44,10 @@ async function refreshCompletedVideoContent({ seriesId, videoId, dispatch }) {
         .catch((error) => ({ value: null, error: error instanceof Error ? error.message : "思维导图加载失败" }))
       : Promise.resolve({ value: null, error: "" }),
     tools?.knowledgeCards?.generated && typeof loadVideoKnowledgeCards === "function"
-      ? loadVideoKnowledgeCards(seriesId, videoId).catch(() => null)
-      : Promise.resolve(null),
+      ? loadVideoKnowledgeCards(seriesId, videoId)
+        .then((value) => ({ value, error: "" }))
+        .catch((error) => ({ value: null, error: error instanceof Error ? error.message : "知识卡片加载失败" }))
+      : Promise.resolve({ value: null, error: "" }),
   ]);
   dispatch({
     type: "video_generation_content_refreshed",
@@ -57,7 +59,8 @@ async function refreshCompletedVideoContent({ seriesId, videoId, dispatch }) {
     aiSummary,
     mindmap: mindmapResult.value,
     mindmapError: mindmapResult.error,
-    knowledgeCards,
+    knowledgeCards: knowledgeCardsResult.value,
+    knowledgeCardsError: knowledgeCardsResult.error,
   });
 }
 
@@ -403,6 +406,16 @@ function useWorkspaceDataEffects(state, dispatch) {
         )?.job_id ?? null
       : null;
 
+  const activeSelectedVideoKnowledgeCardsJobId =
+    state.selectedContextType === "video" && state.selectedSeriesId && state.selectedVideoId
+      ? state.workspaceActiveJobs?.find(
+          (job) =>
+            job.operation === "generate_video_knowledge_cards" &&
+            job.resource?.type === "video" &&
+            job.resource?.id === state.selectedVideoId,
+        )?.job_id ?? null
+      : null;
+
   const activeSelectedSeriesMindmapJobId =
     state.selectedContextType === "series" && state.selectedSeriesId
       ? state.workspaceActiveJobs?.find(
@@ -540,6 +553,86 @@ function useWorkspaceDataEffects(state, dispatch) {
     state.selectedVideoId,
     activeSelectedVideoMindmapJobId,
     activeSelectedSeriesMindmapJobId,
+  ]);
+
+  useEffect(() => {
+    if (!state.backendReady || typeof subscribeDurableJobProgress !== "function") {
+      return;
+    }
+    if (!activeSelectedVideoKnowledgeCardsJobId || !state.selectedSeriesId || !state.selectedVideoId) {
+      return;
+    }
+    const seriesId = state.selectedSeriesId;
+    const videoId = state.selectedVideoId;
+    const jobId = activeSelectedVideoKnowledgeCardsJobId;
+    const registryKey = `knowledge-cards:${jobId}`;
+    const subKey = `knowledge-cards:${seriesId}/${videoId}:${jobId}`;
+    if (generationSubscriptions.has(subKey) || hasActiveGenerationSubscription(api, registryKey)) {
+      return;
+    }
+    const releaseRegistry = registerActiveGenerationSubscription(api, registryKey);
+    let rawUnsubscribe = null;
+    let finished = false;
+    const unsubscribe = () => {
+      finished = true;
+      releaseRegistry();
+      if (typeof rawUnsubscribe === "function") {
+        const fn = rawUnsubscribe;
+        rawUnsubscribe = null;
+        fn();
+      }
+      generationSubscriptions.delete(subKey);
+    };
+    generationSubscriptions.set(subKey, { jobId, unsubscribe });
+    rawUnsubscribe = subscribeDurableJobProgress(jobId, async (snapshot) => {
+      dispatch({ type: "knowledge_cards_generation_progress_updated", snapshot, jobId, seriesId, videoId });
+      if (snapshot.status === "completed") {
+        unsubscribe();
+        try {
+          const cards = await loadVideoKnowledgeCards(seriesId, videoId);
+          dispatch({ type: "knowledge_cards_generation_progress_cleared", seriesId, videoId });
+          dispatch({
+            type: "knowledge_cards_loaded",
+            cards,
+            seriesId,
+            videoId,
+            feedbackTone: "success",
+            feedbackMessage: Array.isArray(cards?.cards) && cards.cards.length
+              ? `已生成 ${cards.cards.length} 张知识卡片`
+              : "知识卡片已生成，但这次没有抽取出稳定卡片",
+          });
+        } catch (error) {
+          dispatch({ type: "knowledge_cards_generation_progress_cleared", seriesId, videoId });
+          dispatch({
+            type: "knowledge_cards_load_failed",
+            seriesId,
+            videoId,
+            message: error instanceof Error ? error.message : "知识卡片加载失败",
+          });
+        }
+      }
+      if (snapshot.status === "failed" || snapshot.status === "cancelled") {
+        unsubscribe();
+        dispatch({ type: "knowledge_cards_generation_progress_cleared", seriesId, videoId });
+        dispatch({
+          type: "load_failed",
+          seriesId,
+          videoId,
+          message: snapshot.error || snapshot.detail || "知识卡片生成失败",
+        });
+      }
+    });
+    if (finished && typeof rawUnsubscribe === "function") {
+      const fn = rawUnsubscribe;
+      rawUnsubscribe = null;
+      fn();
+    }
+  }, [
+    dispatch,
+    state.backendReady,
+    state.selectedSeriesId,
+    state.selectedVideoId,
+    activeSelectedVideoKnowledgeCardsJobId,
   ]);
 
   useEffect(() => {
@@ -874,12 +967,18 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => { cancelled = true; };
   }, [dispatch, state.selectedSeriesId, state.selectedContextType, state.seriesMindmapReloadNonce]);
 
+  const toolsLoaded = state.tools != null;
+  const knowledgeCardsGenerated = Boolean(state.tools?.knowledgeCards?.generated);
+
   useEffect(() => {
-    if (
-      !selectedVideoExists ||
-      state.selectedContextType !== "video" ||
-      !state.tools?.knowledgeCards.generated
-    ) {
+    if (!selectedVideoExists || state.selectedContextType !== "video") {
+      dispatch({ type: "knowledge_cards_cleared" });
+      return;
+    }
+    if (!toolsLoaded) {
+      return;
+    }
+    if (!knowledgeCardsGenerated) {
       dispatch({ type: "knowledge_cards_cleared" });
       return;
     }
@@ -897,7 +996,7 @@ function useWorkspaceDataEffects(state, dispatch) {
       .catch((error) => {
         if (!cancelled) {
           dispatch({
-            type: "load_failed",
+            type: "knowledge_cards_load_failed",
             seriesId,
             videoId,
             message: error instanceof Error ? error.message : "知识卡片加载失败",
@@ -908,7 +1007,7 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.knowledgeCards.generated, completedContentJobs]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, toolsLoaded, knowledgeCardsGenerated, state.knowledgeCardsReloadNonce, completedContentJobs]);
 
   const loadedAiSummaryScopeRef = useRef(null);
 
