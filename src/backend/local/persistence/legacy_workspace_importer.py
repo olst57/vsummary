@@ -748,32 +748,46 @@ def _legacy_transcript_payload(payload: object) -> dict[str, object]:
 def _legacy_knowledge_card_rows(payload: object) -> tuple[str, list[dict[str, object]]]:
     if not isinstance(payload, dict):
         raise ValueError("legacy knowledge cards must be an object")
-    raw_cards = payload.get("cards", [])
+    raw_cards = payload.get("cards")
+    if raw_cards is None:
+        raw_cards = []
     if not isinstance(raw_cards, list):
         raise ValueError("legacy knowledge cards must be a list")
 
-    cards = [(ordinal, card) for ordinal, card in enumerate(raw_cards) if isinstance(card, dict)]
-    source_ids = [str(card.get("id") or "").strip() for _, card in cards]
+    cards = [card for card in raw_cards if isinstance(card, dict)]
+    source_ids = [str(card.get("id") or "").strip() for card in cards]
     nonempty_source_ids = [source_id for source_id in source_ids if source_id]
     if len(set(nonempty_source_ids)) != len(nonempty_source_ids):
         raise ValueError("legacy knowledge card IDs must be unique within a video")
-    persisted_ids = {source_id: new_ulid() for source_id in nonempty_source_ids}
 
-    rows: list[dict[str, object]] = []
-    for (ordinal, card), source_id in zip(cards, source_ids, strict=True):
-        related = card.get("related_card_ids", [])
-        if not isinstance(related, list):
-            raise ValueError("legacy related_card_ids must be a list")
-        title = flatten_single_line(card.get("title"), max_length=KNOWLEDGE_CARD_TITLE_MAX_LENGTH) or "Untitled"
-        kind = normalize_knowledge_card_kind(card.get("kind"))
+    cleaned_entries: list[tuple[str, dict[str, object], str, str, str]] = []
+    for card, source_id in zip(cards, source_ids, strict=True):
+        raw_title = flatten_single_line(card.get("title"), max_length=KNOWLEDGE_CARD_TITLE_MAX_LENGTH)
         raw_summary = card.get("summary")
         raw_details = card.get("details")
         summary = raw_summary.strip() if isinstance(raw_summary, str) else ""
         details = raw_details.strip() if isinstance(raw_details, str) else ""
+        # Skip completely empty/dirty card dicts that carry neither title, summary, nor details.
+        if not raw_title and not summary and not details:
+            continue
+        title = raw_title or "Untitled"
         if not summary:
             summary = details or title
         if not details:
             details = summary or title
+        cleaned_entries.append((source_id, card, title, summary, details))
+
+    persisted_ids = {
+        source_id: new_ulid()
+        for source_id, *_ in cleaned_entries
+        if source_id
+    }
+
+    rows: list[dict[str, object]] = []
+    for ordinal, (source_id, card, title, summary, details) in enumerate(cleaned_entries):
+        raw_related = card.get("related_card_ids")
+        related = raw_related if isinstance(raw_related, list) else []
+        kind = normalize_knowledge_card_kind(card.get("kind"))
         tags = sanitize_knowledge_card_text_list(card.get("tags"), limit=4)
         keywords = sanitize_knowledge_card_text_list(card.get("keywords"), limit=8)
         rows.append(

@@ -25,9 +25,21 @@ const CARD_DETAILS_MARKDOWN_COMPONENTS = {
     <a
       {...props}
       target="_blank"
-      rel="noreferrer noopener"
+      rel="noopener noreferrer"
       className="break-all text-accent underline underline-offset-2 hover:opacity-80"
     />
+  ),
+  table: ({ node: _node, ...props }) => (
+    <div className="my-1.5 max-w-full overflow-x-auto rounded-lg border border-line/70">
+      <table {...props} className="w-full border-collapse text-left text-[12px]" />
+    </div>
+  ),
+  thead: ({ node: _node, ...props }) => <thead {...props} className="bg-soft/80 text-strong" />,
+  th: ({ node: _node, ...props }) => (
+    <th {...props} className="border-b border-line/70 px-2.5 py-1.5 font-semibold whitespace-nowrap" />
+  ),
+  td: ({ node: _node, ...props }) => (
+    <td {...props} className="border-b border-line/50 px-2.5 py-1.5 align-top" />
   ),
   pre: ({ node: _node, ...props }) => (
     <pre

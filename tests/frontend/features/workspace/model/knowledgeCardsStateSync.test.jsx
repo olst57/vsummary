@@ -131,6 +131,24 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
     dispatch({ type: "video_selected", seriesId: "s1", videoId: "v1" });
     await createActions({ state, dispatch, selectedVideo: { id: "v1" } }).onGenerateKnowledgeCards();
     expect(sseCount).toBe(2);
+
+    // Switching away to v2 and having v1 fail in background clears v1's tracked key while leaving v2 untouched.
+    dispatch({ type: "video_selected", seriesId: "s1", videoId: "v2" });
+    expect(state.knowledgeCardsGenerationByKey["video:s1/v1"]).toBeDefined();
+    const prevV2Error = state.error;
+    await listeners[1].cb({ status: "failed", stage: "failed", error: "后台失败" });
+    expect(state.knowledgeCardsGenerationByKey["video:s1/v1"]).toBeUndefined();
+    expect(state.knowledgeCardsGenerating).toBe(false);
+    expect(state.error).toBe(prevV2Error);
+
+    // Clearing an untracked out-of-scope video must keep strict state reference identity.
+    const beforeClearedUntracked = state;
+    const afterClearedUntracked = workspaceReducer(state, {
+      type: "knowledge_cards_generation_progress_cleared",
+      seriesId: "s1",
+      videoId: "v-untracked",
+    });
+    expect(afterClearedUntracked).toBe(beforeClearedUntracked);
   });
 
   it("recovers running generate_video_knowledge_cards job from workspaceActiveJobs and does not wipe generating state on knowledge_cards_cleared (BUG-03)", async () => {
@@ -541,7 +559,7 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
               kind: "concept",
               summary: "第一行摘要\n第二行摘要",
               details:
-                "包含 **加粗术语** 与 `inline_code`。\n\n- 要点一\n- [安全链接](https://example.com/very/long/path/segment)\n- [恶意链接](javascript:alert(1))\n\n<script>window.__xss=1</script>",
+                "包含 **加粗术语** 与 `inline_code`。\n\n- 要点一\n- [安全链接](https://example.com/very/long/path/segment)\n- [恶意链接](javascript:alert(1))\n\n| 列一 | 列二 | 列三 |\n| --- | --- | --- |\n| VeryLongCellValue1 | VeryLongCellValue2 | VeryLongCellValue3 |\n\n```python\nprint('long_code_block_line')\n```\n\n<script>window.__xss=1</script>",
               tags: ["VeryLongTagNameWithoutSpacesForOverflowProtection"],
               keywords: [],
               relatedCardIds: [],
@@ -572,7 +590,16 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
     expect(container.querySelector("script")).toBeNull();
     const safeLink = screen.getByRole("link", { name: "安全链接" });
     expect(safeLink.getAttribute("href")).toBe("https://example.com/very/long/path/segment");
+    expect(safeLink.getAttribute("target")).toBe("_blank");
+    expect(safeLink.getAttribute("rel")).toBe("noopener noreferrer");
     const links = Array.from(container.querySelectorAll("a"));
     expect(links.some((a) => (a.getAttribute("href") || "").toLowerCase().startsWith("javascript:"))).toBe(false);
+
+    // Code block <pre> and GFM <table> must have horizontal scroll protection inside overflow-hidden cards.
+    const pre = container.querySelector("pre");
+    expect(pre?.className).toContain("overflow-x-auto");
+    const table = container.querySelector("table");
+    expect(table).toBeTruthy();
+    expect(table?.parentElement?.className).toContain("overflow-x-auto");
   });
 });

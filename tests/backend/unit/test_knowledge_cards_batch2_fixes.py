@@ -128,6 +128,38 @@ def test_bug05_legacy_import_sanitizes_types_backfills_empty_and_preserves_exist
     assert _json_list(row["tags"]) == ["single-string-not-list - injected"]
     assert _json_list(row["keywords"]) == ["合法关键词 第二行"]
 
+    # Completely blank card dicts, non-dict entries, and dirty related_card_ids (null / non-list) are safely skipped/sanitized.
+    _, filtered_rows = _legacy_knowledge_card_rows(
+        {
+            "title": "脏数据混合",
+            "cards": [
+                None,
+                {"id": "blank-1", "title": "   ", "summary": "", "details": ""},
+                {
+                    "id": "valid-1",
+                    "title": "有效卡",
+                    "summary": "有效摘要",
+                    "details": "",
+                    "related_card_ids": None,
+                },
+                {
+                    "id": "valid-2",
+                    "title": "关联卡",
+                    "summary": "S2",
+                    "details": "D2",
+                    "related_card_ids": ["blank-1", "valid-1"],
+                },
+            ],
+        }
+    )
+    assert [r["ordinal"] for r in filtered_rows] == [0, 1]
+    assert json.loads(str(filtered_rows[0]["related"])) == []
+    assert json.loads(str(filtered_rows[1]["related"])) == [filtered_rows[0]["id"]]
+
+    # Null cards list produces empty rows without aborting migration.
+    _, null_cards_rows = _legacy_knowledge_card_rows({"title": "空集合", "cards": None})
+    assert null_cards_rows == []
+
     # Idempotency: when knowledge_card_sets already exists, _import_structured_artifacts must not overwrite or conflict.
     kc_dir = tmp_path / "workspace" / "s-old" / "v-old"
     kc_dir.mkdir(parents=True)
