@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useReducer } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { createWorkspaceChatActions } from "@workspace/workspace/model/workspaceChatActions";
 import { createWorkspaceContentActionFactory } from "@workspace/workspace/model/workspaceContentActions";
 import { createWorkspaceDataEffects } from "@workspace/workspace/model/useWorkspaceDataEffects";
 import { workspaceReducer } from "@workspace/workspace/model/workspaceReducer";
@@ -470,5 +471,108 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
     expect(parsed.cards[0].kind).toBe("concept");
     expect(parsed.cards[0].tags).toEqual(["单标签"]);
     expect(parsed.cards[0].keywords).toEqual(["有效词"]);
+  });
+
+  it("triggers tool_focus_requested('knowledge-cards') with unique nonce and consumes cleanly on Agent open_knowledge_cards (BUG-09)", async () => {
+    let state = {
+      ...createInitialWorkspaceState(),
+      selectedContextType: "video",
+      selectedSeriesId: "s1",
+      selectedVideoId: "v1",
+      chatScopeKey: "video|s1|v1",
+      chatBaseScopeKey: "video|s1|v1",
+      library: {
+        series: [{ id: "s1", title: "S1", videos: [{ id: "v1", title: "V1", processed: true }] }],
+      },
+    };
+    const dispatch = (action) => {
+      state = workspaceReducer(state, action);
+    };
+    const makeChat = (toolPayload) => createWorkspaceChatActions({
+      api: {
+        streamAgentChat: async (_sid, _msg, _ctx, onEvent) => {
+          await onEvent({
+            type: "tool_completed",
+            payload: toolPayload,
+          });
+          await onEvent({ type: "answer_completed", payload: { content: "done" } });
+        },
+        loadAgentContextUsage: async () => null,
+        clearAgentSession: async () => {},
+      },
+      state,
+      dispatch,
+      contentActions: {},
+      chatAbortControllerRef: { current: new Map() },
+      currentChatScopeKeyRef: { current: state.chatScopeKey },
+    });
+
+    // Error status must NOT trigger focus.
+    await makeChat({ tool_name: "open_knowledge_cards", status: "error", payload: { action: "open_knowledge_cards" } }).onSubmitChat("打开");
+    expect(state.toolFocusRequest).toBeNull();
+
+    // Success status dispatches focus request with unique nonce.
+    await makeChat({ tool_name: "open_knowledge_cards", status: "ok", payload: { action: "open_knowledge_cards" } }).onSubmitChat("打开知识卡片");
+    const firstReq = state.toolFocusRequest;
+    expect(firstReq?.toolId).toBe("knowledge-cards");
+    expect(typeof firstReq?.requestId).toBe("string");
+
+    dispatch({ type: "tool_focus_consumed", requestId: firstReq.requestId });
+    expect(state.toolFocusRequest).toBeNull();
+
+    await makeChat({ tool_name: "open_knowledge_cards", status: "ok", payload: { action: "open_knowledge_cards" } }).onSubmitChat("再次打开知识卡片");
+    const secondReq = state.toolFocusRequest;
+    expect(secondReq?.toolId).toBe("knowledge-cards");
+    expect(secondReq?.requestId).not.toBe(firstReq.requestId);
+  });
+
+  it("applies narrow-pane overflow protection and renders compact safe Markdown details without XSS (BUG-10)", () => {
+    const { container } = render(
+      <WorkspaceKnowledgeCardsView
+        tools={{ knowledgeCards: { available: true, generated: true, status: "ready" } }}
+        knowledgeCards={{
+          seriesId: "s1",
+          videoId: "v1",
+          title: "Demo",
+          cards: [
+            {
+              id: "c-md",
+              title: "VeryLongUnbreakableIdentifierForNarrowMosaicPaneCheck",
+              kind: "concept",
+              summary: "第一行摘要\n第二行摘要",
+              details:
+                "包含 **加粗术语** 与 `inline_code`。\n\n- 要点一\n- [安全链接](https://example.com/very/long/path/segment)\n- [恶意链接](javascript:alert(1))\n\n<script>window.__xss=1</script>",
+              tags: ["VeryLongTagNameWithoutSpacesForOverflowProtection"],
+              keywords: [],
+              relatedCardIds: [],
+            },
+          ],
+        }}
+        knowledgeCardsGenerating={false}
+        knowledgeCardsGenerationProgress={null}
+        knowledgeCardsFeedback={null}
+        knowledgeCardsLoading={false}
+        onGenerateKnowledgeCards={() => {}}
+        onClearKnowledgeCardsFeedback={() => {}}
+      />,
+    );
+
+    const article = container.querySelector("article");
+    expect(article?.className).toContain("min-w-0");
+    expect(article?.className).toContain("overflow-hidden");
+
+    const heading = container.querySelector("h3");
+    expect(heading?.className).toContain("break-words");
+
+    expect(container.querySelector("strong")?.textContent).toBe("加粗术语");
+    expect(container.querySelector("code")?.textContent).toBe("inline_code");
+    expect(container.querySelectorAll("li").length).toBe(3);
+
+    // Raw HTML <script> must NEVER be injected into the DOM, and javascript: links must be neutralized.
+    expect(container.querySelector("script")).toBeNull();
+    const safeLink = screen.getByRole("link", { name: "安全链接" });
+    expect(safeLink.getAttribute("href")).toBe("https://example.com/very/long/path/segment");
+    const links = Array.from(container.querySelectorAll("a"));
+    expect(links.some((a) => (a.getAttribute("href") || "").toLowerCase().startsWith("javascript:"))).toBe(false);
   });
 });

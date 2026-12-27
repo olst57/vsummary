@@ -377,6 +377,7 @@ export function createWorkspaceChatActions({
 
     const isOpenMindmap = payload.action === "open_mindmap" || toolName === "open_mindmap";
     const isGenerateMindmap = payload.action === "generate_mindmap" || toolName === "generate_mindmap";
+    const isOpenKnowledgeCards = payload.action === "open_knowledge_cards" || toolName === "open_knowledge_cards";
 
     if (toolStatus === "ok" && (isOpenMindmap || isGenerateMindmap)) {
       nextToolFocusNonce += 1;
@@ -393,6 +394,15 @@ export function createWorkspaceChatActions({
           void contentActions.onGenerateMindmap?.();
         }
       }
+    }
+
+    if (toolStatus === "ok" && !isSeriesScope && isOpenKnowledgeCards) {
+      nextToolFocusNonce += 1;
+      dispatch({
+        type: "tool_focus_requested",
+        toolId: "knowledge-cards",
+        requestId: `${Date.now()}-${nextToolFocusNonce}-knowledge-cards`,
+      });
     }
 
   }

@@ -32,7 +32,7 @@ def execute_open_knowledge_cards(call: OpenKnowledgeCardsCall, context: AgentCon
     return ToolExecutionResult(
         tool_name=ToolName.OPEN_KNOWLEDGE_CARDS,
         status="ok",
-        payload={},
+        payload={"action": "open_knowledge_cards"},
     )
 
 

@@ -113,6 +113,7 @@ def _default_action_response(action_name: str) -> str:
     mapping = {
         "open_overview": "我已经帮你打开概况工具。",
         "open_mindmap": "我已经帮你打开思维导图工具。",
+        "open_knowledge_cards": "我已经帮你打开知识卡片工具。",
         "open_notes": "我已经帮你打开笔记工具。",
         "open_video": "我已经帮你打开视频工具。",
         "generate_overview": "我已经开始帮你生成概况。",

@@ -1,9 +1,56 @@
 import { BrainCircuit, RefreshCw } from "lucide-react";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 import { CopyToClipboardButton } from "../shared/CopyToClipboardButton";
 import { WorkspaceFeedbackBanner } from "../shared/WorkspaceFeedbackBanner";
 import { WorkspaceStateBlock } from "../shared/WorkspaceStateBlock";
 import { WorkspaceGenerationStatus } from "../shared/WorkspaceGenerationStatus";
+
+const CARD_DETAILS_REMARK_PLUGINS = [remarkGfm];
+const CARD_DETAILS_MARKDOWN_COMPONENTS = {
+  p: ({ node: _node, ...props }) => <p {...props} className="my-1 break-words first:mt-0 last:mb-0" />,
+  ul: ({ node: _node, ...props }) => <ul {...props} className="my-1 list-disc space-y-0.5 pl-4 break-words" />,
+  ol: ({ node: _node, ...props }) => <ol {...props} className="my-1 list-decimal space-y-0.5 pl-4 break-words" />,
+  li: ({ node: _node, ...props }) => <li {...props} className="break-words" />,
+  strong: ({ node: _node, ...props }) => <strong {...props} className="font-semibold text-strong" />,
+  blockquote: ({ node: _node, ...props }) => (
+    <blockquote {...props} className="my-1.5 border-l-2 border-accent/40 pl-2.5 text-subtle break-words" />
+  ),
+  h1: ({ node: _node, ...props }) => <h4 {...props} className="my-1 text-[13px] font-semibold text-strong break-words" />,
+  h2: ({ node: _node, ...props }) => <h4 {...props} className="my-1 text-[13px] font-semibold text-strong break-words" />,
+  h3: ({ node: _node, ...props }) => <h4 {...props} className="my-1 text-[13px] font-semibold text-strong break-words" />,
+  h4: ({ node: _node, ...props }) => <h4 {...props} className="my-1 text-[13px] font-semibold text-strong break-words" />,
+  a: ({ node: _node, ...props }) => (
+    <a
+      {...props}
+      target="_blank"
+      rel="noreferrer noopener"
+      className="break-all text-accent underline underline-offset-2 hover:opacity-80"
+    />
+  ),
+  pre: ({ node: _node, ...props }) => (
+    <pre
+      {...props}
+      className="my-1.5 max-w-full overflow-x-auto rounded-lg border border-line/70 bg-soft/80 p-2 font-mono text-[12px] leading-relaxed"
+    />
+  ),
+  code: ({ node: _node, className, children, ...props }) => {
+    const isBlock = Boolean(className) || String(children ?? "").includes("\n");
+    if (isBlock) {
+      return (
+        <code {...props} className={className ? `${className} font-mono text-[12px]` : "font-mono text-[12px]"}>
+          {children}
+        </code>
+      );
+    }
+    return (
+      <code {...props} className="break-all rounded bg-soft px-1 py-0.5 font-mono text-[12px] text-strong">
+        {children}
+      </code>
+    );
+  },
+};
 
 function flattenMarkdownSingleLine(value) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
@@ -194,35 +241,43 @@ export function WorkspaceKnowledgeCardsView({
           重新生成知识卡片
         </button>
       </div>
-      <div data-testid="knowledge-cards-list" className="flex flex-col gap-2.5">
+      <div data-testid="knowledge-cards-list" className="flex min-w-0 flex-col gap-2.5">
         {knowledgeCards.cards.map((card) => (
           <article
             key={card.id}
-            className="workspace-elevated-panel w-full rounded-2xl border px-4 py-3 transition-colors hover:border-line-strong"
+            className="workspace-elevated-panel w-full min-w-0 overflow-hidden rounded-2xl border px-4 py-3 transition-colors hover:border-line-strong"
           >
-            <div className="flex items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-center justify-between gap-2.5">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                 {card.kind ? (
                   <span className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">
                     {card.kind}
                   </span>
                 ) : null}
-                <h3 className="min-w-0 text-sm font-bold leading-snug text-strong">{card.title}</h3>
+                <h3 className="min-w-0 break-words text-sm font-bold leading-snug text-strong">{card.title}</h3>
               </div>
               <CopyToClipboardButton text={buildCardMarkdown(card)} iconSize={12} className="shrink-0" />
             </div>
             {card.summary ? (
-              <p className="mt-1.5 text-[13px] leading-relaxed text-subtle">{card.summary}</p>
+              <p className="mt-1.5 whitespace-pre-line break-words text-[13px] leading-relaxed text-subtle">{card.summary}</p>
             ) : null}
             {card.details ? (
-              <p className="mt-1 text-[13px] leading-relaxed text-body">{card.details}</p>
+              <div className="mt-1 min-w-0 max-w-full break-words text-[13px] leading-relaxed text-body">
+                <ReactMarkdown
+                  urlTransform={defaultUrlTransform}
+                  remarkPlugins={CARD_DETAILS_REMARK_PLUGINS}
+                  components={CARD_DETAILS_MARKDOWN_COMPONENTS}
+                >
+                  {card.details}
+                </ReactMarkdown>
+              </div>
             ) : null}
             {card.tags?.length ? (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {card.tags.map((tag) => (
                   <span
                     key={`${card.id}-${tag}`}
-                    className="rounded-full border border-line/70 bg-soft/80 px-2 py-0.5 text-[11px] font-medium text-subtle"
+                    className="max-w-full break-words rounded-full border border-line/70 bg-soft/80 px-2 py-0.5 text-[11px] font-medium text-subtle"
                   >
                     {tag}
                   </span>
