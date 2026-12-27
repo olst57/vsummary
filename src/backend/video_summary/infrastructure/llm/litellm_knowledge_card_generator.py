@@ -21,6 +21,12 @@ from backend.shared.llm.usage import LlmUsageCategory, LlmUsageRecorder
 from backend.video_summary.infrastructure.video_summary_runtime import build_litellm_completion_gateway
 from backend.video_summary.infrastructure.config.settings import ensure_settings_file
 from backend.video_summary.infrastructure.llm.prompts import KNOWLEDGE_CARD_PROMPT_TEMPLATE
+from backend.video_summary.library.knowledge_card_normalization import (
+    KNOWLEDGE_CARD_TITLE_MAX_LENGTH,
+    flatten_single_line,
+    normalize_knowledge_card_kind,
+    sanitize_knowledge_card_text_list,
+)
 from backend.video_summary.library.models import KnowledgeCardDTO
 
 
@@ -167,8 +173,8 @@ class LiteLLMKnowledgeCardGenerator:
         cards = _disambiguate_card_ids([
             KnowledgeCardDTO(
                 id=card.id.strip(),
-                title=card.title.strip(),
-                kind=card.kind.strip(),
+                title=flatten_single_line(card.title, max_length=KNOWLEDGE_CARD_TITLE_MAX_LENGTH),
+                kind=normalize_knowledge_card_kind(card.kind),
                 summary=card.summary.strip(),
                 details=card.details.strip(),
                 tags=_dedupe_texts(card.tags, limit=4),
@@ -362,24 +368,8 @@ def _is_valid_card(card: KnowledgeCardPayload) -> bool:
 
 
 def _dedupe_texts(values: list[str], *, limit: int) -> list[str]:
-    """对一组字符串去空白、去重并按上限截断。
-
-    Args:
-        values: 原始字符串列表（可能含空串、重复或多余元素）。
-        limit: 最多保留多少条。
-
-    Returns:
-        清洗后的字符串列表，顺序保持输入首次出现的位置。
-    """
-    result: list[str] = []
-    for value in values:
-        normalized = value.strip()
-        if not normalized or normalized in result:
-            continue
-        result.append(normalized)
-        if len(result) >= limit:
-            break
-    return result
+    """对一组字符串压平换行、去空白、去重并按上限截断。"""
+    return sanitize_knowledge_card_text_list(values, limit=limit)
 
 
 def _disambiguate_card_ids(cards: list[KnowledgeCardDTO]) -> list[KnowledgeCardDTO]:

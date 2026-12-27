@@ -90,19 +90,34 @@ function asChapterCard(value, label) {
   };
 }
 
+function asSafeStringList(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .filter((item) => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 function asKnowledgeCard(value, label) {
   const record = asRecord(value, label);
+  const title = asString(record.title, `${label}.title`);
+  const summary = asOptionalString(record.summary);
+  const details = asOptionalString(record.details);
   return {
     id: asString(record.id, `${label}.id`),
-    title: asString(record.title, `${label}.title`),
-    kind: asString(record.kind, `${label}.kind`),
-    summary: asString(record.summary, `${label}.summary`),
-    details: asString(record.details, `${label}.details`),
-    tags: Array.isArray(record.tags) ? asStringList(record.tags, `${label}.tags`) : [],
-    keywords: Array.isArray(record.keywords) ? asStringList(record.keywords, `${label}.keywords`) : [],
-    relatedCardIds: Array.isArray(record.related_card_ids)
-      ? asStringList(record.related_card_ids, `${label}.related_card_ids`)
-      : [],
+    title,
+    kind: asOptionalString(record.kind) || "concept",
+    summary,
+    details,
+    tags: asSafeStringList(record.tags),
+    keywords: asSafeStringList(record.keywords),
+    relatedCardIds: asSafeStringList(record.related_card_ids),
   };
 }
 

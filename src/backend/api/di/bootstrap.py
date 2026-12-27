@@ -11,6 +11,7 @@ import httpx
 
 from backend.core.context import WorkspaceContext, WorkspaceContextProvider, WorkspaceServicesProvider
 from backend.core.capabilities import CapabilitySet
+from backend.core.errors import UserVisibleError
 from backend.core.ids import new_ulid
 from backend.core.quota import QuotaGuard, UsageMeter
 from backend.core.preferences import UserPreferenceStore, current_preferences
@@ -377,7 +378,7 @@ def build_workspace_services(
             saved_visual_paths=workspace.get_saved_visual_paths,
         ).arun(str(claim.request_payload["series_id"]), claim.resource_id)
         if cards is None:
-            raise LookupError("Summary does not exist; cannot generate knowledge cards.")
+            raise UserVisibleError("summary_required", "请先生成该视频的 AI 概括。")
 
     async def run_video_ai_summary_job(claim, reporter, cancellation=None) -> None:
         raw_template = claim.request_payload.get("template")

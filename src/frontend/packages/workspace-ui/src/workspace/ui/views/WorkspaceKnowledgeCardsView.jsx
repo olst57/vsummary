@@ -5,22 +5,27 @@ import { WorkspaceFeedbackBanner } from "../shared/WorkspaceFeedbackBanner";
 import { WorkspaceStateBlock } from "../shared/WorkspaceStateBlock";
 import { WorkspaceGenerationStatus } from "../shared/WorkspaceGenerationStatus";
 
+function flattenMarkdownSingleLine(value) {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
 export function buildCardMarkdown(card) {
   const lines = [];
 
-  lines.push(`## ${card?.title ?? ""}`);
+  lines.push(`## ${flattenMarkdownSingleLine(card?.title)}`);
   lines.push("");
 
   const meta = [];
-  if (card?.kind) {
-    meta.push(`- 类型：${card.kind}`);
+  const kind = flattenMarkdownSingleLine(card?.kind);
+  if (kind) {
+    meta.push(`- 类型：${kind}`);
   }
   if (Array.isArray(card?.tags) && card.tags.length) {
-    const validTags = card.tags.filter((t) => typeof t === "string");
+    const validTags = card.tags.map((t) => flattenMarkdownSingleLine(t)).filter(Boolean);
     if (validTags.length) meta.push(`- 标签：${validTags.join("、")}`);
   }
   if (Array.isArray(card?.keywords) && card.keywords.length) {
-    const validKeywords = card.keywords.filter((k) => typeof k === "string");
+    const validKeywords = card.keywords.map((k) => flattenMarkdownSingleLine(k)).filter(Boolean);
     if (validKeywords.length) meta.push(`- 关键词：${validKeywords.join("、")}`);
   }
   if (meta.length) {
@@ -28,15 +33,15 @@ export function buildCardMarkdown(card) {
     lines.push("");
   }
 
-  if (card?.summary) {
+  if (typeof card?.summary === "string" && card.summary.trim()) {
     lines.push("### 摘要");
-    lines.push(card.summary);
+    lines.push(card.summary.trim());
     lines.push("");
   }
 
-  if (card?.details) {
+  if (typeof card?.details === "string" && card.details.trim()) {
     lines.push("### 详情");
-    lines.push(card.details);
+    lines.push(card.details.trim());
   }
 
   while (lines.length && lines[lines.length - 1] === "") {

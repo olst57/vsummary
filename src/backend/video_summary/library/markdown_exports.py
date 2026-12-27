@@ -9,6 +9,11 @@ from __future__ import annotations
 from typing import Any
 import re
 
+from backend.video_summary.library.knowledge_card_normalization import (
+    flatten_single_line,
+    normalize_knowledge_card_kind,
+    sanitize_knowledge_card_text_list,
+)
 from backend.video_summary.library.note_images import readable_note_content
 from backend.video_summary.generation.prompts import format_timestamp
 
@@ -164,7 +169,7 @@ def render_knowledge_cards_markdown(payload: dict[str, Any]) -> str:
     Raises:
         ValueError: 必填字段缺失或类型不匹配时抛出。
     """
-    title = _require_text(payload.get("title"), "title")
+    title = flatten_single_line(_require_text(payload.get("title"), "title"))
     cards = _require_list(payload.get("cards"), "cards")
 
     labels = _LABELS[_content_language([
@@ -331,12 +336,15 @@ def _render_knowledge_card(card: dict[str, Any], index: int, labels: dict[str, s
     Raises:
         ValueError: 必填字段缺失或类型不匹配时抛出。
     """
-    title = _require_text(card.get("title"), f"cards[{index}].title")
-    kind = _require_text(card.get("kind"), f"cards[{index}].kind")
-    summary = _require_text(card.get("summary"), f"cards[{index}].summary")
-    details = _require_text(card.get("details"), f"cards[{index}].details")
-    tags = _require_text_list(card.get("tags"), f"cards[{index}].tags")
-    keywords = _require_text_list(card.get("keywords"), f"cards[{index}].keywords")
+    title = flatten_single_line(_require_text(card.get("title"), f"cards[{index}].title"))
+    raw_kind = card.get("kind")
+    kind = flatten_single_line(raw_kind) if isinstance(raw_kind, str) and raw_kind.strip() else normalize_knowledge_card_kind(raw_kind)
+    raw_summary = card.get("summary")
+    summary = raw_summary.strip() if isinstance(raw_summary, str) else ""
+    raw_details = card.get("details")
+    details = raw_details.strip() if isinstance(raw_details, str) else ""
+    tags = sanitize_knowledge_card_text_list(card.get("tags"))
+    keywords = sanitize_knowledge_card_text_list(card.get("keywords"))
 
     colon = "：" if labels is _LABELS["zh"] else ": "
     separator = labels["list_sep"]
@@ -345,7 +353,11 @@ def _render_knowledge_card(card: dict[str, Any], index: int, labels: dict[str, s
         lines.append(f"- {labels['tags']}{colon}{separator.join(tags)}")
     if keywords:
         lines.append(f"- {labels['keywords']}{colon}{separator.join(keywords)}")
-    lines.extend(["", f"### {labels['summary']}", summary, "", f"### {labels['details']}", details, ""])
+    lines.append("")
+    if summary:
+        lines.extend([f"### {labels['summary']}", summary, ""])
+    if details:
+        lines.extend([f"### {labels['details']}", details, ""])
     return lines
 
 

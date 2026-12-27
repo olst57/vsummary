@@ -1547,7 +1547,8 @@ class SqlVideoWorkspace:
     def get_video_knowledge_cards(self, series_id: str, video_id: str) -> VideoKnowledgeCardsDTO | None:
         with self._sessions() as session:
             title = session.execute(text("""SELECT v.title FROM videos v JOIN series s ON s.id=v.series_id
-                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
+                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
             if title is None:
                 return None
             rows = session.execute(text("SELECT id,title,kind,summary,details,tags,keywords,related_card_ids FROM knowledge_cards WHERE video_id=:video ORDER BY ordinal"), {"video": video_id}).mappings().all()
@@ -1556,7 +1557,8 @@ class SqlVideoWorkspace:
     def get_video_notes(self, series_id: str, video_id: str) -> VideoNotesDTO | None:
         with self._sessions() as session:
             title = session.execute(text("""SELECT v.title FROM videos v JOIN series s ON s.id=v.series_id
-                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
+                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
             if title is None:
                 return None
             rows = session.execute(text("SELECT id,title,content,source,created_at,updated_at FROM notes WHERE video_id=:video AND deleted_at IS NULL AND source='manual' ORDER BY updated_at DESC"), {"video": video_id}).mappings().all()
@@ -1660,15 +1662,26 @@ class SqlVideoWorkspace:
     def save_video_knowledge_cards(self, series_id: str, video_id: str, *, title: str, cards: list[KnowledgeCardDTO]) -> None:
         if self.get_video_title(series_id, video_id) is None:
             raise ValueError("Video does not exist.")
+        from backend.video_summary.library.knowledge_card_normalization import (
+            KNOWLEDGE_CARD_TITLE_MAX_LENGTH,
+            flatten_single_line,
+            normalize_knowledge_card_kind,
+            sanitize_knowledge_card_text_list,
+        )
+        safe_set_title = flatten_single_line(title, max_length=KNOWLEDGE_CARD_TITLE_MAX_LENGTH) or "Untitled"
         persisted_ids = _persisted_card_ids(cards)
         with self._sessions.begin() as session:
             require_execution_lease(session, self._workspace_id)
             version = session.execute(text("SELECT content_version FROM videos WHERE id=:video FOR UPDATE"), {"video": video_id}).scalar_one()
             session.execute(text("DELETE FROM knowledge_cards WHERE video_id=:video"), {"video": video_id})
             session.execute(text("DELETE FROM knowledge_card_sets WHERE video_id=:video"), {"video": video_id})
-            session.execute(text("INSERT INTO knowledge_card_sets (video_id,content_version,title,status,created_at,updated_at) VALUES (:video,:version,:title,'ready',NOW(),NOW())"), {"video": video_id, "version": version, "title": title})
+            session.execute(text("INSERT INTO knowledge_card_sets (video_id,content_version,title,status,created_at,updated_at) VALUES (:video,:version,:title,'ready',NOW(),NOW())"), {"video": video_id, "version": version, "title": safe_set_title})
             for ordinal, card in enumerate(cards):
-                session.execute(text("INSERT INTO knowledge_cards (id,video_id,ordinal,title,kind,summary,details,tags,keywords,related_card_ids) VALUES (:id,:video,:ordinal,:title,:kind,:summary,:details,CAST(:tags AS JSON),CAST(:keywords AS JSON),CAST(:related AS JSON))"), {"id": persisted_ids[card.id], "video": video_id, "ordinal": ordinal, "title": card.title, "kind": card.kind, "summary": card.summary, "details": card.details, "tags": __import__('json').dumps(card.tags), "keywords": __import__('json').dumps(card.keywords), "related": __import__('json').dumps([persisted_ids[related_id] for related_id in card.related_card_ids if related_id in persisted_ids])})
+                safe_title = flatten_single_line(card.title, max_length=KNOWLEDGE_CARD_TITLE_MAX_LENGTH) or "Untitled"
+                safe_kind = normalize_knowledge_card_kind(card.kind)
+                safe_tags = sanitize_knowledge_card_text_list(card.tags)
+                safe_keywords = sanitize_knowledge_card_text_list(card.keywords)
+                session.execute(text("INSERT INTO knowledge_cards (id,video_id,ordinal,title,kind,summary,details,tags,keywords,related_card_ids) VALUES (:id,:video,:ordinal,:title,:kind,:summary,:details,CAST(:tags AS JSON),CAST(:keywords AS JSON),CAST(:related AS JSON))"), {"id": persisted_ids[card.id], "video": video_id, "ordinal": ordinal, "title": safe_title, "kind": safe_kind, "summary": card.summary, "details": card.details, "tags": __import__('json').dumps(safe_tags), "keywords": __import__('json').dumps(safe_keywords), "related": __import__('json').dumps([persisted_ids[related_id] for related_id in card.related_card_ids if related_id in persisted_ids])})
             _enqueue_outbox_event(
                 session,
                 workspace_id=self._workspace_id,

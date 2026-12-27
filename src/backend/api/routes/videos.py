@@ -358,11 +358,41 @@ def generate_video_knowledge_cards(
         VideoKnowledgeCardsResponse，含生成的知识卡列表。
 
     Raises:
-        HTTPException(400): 输入参数或配置无效。
-        HTTPException(404): 总结未生成。
+        HTTPException(400): 输入参数或配置无效，或视频概括未生成/缺少有效内容。
+        HTTPException(404): 视频不存在。
         HTTPException(503): LLM 调用失败。
     """
     _ensure_video_exists(container, series_id, video_id)
+    summary = container.get_video_summary.run(series_id, video_id)
+    if summary is None:
+        raise HTTPException(status_code=400, detail="请先生成该视频的 AI 概括。")
+    from backend.video_summary.library.usecases.knowledge_cards import has_knowledge_cards_source_content
+
+    if not has_knowledge_cards_source_content(summary.summary):
+        transcript_text = ""
+        transcript_uc = getattr(container, "get_video_transcript", None)
+        if transcript_uc is not None and callable(getattr(transcript_uc, "run", None)):
+            transcript = transcript_uc.run(series_id, video_id)
+            segments = getattr(transcript, "segments", None) if transcript is not None else None
+            if isinstance(segments, (list, tuple)):
+                transcript_text = "\n".join(
+                    seg.text.strip()
+                    for seg in segments
+                    if isinstance(getattr(seg, "text", None), str) and seg.text.strip()
+                )
+        ai_summary_text = ""
+        ai_summary_uc = getattr(container, "get_video_ai_summary", None)
+        if ai_summary_uc is not None and callable(getattr(ai_summary_uc, "run", None)):
+            ai_summary = ai_summary_uc.run(series_id, video_id)
+            raw_content = getattr(ai_summary, "content", None) if ai_summary is not None else None
+            if isinstance(raw_content, str):
+                ai_summary_text = raw_content.strip()
+        if not has_knowledge_cards_source_content(
+            summary.summary,
+            transcript_text=transcript_text,
+            ai_summary_text=ai_summary_text,
+        ):
+            raise HTTPException(status_code=400, detail="请先生成该视频的 AI 概括。")
     try:
         submitted = job_repository.submit(
             workspace_id=container.workspace_id,

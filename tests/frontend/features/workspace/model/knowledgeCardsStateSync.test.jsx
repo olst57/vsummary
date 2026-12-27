@@ -7,7 +7,8 @@ import { createWorkspaceDataEffects } from "@workspace/workspace/model/useWorksp
 import { workspaceReducer } from "@workspace/workspace/model/workspaceReducer";
 import { createInitialWorkspaceState } from "@workspace/workspace/model/workspaceState";
 import { buildWorkspaceToolExportActions } from "@workspace/workspace/ui/workspaceToolExports";
-import { WorkspaceKnowledgeCardsView } from "@workspace/workspace/ui/views/WorkspaceKnowledgeCardsView";
+import { toWorkspaceKnowledgeCards } from "@workspace/workspace/model/workspaceViewModel";
+import { WorkspaceKnowledgeCardsView, buildCardMarkdown } from "@workspace/workspace/ui/views/WorkspaceKnowledgeCardsView";
 
 function createApiStub(overrides = {}) {
   return {
@@ -431,5 +432,43 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
     );
     expect(screen.getByText("载入知识卡片")).toBeTruthy();
     expect(screen.queryByText("需要先生成 AI 概括")).toBeNull();
+  });
+
+  it("flattens single-line newlines in buildCardMarkdown and tolerates legacy empty summary/details in toWorkspaceKnowledgeCards (BUG-05 / BUG-06)", () => {
+    const md = buildCardMarkdown({
+      title: "主标题\n## 伪造标题",
+      kind: "concept\n- 注入",
+      tags: ["标签1\n- 注入"],
+      keywords: ["关键词1\n第二行"],
+      summary: "摘要内容",
+      details: "第一段\n\n- 列表项",
+    });
+    expect(md).toContain("## 主标题 ## 伪造标题");
+    expect(md).toContain("- 类型：concept - 注入");
+    expect(md).toContain("- 标签：标签1 - 注入");
+    expect(md).toContain("- 关键词：关键词1 第二行");
+    expect(md).toContain("第一段\n\n- 列表项");
+
+    const parsed = toWorkspaceKnowledgeCards({
+      series_id: "s1",
+      video_id: "v1",
+      title: "旧视频",
+      cards: [
+        {
+          id: "c-legacy",
+          title: "旧卡片",
+          kind: "",
+          summary: "",
+          details: "",
+          tags: "单标签",
+          keywords: [123, null, "有效词"],
+          related_card_ids: null,
+        },
+      ],
+    });
+    expect(parsed.cards).toHaveLength(1);
+    expect(parsed.cards[0].kind).toBe("concept");
+    expect(parsed.cards[0].tags).toEqual(["单标签"]);
+    expect(parsed.cards[0].keywords).toEqual(["有效词"]);
   });
 });

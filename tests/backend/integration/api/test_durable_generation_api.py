@@ -98,7 +98,7 @@ def test_submission_and_duplicate_request_persist_one_job(generation_client, mys
 
     client, workspace_id, series_id, video_id = generation_client
     is_series = target == "series-mindmap"
-    if target in ("mindmap", "series-mindmap"):
+    if target in ("knowledge-cards", "mindmap", "series-mindmap"):
         with mysql_sessions.begin() as session:
             session.add(
                 Summary(
@@ -107,7 +107,11 @@ def test_submission_and_duplicate_request_persist_one_job(generation_client, mys
                     title="Lecture",
                     markdown="# Lecture",
                     content_format_version=1,
-                    payload={"title": "Lecture", "chapters": []},
+                    payload={
+                        "title": "Lecture",
+                        "one_sentence_summary": "Lecture overview.",
+                        "chapters": [{"title": "Intro", "summary": "Key topic"}],
+                    },
                 )
             )
     url = f"/api/series/{series_id}/mindmap/generate" if is_series else f"/api/videos/{series_id}/{video_id}/{target}/generate"

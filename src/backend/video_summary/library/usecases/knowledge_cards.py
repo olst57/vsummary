@@ -94,7 +94,11 @@ class GenerateVideoKnowledgeCards:
 
         transcript_text = _read_transcript_text(self._workspace, series_id, video_id)
         ai_summary_text = _read_ai_summary_text(self._workspace, series_id, video_id)
-        if not _has_summary_substance(summary.summary) and not transcript_text and not ai_summary_text:
+        if not has_knowledge_cards_source_content(
+            summary.summary,
+            transcript_text=transcript_text,
+            ai_summary_text=ai_summary_text,
+        ):
             return None
 
         visual_reader = getattr(self._workspace, "get_video_ai_summary_visual_evidence", None)
@@ -126,6 +130,20 @@ class GenerateVideoKnowledgeCards:
         if self._index_refresher is not None:
             self._index_refresher.upsert_video(series_id, video_id)
         return self._workspace.get_video_knowledge_cards(series_id, video_id)
+
+
+def has_knowledge_cards_source_content(
+    summary_data: object,
+    *,
+    transcript_text: str = "",
+    ai_summary_text: str = "",
+) -> bool:
+    """判断知识卡片生成是否具备足够的内容依据（实质概况、转写或 AI 概括三者之一）。"""
+    return bool(
+        _has_summary_substance(summary_data)
+        or (isinstance(transcript_text, str) and transcript_text.strip())
+        or (isinstance(ai_summary_text, str) and ai_summary_text.strip())
+    )
 
 
 def _has_summary_substance(summary_data: object) -> bool:

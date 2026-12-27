@@ -19,6 +19,12 @@ from backend.core.preferences import normalize_ai_summary_template
 from backend.video_summary.infrastructure.persistence.models import Artifact, ExternalMediaReference, LegacyImportItem, MediaObject
 from backend.video_summary.infrastructure.persistence.sql_rag_source import SqlRagSourceRepository
 from backend.video_summary.library.constants import AUDIO_SUFFIXES, MEDIA_STORAGE_MODES, MEDIA_SUFFIXES, PLAYGROUND_SERIES_ID
+from backend.video_summary.library.knowledge_card_normalization import (
+    KNOWLEDGE_CARD_TITLE_MAX_LENGTH,
+    flatten_single_line,
+    normalize_knowledge_card_kind,
+    sanitize_knowledge_card_text_list,
+)
 
 
 LEGACY_IMPORT_FORMAT_VERSION = 6
@@ -563,10 +569,20 @@ class LegacyWorkspaceImporter:
                         if isinstance(note, dict):
                             session.execute(__import__("sqlalchemy").text("INSERT INTO notes (id, video_id, title, content, source, row_version, created_at, updated_at) VALUES (:id,:video,:title,:content,:source,1,NOW(),NOW())"), {"id": new_ulid(), "video": video_id, "title": str(note.get("title") or "Untitled"), "content": str(note.get("content") or ""), "source": str(note.get("source") or "manual")})
                 elif target == "knowledge_cards":
-                    title, cards = _legacy_knowledge_card_rows(payload)
-                    session.execute(__import__("sqlalchemy").text("INSERT INTO knowledge_card_sets (video_id, content_version, title, status, created_at, updated_at) VALUES (:video,1,:title,'ready',NOW(),NOW())"), {"video": video_id, "title": title})
-                    for card in cards:
-                        session.execute(__import__("sqlalchemy").text("INSERT INTO knowledge_cards (id,video_id,ordinal,title,kind,summary,details,tags,keywords,related_card_ids) VALUES (:id,:video,:ordinal,:title,:kind,:summary,:details,CAST(:tags AS JSON),CAST(:keywords AS JSON),CAST(:related AS JSON))"), {"video": video_id, **card})
+                    existing_set = session.execute(
+                        __import__("sqlalchemy").text("SELECT video_id FROM knowledge_card_sets WHERE video_id=:video"),
+                        {"video": video_id},
+                    ).scalar()
+                    existing_card = session.execute(
+                        __import__("sqlalchemy").text("SELECT 1 FROM knowledge_cards WHERE video_id=:video LIMIT 1"),
+                        {"video": video_id},
+                    ).scalar()
+                    if existing_set is None and existing_card is None:
+                        title, cards = _legacy_knowledge_card_rows(payload)
+                        if cards:
+                            session.execute(__import__("sqlalchemy").text("INSERT INTO knowledge_card_sets (video_id, content_version, title, status, created_at, updated_at) VALUES (:video,1,:title,'ready',NOW(),NOW())"), {"video": video_id, "title": title})
+                            for card in cards:
+                                session.execute(__import__("sqlalchemy").text("INSERT INTO knowledge_cards (id,video_id,ordinal,title,kind,summary,details,tags,keywords,related_card_ids) VALUES (:id,:video,:ordinal,:title,:kind,:summary,:details,CAST(:tags AS JSON),CAST(:keywords AS JSON),CAST(:related AS JSON))"), {"video": video_id, **card})
                 elif target == "mindmaps":
                     session.execute(__import__("sqlalchemy").text("INSERT INTO mindmaps (id,video_id,content_version,title,payload,row_version,created_at,updated_at) VALUES (:id,:video,1,:title,CAST(:payload AS JSON),1,NOW(),NOW())"), {"id": new_ulid(), "video": video_id, "title": legacy_video_id, "payload": json.dumps(payload, ensure_ascii=False)})
                 elif target == "ai_summaries":
@@ -748,22 +764,35 @@ def _legacy_knowledge_card_rows(payload: object) -> tuple[str, list[dict[str, ob
         related = card.get("related_card_ids", [])
         if not isinstance(related, list):
             raise ValueError("legacy related_card_ids must be a list")
+        title = flatten_single_line(card.get("title"), max_length=KNOWLEDGE_CARD_TITLE_MAX_LENGTH) or "Untitled"
+        kind = normalize_knowledge_card_kind(card.get("kind"))
+        raw_summary = card.get("summary")
+        raw_details = card.get("details")
+        summary = raw_summary.strip() if isinstance(raw_summary, str) else ""
+        details = raw_details.strip() if isinstance(raw_details, str) else ""
+        if not summary:
+            summary = details or title
+        if not details:
+            details = summary or title
+        tags = sanitize_knowledge_card_text_list(card.get("tags"), limit=4)
+        keywords = sanitize_knowledge_card_text_list(card.get("keywords"), limit=8)
         rows.append(
             {
                 "id": persisted_ids[source_id] if source_id else new_ulid(),
                 "ordinal": ordinal,
-                "title": str(card.get("title") or "Untitled"),
-                "kind": str(card.get("kind") or "concept"),
-                "summary": str(card.get("summary") or ""),
-                "details": str(card.get("details") or ""),
-                "tags": json.dumps(card.get("tags") or []),
-                "keywords": json.dumps(card.get("keywords") or []),
+                "title": title,
+                "kind": kind,
+                "summary": summary,
+                "details": details,
+                "tags": json.dumps(tags, ensure_ascii=False),
+                "keywords": json.dumps(keywords, ensure_ascii=False),
                 "related": json.dumps(
                     [persisted_ids[related_id] for related_id in related if isinstance(related_id, str) and related_id in persisted_ids]
                 ),
             }
         )
-    return str(payload.get("title") or ""), rows
+    set_title = flatten_single_line(payload.get("title"), max_length=KNOWLEDGE_CARD_TITLE_MAX_LENGTH)
+    return set_title, rows
 
 
 def _latest_agent_note_as_ai_summary(payload: object) -> dict[str, str] | None:
