@@ -1587,6 +1587,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
               onChangeProcessingMode={host.features?.sourceRegeneration === false ? null : actions.changeProcessingMode}
               allowSourceRegeneration={host.features?.sourceRegeneration !== false}
               summaryStyleInFooter={host.features?.summaryStyleAtConfirmation !== true}
+              defaultAiSummaryTemplate={ui?.aiSummaryTemplate}
               onRelinkVideo={actions.relinkVideo}
               onGenerateSeries={actions.generateSeries}
               onGenerateSelectedVideos={(videoIds) => actions.generateSeries?.({ videoIds })}

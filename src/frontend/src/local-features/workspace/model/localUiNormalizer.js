@@ -1,3 +1,7 @@
+import { AI_SUMMARY_TEMPLATES } from "@alpha03123/vsummary-workspace-ui";
+
+const VALID_AI_SUMMARY_TEMPLATE_IDS = new Set(AI_SUMMARY_TEMPLATES.map((item) => item.id));
+
 const validLlmProviders = new Set([
   "ai21",
   "ai21_chat",
@@ -198,6 +202,9 @@ export function normalizeUiSettings(value) {
     chaoxingRequestDelaySeconds: normalizeNonNegativeNumber(record.chaoxingRequestDelaySeconds, 0.2),
     chaoxingInitCourseDelaySeconds: normalizeNonNegativeNumber(record.chaoxingInitCourseDelaySeconds, 0.3),
     outputLanguage: ["auto", "zh", "en"].includes(record.outputLanguage) ? record.outputLanguage : "auto",
+    aiSummaryTemplate: VALID_AI_SUMMARY_TEMPLATE_IDS.has(record.aiSummaryTemplate)
+      ? record.aiSummaryTemplate
+      : "general",
   };
 }
 function normalizeRuntimeCapabilities(value) {

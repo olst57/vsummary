@@ -13,6 +13,8 @@ function getAbortControllersMap(chatAbortControllerRef) {
   return map;
 }
 
+let nextToolFocusNonce = 0;
+
 export function createWorkspaceChatActions({
   api,
   state,
@@ -336,8 +338,6 @@ export function createWorkspaceChatActions({
       ...(reference.reveal === true ? { reveal: true } : {}),
     });
   }
-
-  let nextToolFocusNonce = 0;
 
   async function applyAgentStreamSideEffects(event, sessionId, requestId) {
     if (event?.type !== "tool_completed") {

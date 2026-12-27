@@ -1,6 +1,8 @@
 import {
+  AI_SUMMARY_TEMPLATES,
   WorkspaceAdvancedSettings,
   WorkspaceMultiSelect,
+  WorkspaceProviderSelect,
   WorkspaceSegmentedControl,
   WorkspaceSettingRow,
   WorkspaceTextInput,
@@ -32,6 +34,20 @@ export function SummaryTab({ ui, onChangeSetting }) {
           ariaLabel="输出语言"
           options={OUTPUT_LANGUAGE_OPTIONS}
           onChange={(nextValue) => onChangeSetting("outputLanguage", nextValue)}
+        />
+      </WorkspaceSettingRow>
+
+      <WorkspaceSettingRow
+        title="默认 AI 概括风格"
+        description="单视频生成、链接导入、插件推送与批量生成未手动指定风格时默认使用的模板。修改后立即对后续新生成生效。"
+        contentClassName="2xl:w-[340px] 2xl:flex-none"
+      >
+        <WorkspaceProviderSelect
+          value={ui.aiSummaryTemplate ?? "general"}
+          ariaLabel="默认 AI 概括风格"
+          options={AI_SUMMARY_TEMPLATES}
+          hideGroupLabels
+          onChange={(nextValue) => onChangeSetting("aiSummaryTemplate", nextValue)}
         />
       </WorkspaceSettingRow>
 

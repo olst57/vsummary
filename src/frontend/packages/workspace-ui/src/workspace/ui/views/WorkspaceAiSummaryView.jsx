@@ -32,25 +32,26 @@ export function WorkspaceAiSummaryView({
   const [content, setContent] = useState("");
   const editBaselineRef = useRef(null);
   const appliedTemplate = getAiSummaryTemplate(aiSummary?.template || defaultTemplate || "general").id;
-  const [localTemplate, setLocalTemplate] = useState(appliedTemplate);
-  const template = getAiSummaryTemplate(selectedTemplate ?? localTemplate).id;
+  const [manualTemplate, setManualTemplate] = useState(null);
   const isControlledTemplate = typeof onSelectedTemplateChange === "function";
+  const explicitTemplate = isControlledTemplate ? selectedTemplate : manualTemplate;
+  const template = getAiSummaryTemplate(explicitTemplate ?? appliedTemplate).id;
 
   useEffect(() => {
-    setLocalTemplate(appliedTemplate);
+    setManualTemplate(null);
   }, [appliedTemplate]);
 
   function handleTemplateChange(nextTemplate) {
     const normalized = getAiSummaryTemplate(nextTemplate).id;
     if (isControlledTemplate) {
-      if (aiSummary && normalized === appliedTemplate) {
+      if (normalized === appliedTemplate) {
         onSelectedTemplateChange(null);
       } else {
         onSelectedTemplateChange(normalized);
       }
       return;
     }
-    setLocalTemplate(normalized);
+    setManualTemplate(normalized === appliedTemplate ? null : normalized);
   }
 
   const outlinePrefix = `ai-summary-outline-${useId().replace(/:/g, "")}`;
@@ -150,7 +151,7 @@ export function WorkspaceAiSummaryView({
         actionLabel={generating ? "正在生成" : "生成 AI 概括"}
         actionIcon={generating ? <LoaderCircle size={16} className="animate-spin" /> : <FileText size={16} />}
         actionDisabled={generating || !canGenerate}
-        onAction={() => onGenerate?.(template)}
+        onAction={() => onGenerate?.(explicitTemplate ?? null)}
       >
         {canGenerate ? (
           <div className="inline-flex items-center justify-center">

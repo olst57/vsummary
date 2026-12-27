@@ -52,4 +52,5 @@ export const defaultLocalUiSettings = {
   chaoxingRequestDelaySeconds: 0.2,
   chaoxingInitCourseDelaySeconds: 0.3,
   outputLanguage: "auto",
+  aiSummaryTemplate: "general",
 };

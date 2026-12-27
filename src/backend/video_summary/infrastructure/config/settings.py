@@ -27,7 +27,12 @@ from urllib.parse import urlsplit
 from backend.shared.llm.base_url import normalize_provider_base_url
 from backend.shared.llm.output_language import DEFAULT_OUTPUT_LANGUAGE, VALID_OUTPUT_LANGUAGES
 from backend.shared.filesystem import atomic_write_text
-from backend.core.preferences import VALID_ANSWER_DETAIL_LEVELS, VALID_AUTO_GENERATE_ARTIFACTS
+from backend.core.preferences import (
+    VALID_AI_SUMMARY_TEMPLATES,
+    VALID_ANSWER_DETAIL_LEVELS,
+    VALID_AUTO_GENERATE_ARTIFACTS,
+    normalize_ai_summary_template,
+)
 
 
 VALID_DEVICES = {"auto", "cpu", "gpu"}
@@ -388,6 +393,8 @@ class GenerationConcurrencySettings:
     summary_temperature: float = DEFAULT_SUMMARY_TEMPERATURE
     # Language of generated artifacts: `auto` (follow the video) / `zh` / `en`.
     output_language: str = DEFAULT_OUTPUT_LANGUAGE
+    # Default writing style template for AI summaries when not explicitly overridden.
+    ai_summary_template: str = "general"
     # Optional reasoning_effort override for generation pipelines; `None` inherits `agent_context.reasoning_effort`.
     reasoning_effort: str | None = None
 
@@ -730,6 +737,9 @@ def load_settings(config_path: Path, root_dir: Path) -> AppSettings:
             default=DEFAULT_OUTPUT_LANGUAGE,
             allowed=set(VALID_OUTPUT_LANGUAGES),
             field_name="generation.output_language",
+        ),
+        ai_summary_template=normalize_ai_summary_template(
+            generation_payload.get("ai_summary_template"),
         ),
         reasoning_effort=_normalize_optional_reasoning_effort(
             generation_payload.get("reasoning_effort"),
@@ -1215,6 +1225,17 @@ def replace_output_language(settings: AppSettings, output_language: str) -> AppS
     return replace(settings, generation=replace(settings.generation, output_language=normalized))
 
 
+def replace_ai_summary_template(settings: AppSettings, ai_summary_template: str) -> AppSettings:
+    """派生替换默认 AI 概括风格模板。"""
+    normalized = _normalize_choice(
+        ai_summary_template,
+        default="general",
+        allowed=set(VALID_AI_SUMMARY_TEMPLATES),
+        field_name="generation.ai_summary_template",
+    )
+    return replace(settings, generation=replace(settings.generation, ai_summary_template=normalized))
+
+
 def replace_generation_reasoning_effort(settings: AppSettings, reasoning_effort: str | None) -> AppSettings:
     """派生替换生成管线的独立思考深度（`None`/`""`/`"follow"` 表示继承对话思考深度）。"""
     normalized = _normalize_optional_reasoning_effort(
@@ -1493,6 +1514,7 @@ def _render_settings_toml(settings: AppSettings) -> str:
         f"note_image_min_gap_seconds = {settings.generation.note_image_min_gap_seconds}",
         f"auto_generate_artifacts = {_toml_string_list(settings.generation.auto_generate_artifacts)}",
         f'output_language = "{settings.generation.output_language}"',
+        f'ai_summary_template = "{settings.generation.ai_summary_template}"',
         *([f'reasoning_effort = "{settings.generation.reasoning_effort}"'] if settings.generation.reasoning_effort is not None else []),
         "",
         "[web_search]",

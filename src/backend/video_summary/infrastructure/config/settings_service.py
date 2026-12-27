@@ -24,6 +24,7 @@ from backend.video_summary.infrastructure.rag.rag_models import RAG_RERANKER_REQ
 from backend.video_summary.infrastructure.config.settings import (
     EnvSettings,
     VALID_ASR_PROVIDERS,
+    VALID_AI_SUMMARY_TEMPLATES,
     VALID_CHAPTER_VISUAL_MODES,
     VALID_NOTE_VISUAL_MODES,
     VALID_VISUAL_INPUTS,
@@ -54,6 +55,7 @@ from backend.video_summary.infrastructure.config.settings import (
     replace_transcript_enhancement_enabled,
     replace_chaoxing_import_settings,
     replace_chapter_visual_settings,
+    replace_ai_summary_template,
     replace_downstream_visual_settings,
     replace_auto_generate_artifacts,
     replace_generation_reasoning_effort,
@@ -152,6 +154,7 @@ class WorkspaceSettings:
     chaoxing_request_delay_seconds: float
     chaoxing_init_course_delay_seconds: float
     output_language: str = "auto"
+    ai_summary_template: str = "general"
     generation_reasoning_effort: str = "follow"
     rag_embedding_provider: str = "fastembed"
     rag_embedding_endpoint: str = ""
@@ -209,6 +212,7 @@ class SettingsServicePort(Protocol):
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
         output_language: str | None = None,
+        ai_summary_template: str | None = None,
         generation_reasoning_effort: str | None = None,
         rag_embedding_provider: str | None = None,
         rag_embedding_endpoint: str | None = None,
@@ -396,6 +400,7 @@ class SettingsService:
             chaoxing_request_delay_seconds=settings.external_import.chaoxing.request_delay_seconds,
             chaoxing_init_course_delay_seconds=settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=settings.generation.output_language,
+            ai_summary_template=settings.generation.ai_summary_template,
             generation_reasoning_effort=settings.generation.reasoning_effort or "follow",
             rag_embedding_provider=settings.agent_retrieval.embedding_provider,
             rag_embedding_endpoint=settings.agent_retrieval.embedding_endpoint,
@@ -442,6 +447,7 @@ class SettingsService:
         chaoxing_request_delay_seconds: float = 0.2,
         chaoxing_init_course_delay_seconds: float = 0.3,
         output_language: str | None = None,
+        ai_summary_template: str | None = None,
         generation_reasoning_effort: str | None = None,
         rag_embedding_provider: str | None = None,
         rag_embedding_endpoint: str | None = None,
@@ -547,6 +553,8 @@ class SettingsService:
             raise SettingsValidationError("auto_generate_artifacts 含不支持的自动生成项。")
         if output_language is not None and output_language not in VALID_OUTPUT_LANGUAGES:
             raise SettingsValidationError("output_language 必须是 auto、zh 或 en。")
+        if ai_summary_template is not None and ai_summary_template not in VALID_AI_SUMMARY_TEMPLATES:
+            raise SettingsValidationError("ai_summary_template 必须是受支持的 AI 概括风格模板。")
         if generation_reasoning_effort is not None and generation_reasoning_effort not in (
             VALID_REASONING_EFFORTS | {"follow"}
         ):
@@ -707,6 +715,8 @@ class SettingsService:
             next_settings = replace_auto_generate_artifacts(next_settings, list(auto_generate_artifacts))
             if output_language is not None:
                 next_settings = replace_output_language(next_settings, output_language)
+            if ai_summary_template is not None:
+                next_settings = replace_ai_summary_template(next_settings, ai_summary_template)
             if generation_reasoning_effort is not None:
                 next_settings = replace_generation_reasoning_effort(next_settings, generation_reasoning_effort)
             next_settings = replace_web_search_enabled(next_settings, web_search_enabled)
@@ -774,6 +784,7 @@ class SettingsService:
             chaoxing_request_delay_seconds=next_settings.external_import.chaoxing.request_delay_seconds,
             chaoxing_init_course_delay_seconds=next_settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=next_settings.generation.output_language,
+            ai_summary_template=next_settings.generation.ai_summary_template,
             generation_reasoning_effort=next_settings.generation.reasoning_effort or "follow",
             rag_embedding_provider=next_settings.agent_retrieval.embedding_provider,
             rag_embedding_endpoint=next_settings.agent_retrieval.embedding_endpoint,

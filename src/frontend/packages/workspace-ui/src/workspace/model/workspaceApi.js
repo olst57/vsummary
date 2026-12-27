@@ -171,11 +171,12 @@ async function loadVideoAiSummary(seriesId, videoId) {
   );
 }
 
-async function generateVideoAiSummary(seriesId, videoId, template = "general") {
+async function generateVideoAiSummary(seriesId, videoId, template = null) {
+  const normalizedTemplate = typeof template === "string" && template.trim() ? template.trim() : null;
   const payload = await fetchJson(`/api/videos/${encodeURIComponent(seriesId)}/${encodeURIComponent(videoId)}/ai-summary/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ template }),
+    body: JSON.stringify(normalizedTemplate ? { template: normalizedTemplate } : {}),
   });
   if (typeof payload.job_id !== "string" || !payload.job_id) {
     throw new Error("AI 概括任务未返回 job_id。");
@@ -226,7 +227,10 @@ async function generateVideoSummary(seriesId, videoId, options = {}) {
             ? options.transcriptEnhancementEnabled
             : undefined,
         processing_mode: options.processingMode === "transcript" ? "transcript" : "summary",
-        ai_summary_template: typeof options.aiSummaryTemplate === "string" ? options.aiSummaryTemplate : "general",
+        ai_summary_template:
+          typeof options.aiSummaryTemplate === "string" && options.aiSummaryTemplate.trim()
+            ? options.aiSummaryTemplate.trim()
+            : undefined,
       }),
     }));
 }

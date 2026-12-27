@@ -265,6 +265,7 @@ function PanelFooter({
   onOpenSettings,
   processingMode,
   onChangeProcessingMode,
+  defaultAiSummaryTemplate = "general",
 }) {
   const isPlayground = isPlaygroundSeries(activeSeries);
   const modelNeedsDownload = currentAsrModel != null && !currentAsrModel.downloaded;
@@ -276,7 +277,16 @@ function PanelFooter({
   const hasSelectedVideoDownloadError =
     activeSeries?.id && selectedVideo?.id && downloadErrorKey === buildVideoKey(activeSeries.id, selectedVideo.id);
   const [footerOverflowOpen, setFooterOverflowOpen] = useState(false);
-  const [aiSummaryTemplate, setAiSummaryTemplate] = useState("general");
+  const resolvedDefaultTemplate = getAiSummaryTemplate(defaultAiSummaryTemplate).id;
+  const [manualAiSummaryTemplate, setManualAiSummaryTemplate] = useState(null);
+  useEffect(() => {
+    setManualAiSummaryTemplate(null);
+  }, [resolvedDefaultTemplate]);
+  const aiSummaryTemplate = manualAiSummaryTemplate ?? resolvedDefaultTemplate;
+  const handleAiSummaryTemplateChange = (nextTemplate) => {
+    const normalized = getAiSummaryTemplate(nextTemplate).id;
+    setManualAiSummaryTemplate(normalized === resolvedDefaultTemplate ? null : normalized);
+  };
   const [relinkHoverOpen, setRelinkHoverOpen] = useState(false);
   const [relinkPortalRect, setRelinkPortalRect] = useState(null);
   const relinkTriggerRef = useRef(null);
@@ -664,7 +674,7 @@ function PanelFooter({
                   ? onOpenSettings
                   : selectedVideo.status === "source_missing"
                     ? () => onRelinkVideo?.({ mode: "file", videoId: selectedVideo.id })
-                    : () => onGenerateVideo?.(aiSummaryTemplate)
+                    : () => onGenerateVideo?.(manualAiSummaryTemplate)
             }
             disabled={videoGenerationButton.disabled || (isGeneratingSelectedVideo && !onCancelGeneration)}
           >
@@ -699,7 +709,7 @@ function PanelFooter({
           {showAiSummaryTemplateMenu ? (
             <AiSummaryTemplateMenu
               value={aiSummaryTemplate}
-              onChange={setAiSummaryTemplate}
+              onChange={handleAiSummaryTemplateChange}
               disabled={videoGenerationButton.disabled || modelNeedsDownload}
             />
           ) : null}
@@ -756,6 +766,7 @@ export function WorkspaceLibraryPanel({
   onOpenSettings,
   processingMode = "summary",
   onChangeProcessingMode,
+  defaultAiSummaryTemplate = "general",
 }) {
  const {api,host}=useWorkspaceRuntime();
   const [indexRebuildPending, setIndexRebuildPending] = useState(false);
@@ -1688,6 +1699,7 @@ export function WorkspaceLibraryPanel({
         onOpenSettings={onOpenSettings}
         processingMode={processingMode}
         onChangeProcessingMode={onChangeProcessingMode}
+        defaultAiSummaryTemplate={defaultAiSummaryTemplate}
       />
       <SeriesExportPanel
         open={seriesExportOpen}

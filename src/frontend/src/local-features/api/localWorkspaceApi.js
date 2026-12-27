@@ -186,6 +186,7 @@ async function updateWorkspaceSettings(
       chaoxing_request_delay_seconds: settings.chaoxingRequestDelaySeconds,
       chaoxing_init_course_delay_seconds: settings.chaoxingInitCourseDelaySeconds,
       output_language: settings.outputLanguage,
+      ai_summary_template: settings.aiSummaryTemplate ?? "general",
     }),
   });
   return toWorkspaceSettings(payload);
@@ -479,6 +480,7 @@ function toWorkspaceSettings(payload) {
     chaoxingRequestDelaySeconds: payload.chaoxing_request_delay_seconds,
     chaoxingInitCourseDelaySeconds: payload.chaoxing_init_course_delay_seconds,
     outputLanguage: payload.output_language ?? "auto",
+    aiSummaryTemplate: payload.ai_summary_template ?? "general",
     runtimeCapabilities: toRuntimeCapabilities(payload.runtime_capabilities),
   };
 }

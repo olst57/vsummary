@@ -1,4 +1,6 @@
-export const defaultUiSettings={theme:'system',showTakeaways:true,transcriptEnhancementEnabled:true,webSearchEnabled:false,answerDetailLevel:'medium',talkCustomPrompt:'',mindmapVisualInput:'none',cardsVisualInput:'none',noteVisualMode:'off',chapterVisualMode:'screenshots',maxVisualInputImages:10};
+import { getAiSummaryTemplate } from "./aiSummaryTemplates";
+
+export const defaultUiSettings={theme:'system',showTakeaways:true,transcriptEnhancementEnabled:true,webSearchEnabled:false,answerDetailLevel:'medium',talkCustomPrompt:'',aiSummaryTemplate:'general',mindmapVisualInput:'none',cardsVisualInput:'none',noteVisualMode:'off',chapterVisualMode:'screenshots',maxVisualInputImages:10};
 
 const PROCESSING_MODE_STORAGE_KEY = "vsummary.processing-mode";
 
@@ -675,4 +677,4 @@ export function resetUiSettings() {
   return { ...defaultUiSettings };
 }
 
-export function normalizeUiSettings(value){return {...defaultUiSettings,...value,theme:['light','dark','system'].includes(value?.theme)?value.theme:'system'};}
+export function normalizeUiSettings(value){return {...defaultUiSettings,...value,theme:['light','dark','system'].includes(value?.theme)?value.theme:'system',aiSummaryTemplate:getAiSummaryTemplate(value?.aiSummaryTemplate).id};}

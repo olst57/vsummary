@@ -111,6 +111,8 @@ note_max_images = 10
 note_image_min_gap_seconds = 5.0
 # AI 概括会在转写完成后始终并发生成；这里只选择是否自动生成 "mindmap"、"knowledge_cards"。
 auto_generate_artifacts = []
+# 默认 AI 概括风格模板："general" / "minimal" / "detailed" / "tutorial" / "academic" / "life_journal" / "task_oriented" / "meeting_minutes"。
+ai_summary_template = "general"
 
 # 联网搜索设置。
 [web_search]

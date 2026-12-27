@@ -284,7 +284,7 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     dispatch({ type: "knowledge_cards_feedback_cleared" });
   }
 
-  async function onGenerateVideo(aiSummaryTemplate = "general") {
+  async function onGenerateVideo(aiSummaryTemplate = null) {
     if (!state.selectedSeriesId || !state.selectedVideoId) {
       return;
     }
@@ -306,8 +306,8 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     if (processingMode === "transcript") {
       generationOptions.processingMode = processingMode;
     }
-    if (aiSummaryTemplate !== "general") {
-      generationOptions.aiSummaryTemplate = aiSummaryTemplate;
+    if (typeof aiSummaryTemplate === "string" && aiSummaryTemplate.trim()) {
+      generationOptions.aiSummaryTemplate = aiSummaryTemplate.trim();
     }
 
     try {
@@ -1046,21 +1046,23 @@ function createWorkspaceContentActions({ state, dispatch, selectedVideo }) {
     }
   }
 
-  async function onGenerateAiSummary(template = "general") {
+  async function onGenerateAiSummary(template = null) {
     const callEpoch = contentActionsEpoch;
     if (!state.selectedSeriesId || !state.selectedVideoId) return;
     const seriesId = state.selectedSeriesId;
     const videoId = state.selectedVideoId;
-    dispatch({ type: "ai_summary_generation_started", template });
+    const explicitTemplate = typeof template === "string" && template.trim() ? template.trim() : null;
+    const displayTemplate = explicitTemplate ?? (state.ui?.aiSummaryTemplate || "general");
+    dispatch({ type: "ai_summary_generation_started", template: displayTemplate });
     try {
-      const submitted = await generateVideoAiSummary(seriesId, videoId, template);
+      const submitted = await generateVideoAiSummary(seriesId, videoId, explicitTemplate);
       if (callEpoch !== contentActionsEpoch) return;
       const unsubscribe = trackSubscriptionFor(callEpoch)(subscribeDurableJobProgress(submitted.jobId, async (snapshot) => {
         if (snapshot.notices?.length) {
           dispatch({ type: "generation_notice_recorded", snapshot, jobId: submitted.jobId, seriesId, videoId });
         }
         if (snapshot.status !== "completed" && snapshot.status !== "failed" && snapshot.status !== "cancelled") {
-          dispatch({ type: "ai_summary_generation_progress_updated", snapshot, template, seriesId, videoId });
+          dispatch({ type: "ai_summary_generation_progress_updated", snapshot, template: displayTemplate, seriesId, videoId });
         }
         if (snapshot.status === "completed") {
           unsubscribe();

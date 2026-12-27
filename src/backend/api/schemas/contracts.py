@@ -18,12 +18,13 @@ AiNoteTemplate = Literal["general", "minimal", "detailed", "tutorial", "academic
 class GenerateVideoSummaryRequest(BaseModel):
     """请求生成单个视频的结构化总结。
 
-    transcript_enhancement_enabled 为 None 时沿用默认配置。
+    transcript_enhancement_enabled 为 None 时沿用默认配置；
+    ai_summary_template 为 None 时跟随当前生效的默认 AI 概括风格。
     """
 
     transcript_enhancement_enabled: bool | None = None
     processing_mode: ProcessingMode = "summary"
-    ai_summary_template: AiNoteTemplate = "general"
+    ai_summary_template: AiNoteTemplate | None = None
 
 
 class GenerateMindmapRequest(BaseModel):
@@ -94,9 +95,9 @@ class CreateVideoNoteRequest(BaseModel):
 
 
 class GenerateVideoAiSummaryRequest(BaseModel):
-    """生成唯一 AI 概括时选用的展示模板。"""
+    """生成唯一 AI 概括时选用的展示模板（None 表示跟随当前默认风格）。"""
 
-    template: AiNoteTemplate = "general"
+    template: AiNoteTemplate | None = None
 
 
 class UpdateVideoAiSummaryRequest(BaseModel):
@@ -203,6 +204,7 @@ class WorkspaceSettingsResponse(BaseModel):
     chaoxing_request_delay_seconds: float = 0.2
     chaoxing_init_course_delay_seconds: float = 0.3
     output_language: Literal["auto", "zh", "en"] = "auto"
+    ai_summary_template: AiNoteTemplate = "general"
     generation_reasoning_effort: Literal["follow", "none", "low", "medium", "high"] = "follow"
     runtime_capabilities: RuntimeCapabilitiesResponse
 
@@ -281,6 +283,7 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
     chaoxing_init_course_delay_seconds: float = 0.3
     # Omitted by older clients; `None` keeps the saved value.
     output_language: Literal["auto", "zh", "en"] | None = None
+    ai_summary_template: AiNoteTemplate | None = None
     generation_reasoning_effort: Literal["follow", "none", "low", "medium", "high"] | None = None
 
 

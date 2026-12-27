@@ -414,7 +414,7 @@ export function WorkspaceReadingPane({
                       )}
                       canEdit={host.features?.aiSummaryEditing !== false}
                       canRegenerate={host.features?.sourceRegeneration !== false}
-                      defaultTemplate={aiSummary?.template || "general"}
+                      defaultTemplate={aiSummary?.template || ui?.aiSummaryTemplate || "general"}
                       selectedTemplate={aiSummarySelectedTemplate}
                       onSelectedTemplateChange={onSelectAiSummaryTemplate}
                       onGenerate={onGenerateAiSummary}

@@ -268,6 +268,7 @@ def build_workspace_services(
         workflow=ConfiguredVideoSummaryWorkflow(root_dir, usage_recorder=usage_store,
             bilibili_subtitle_fallback=container.bilibili_subtitle_fallback),
         temp_root=workspace.cache_root,
+        default_ai_summary_template=lambda: load_effective_settings(config_path, root_dir).generation.ai_summary_template,
     )
     if not isinstance(resolved_generator, SqlBackedVideoSummaryGenerator):
         raise RuntimeError("SQL job execution requires SqlBackedVideoSummaryGenerator.")
@@ -379,9 +380,13 @@ def build_workspace_services(
             raise LookupError("Summary does not exist; cannot generate knowledge cards.")
 
     async def run_video_ai_summary_job(claim, reporter, cancellation=None) -> None:
-        template = claim.request_payload.get("template", "general")
-        if not isinstance(template, str) or not template.strip():
-            raise ValueError("template must be a non-empty string.")
+        raw_template = claim.request_payload.get("template")
+        if raw_template is None:
+            template = load_effective_settings(config_path, root_dir).generation.ai_summary_template
+        else:
+            if not isinstance(raw_template, str) or not raw_template.strip():
+                raise ValueError("template must be a non-empty string.")
+            template = raw_template.strip()
         summary = await ai_summary_use_case.arun(
             str(claim.request_payload["series_id"]),
             claim.resource_id,

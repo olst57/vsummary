@@ -6,6 +6,7 @@ from backend.video_summary.generation.errors import MediaSourceUnavailableError
 import json
 import shutil
 from pathlib import Path
+from typing import Callable
 from uuid import uuid4
 
 from backend.core.citations import CitationReference
@@ -22,10 +23,18 @@ from backend.video_summary.infrastructure.series_mindmap_workflow import Configu
 class SqlBackedVideoSummaryGenerator:
     """运行既有工作流到临时目录，再发布其 JSON 结果到 SQL。"""
 
-    def __init__(self, *, workspace: SqlVideoWorkspace, workflow: ConfiguredVideoSummaryWorkflow, temp_root: Path) -> None:
+    def __init__(
+        self,
+        *,
+        workspace: SqlVideoWorkspace,
+        workflow: ConfiguredVideoSummaryWorkflow,
+        temp_root: Path,
+        default_ai_summary_template: Callable[[], str] | None = None,
+    ) -> None:
         self._workspace = workspace
         self._workflow = workflow
         self._temp_root = temp_root
+        self._default_ai_summary_template = default_ai_summary_template
 
     async def run(
         self,
@@ -49,8 +58,16 @@ class SqlBackedVideoSummaryGenerator:
         if source is None:
             raise MediaSourceUnavailableError("视频原媒体不可用，请重新上传后再处理。")
         if ai_summary_template is None:
-            # Jobs that do not name a style (imports, series batches, linked videos) follow the user's choice.
-            ai_summary_template = str((current_preferences() or {}).get("ai_summary_template") or "general")
+            # Priority chain: explicit arg -> Cloud user preference -> live local settings -> "general".
+            pref_template = (current_preferences() or {}).get("ai_summary_template")
+            if isinstance(pref_template, str) and pref_template.strip():
+                ai_summary_template = normalize_ai_summary_template(pref_template)
+            elif self._default_ai_summary_template is not None:
+                ai_summary_template = normalize_ai_summary_template(self._default_ai_summary_template())
+            else:
+                ai_summary_template = "general"
+        else:
+            ai_summary_template = normalize_ai_summary_template(ai_summary_template)
         output_dir = self._temp_root / "generation" / video_id / uuid4().hex
         cache_dir = self._workspace.cache_root / "generation-stages" / video_id
         try:
