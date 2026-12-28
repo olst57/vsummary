@@ -39,7 +39,7 @@ dependencies = [
     "python-multipart>=0.0.18,<1",
     "SQLAlchemy>=2.0.36,<3",
     "srt>=3.5,<4",
-    "yt-dlp[default]>=2024.1,<2027",
+    "yt-dlp[default]>=2024.1,<2028",
 ]
 
 [project.optional-dependencies]
