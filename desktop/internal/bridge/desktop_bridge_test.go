@@ -426,6 +426,39 @@ func TestCloseBehaviorBridge(t *testing.T) {
 	}
 }
 
+func TestThemeBridge(t *testing.T) {
+	empty := &DesktopBridge{}
+	if got := empty.GetTheme(); got != "light" {
+		t.Fatalf("default GetTheme = %q, want light", got)
+	}
+	if _, err := empty.SetTheme("dark"); err == nil {
+		t.Fatal("expected error when SetThemeFn is nil")
+	}
+
+	current := "light"
+	b := &DesktopBridge{
+		GetThemeFn: func() string { return current },
+		SetThemeFn: func(next string) (string, error) {
+			current = next
+			return current, nil
+		},
+	}
+	if got, err := b.SetTheme("dark"); err != nil || got != "dark" {
+		t.Fatalf("SetTheme(dark) = (%q, %v), want (dark, nil)", got, err)
+	}
+	if got := b.GetTheme(); got != "dark" {
+		t.Fatalf("GetTheme = %q, want dark", got)
+	}
+	current = " SYSTEM "
+	if got := b.GetTheme(); got != "system" {
+		t.Fatalf("GetTheme normalized = %q, want system", got)
+	}
+	current = "unknown"
+	if got := b.GetTheme(); got != "light" {
+		t.Fatalf("GetTheme fallback = %q, want light", got)
+	}
+}
+
 func TestRestartBackendBridge(t *testing.T) {
 	empty := &DesktopBridge{}
 	if err := empty.RestartBackend(); err == nil {

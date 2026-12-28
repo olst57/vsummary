@@ -130,6 +130,10 @@ type App struct {
 	// running mygo app, so tests replace them to exercise onReady in isolation.
 	primaryWorkArea func() mygo.Rectangle
 	isDarkTheme     func() bool
+	isHighContrast  func() bool
+	setThemeSource  func(mygo.ThemeSource)
+	runOnMain       func(func())
+	applyCaption    func(hwnd uintptr, isDark, highContrast bool)
 	newWindow       func(mygo.WindowOptions) *mygo.Window
 
 	// startupHTTPClient is a test seam for the startup page probe; nil means a
@@ -143,8 +147,12 @@ type App struct {
 	supMu       sync.Mutex
 	sup         *runtime.Supervisor
 
+	// themeOpMu serializes SetTheme's lock-outside apply steps (never held
+	// inside prefsMu; strict order themeOpMu -> prefsMu).
+	themeOpMu     sync.Mutex
 	prefsMu       sync.RWMutex
 	closeBehavior string
+	theme         string
 }
 
 // New returns a shell; call Register then mygo.App.Run.
@@ -154,6 +162,7 @@ func New(opts Options) *App {
 		quitCh:        make(chan struct{}),
 		retryCh:       make(chan struct{}, 1),
 		closeBehavior: CloseBehaviorTray,
+		theme:         ThemeLight,
 	}
 	app.loadPreferences()
 	return app
@@ -228,8 +237,62 @@ func (a *App) darkTheme() bool {
 	return mygo.Theme.IsDark()
 }
 
+// highContrast reads the OS high-contrast setting through the test seam.
+func (a *App) highContrast() bool {
+	if a.isHighContrast != nil {
+		return a.isHighContrast()
+	}
+	return mygo.Theme.Preferences().HighContrast
+}
+
+func (a *App) applyThemeSource(source mygo.ThemeSource) {
+	if a.setThemeSource != nil {
+		a.setThemeSource(source)
+		return
+	}
+	mygo.Theme.SetSource(source)
+}
+
+func (a *App) execOnMain(fn func()) {
+	if a.runOnMain != nil {
+		a.runOnMain(fn)
+		return
+	}
+	mygo.RunOnMain(fn)
+}
+
+func (a *App) applyCaptionColors(hwnd uintptr, isDark, highContrast bool) {
+	if a.applyCaption != nil {
+		a.applyCaption(hwnd, isDark, highContrast)
+		return
+	}
+	applyCaptionColors(hwnd, isDark, highContrast)
+}
+
+// syncWindowAppearance atomically updates the window background and Windows 11
+// caption palette on the UI thread inside a single runOnMain turn.
+func (a *App) syncWindowAppearance() {
+	a.execOnMain(func() {
+		win := a.windowSnapshot()
+		if win == nil || win.IsDestroyed() {
+			if a.applyCaption != nil {
+				a.applyCaption(0, a.darkTheme(), a.highContrast())
+			}
+			return
+		}
+		isDark := a.darkTheme()
+		highContrast := a.highContrast()
+		win.SetBackgroundColor(windowBackgroundColor(isDark))
+		a.applyCaptionColors(win.NativeHandle(), isDark, highContrast)
+	})
+}
+
 // Register wires mygo lifecycle hooks. It must run before App.Run.
 func (a *App) Register() {
+	a.applyThemeSource(themeSourceFor(a.Theme()))
+	mygo.Theme.OnUpdated(func() {
+		a.syncWindowAppearance()
+	})
 	mygo.App.WhenReady(a.onReady)
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 		a.quitting.Store(true)
@@ -297,6 +360,11 @@ func (a *App) onReady() {
 	a.winMu.Lock()
 	a.win = win
 	a.winMu.Unlock()
+
+	if err := win.SetIcon(assets.AppIconPNG); err != nil {
+		a.opts.Log.Printf("window icon: %v", err)
+	}
+	a.syncWindowAppearance()
 
 	win.OnReadyToShow(func() { win.Show() })
 	win.OnClose(func(e *mygo.CloseEvent) {

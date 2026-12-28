@@ -429,3 +429,65 @@ test("restartBackend invokes DesktopBridge.RestartBackend and degrades cleanly o
   assert.equal(errResult.supported, true);
   assert.match(errResult.message, /health check failed/);
 });
+
+test("getTheme, setTheme and syncDesktopTheme degrade safely outside the desktop shell", async () => {
+  assert.equal(await createDesktopBridge(undefined).getTheme(), null);
+  assert.equal(await createDesktopBridge({}).setTheme("dark"), null);
+  assert.equal(await createDesktopBridge({}).syncDesktopTheme("dark"), null);
+  assert.equal(await desktopBridge.getTheme(), null);
+  assert.equal(await desktopBridge.setTheme("dark"), null);
+  assert.equal(await desktopBridge.syncDesktopTheme("dark"), null);
+});
+
+test("syncDesktopTheme deduplicates per instance, retries failures and ignores stale responses", async () => {
+  const { win, calls } = createFakeWindow({
+    callImpl: (method, args) => (method === "DesktopBridge.GetTheme" ? "dark" : args[0]),
+  });
+  const bridge = createDesktopBridge(win);
+
+  assert.equal(await bridge.getTheme(), "dark");
+  assert.equal(await bridge.setTheme("invalid"), null);
+  assert.equal(await bridge.syncDesktopTheme("invalid"), null);
+  assert.equal(await bridge.syncDesktopTheme("light"), "light");
+  assert.equal(await bridge.syncDesktopTheme(" LIGHT "), "light");
+  assert.equal(await bridge.syncDesktopTheme("dark"), "dark");
+  assert.deepEqual(calls, [
+    { method: "DesktopBridge.GetTheme", args: [] },
+    { method: "DesktopBridge.SetTheme", args: ["light"] },
+    { method: "DesktopBridge.SetTheme", args: ["dark"] },
+  ]);
+
+  // A failed sync must not poison the dedupe cache.
+  let shouldFail = true;
+  const retryFake = createFakeWindow({
+    callImpl: (_method, args) => {
+      if (shouldFail) {
+        throw new Error("bridge offline");
+      }
+      return args[0];
+    },
+  });
+  const retryBridge = createDesktopBridge(retryFake.win);
+  assert.equal(await retryBridge.syncDesktopTheme("dark"), null);
+  shouldFail = false;
+  assert.equal(await retryBridge.syncDesktopTheme("dark"), "dark");
+  assert.equal(retryFake.calls.length, 2);
+
+  // Out-of-order response: stale "dark" resolving after newer "light" must not revert lastSyncedTheme.
+  const resolvers = [];
+  const raceFake = createFakeWindow({
+    callImpl: (_method, args) => new Promise((resolve) => {
+      resolvers.push({ arg: args[0], resolve });
+    }),
+  });
+  const raceBridge = createDesktopBridge(raceFake.win);
+  const first = raceBridge.syncDesktopTheme("dark");
+  const second = raceBridge.syncDesktopTheme("light");
+  resolvers[1].resolve("light");
+  assert.equal(await second, "light");
+  resolvers[0].resolve("dark");
+  assert.equal(await first, "dark");
+  // Now syncing "light" again should dedupe (no extra IPC), proving "dark" did not overwrite cache.
+  assert.equal(await raceBridge.syncDesktopTheme("light"), "light");
+  assert.equal(raceFake.calls.length, 2);
+});

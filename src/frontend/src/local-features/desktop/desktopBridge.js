@@ -33,6 +33,14 @@ function normalizeCloseBehavior(value) {
   return null;
 }
 
+function normalizeTheme(value) {
+  const normalized = trimmedString(value).toLowerCase();
+  if (normalized === "light" || normalized === "dark" || normalized === "system") {
+    return normalized;
+  }
+  return null;
+}
+
 /**
  * Normalise a requested update-exit delay: finite numbers are truncated and
  * clamped to `[0, MAX_UPDATE_EXIT_DELAY_SECONDS]`, anything else means "now".
@@ -107,6 +115,9 @@ export function filterSupportedMediaPaths(paths) {
 }
 
 export function createDesktopBridge(win = typeof window !== "undefined" ? window : undefined) {
+  let lastSyncedTheme = null;
+  let themeSyncSeq = 0;
+
   function isDesktop() {
     return typeof win?.mygo?.call === "function";
   }
@@ -297,6 +308,46 @@ export function createDesktopBridge(win = typeof window !== "undefined" ? window
         return null;
       }
     },
+    async getTheme() {
+      if (!isDesktop()) {
+        return null;
+      }
+      try {
+        return normalizeTheme(await call("DesktopBridge.GetTheme")) ?? "light";
+      } catch {
+        return null;
+      }
+    },
+    async setTheme(theme) {
+      const normalized = normalizeTheme(theme);
+      if (!isDesktop() || !normalized) {
+        return null;
+      }
+      try {
+        return normalizeTheme(await call("DesktopBridge.SetTheme", normalized)) ?? normalized;
+      } catch {
+        return null;
+      }
+    },
+    async syncDesktopTheme(theme) {
+      const normalized = normalizeTheme(theme);
+      if (!isDesktop() || !normalized) {
+        return null;
+      }
+      if (normalized === lastSyncedTheme) {
+        return normalized;
+      }
+      const seq = ++themeSyncSeq;
+      try {
+        const applied = normalizeTheme(await call("DesktopBridge.SetTheme", normalized)) ?? normalized;
+        if (seq === themeSyncSeq) {
+          lastSyncedTheme = applied;
+        }
+        return applied;
+      } catch {
+        return null;
+      }
+    },
     isWindowInactive() {
       if (win?.document?.hidden === true) {
         return true;
@@ -307,3 +358,7 @@ export function createDesktopBridge(win = typeof window !== "undefined" ? window
 }
 
 export const desktopBridge = createDesktopBridge();
+
+export function syncDesktopTheme(theme) {
+  return desktopBridge.syncDesktopTheme(theme);
+}

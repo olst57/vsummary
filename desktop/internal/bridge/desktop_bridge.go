@@ -40,6 +40,9 @@ type DesktopBridge struct {
 	// GetCloseBehaviorFn / SetCloseBehaviorFn are wired by main.go to shell.App.
 	GetCloseBehaviorFn func() string
 	SetCloseBehaviorFn func(behavior string) (string, error)
+	// GetThemeFn / SetThemeFn are wired by main.go to shell.App.
+	GetThemeFn func() string
+	SetThemeFn func(theme string) (string, error)
 }
 
 // RuntimeInfo is the read-only runtime description exposed to the page.
@@ -263,6 +266,29 @@ func (b *DesktopBridge) SetCloseBehavior(behavior string) (string, error) {
 		return "", errors.New("set close behavior is not configured")
 	}
 	return b.SetCloseBehaviorFn(behavior)
+}
+
+// GetTheme returns the active shell theme preference ("light", "dark" or "system").
+func (b *DesktopBridge) GetTheme() string {
+	if b.GetThemeFn == nil {
+		return "light"
+	}
+	switch strings.ToLower(strings.TrimSpace(b.GetThemeFn())) {
+	case "dark":
+		return "dark"
+	case "system":
+		return "system"
+	default:
+		return "light"
+	}
+}
+
+// SetTheme updates, persists and applies the shell theme preference ("light", "dark" or "system").
+func (b *DesktopBridge) SetTheme(theme string) (string, error) {
+	if b.SetThemeFn == nil {
+		return "", errors.New("set theme is not configured")
+	}
+	return b.SetThemeFn(theme)
 }
 
 // OpenLogsDir shows <DataRoot>\logs in Explorer, creating it first so the

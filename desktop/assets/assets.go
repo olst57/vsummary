@@ -22,3 +22,9 @@ var MockHTML string
 //
 //go:embed tray.png
 var TrayPNG []byte
+
+// AppIconPNG is the 256x256 transparent window/taskbar icon rasterized from
+// assets/logo.svg in the fixed indigo brand color (#6366F1).
+//
+//go:embed app-icon.png
+var AppIconPNG []byte

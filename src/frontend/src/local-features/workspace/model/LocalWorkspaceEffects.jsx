@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useOptionalWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
+import { syncDesktopTheme } from "../../desktop/desktopBridge";
 
 // The desktop window and the browser-extension side panel are separate browser
 // processes, so neither BroadcastChannel nor storage events can reach across.
@@ -398,6 +399,7 @@ export function createLocalWorkspaceEffects(api, coreApi = null) {
           if (!cancelled) {
             dispatch({ type: "workspace_settings_loaded", settings, preserveDrafts: true });
             setWorkspaceSettingsLoaded(true);
+            void syncDesktopTheme(settings?.theme);
           }
         })
         .catch((error) => {

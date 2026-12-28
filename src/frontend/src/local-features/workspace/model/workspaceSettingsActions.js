@@ -3,6 +3,7 @@
 import {defaultLocalUiSettings} from "./localUiSettings";
 import { MODEL_DOWNLOAD_FAILED_MESSAGE } from "./modelDownloadMessages";
 import {normalizeUiSettings} from "./localUiNormalizer";
+import {syncDesktopTheme} from "../../desktop/desktopBridge";
 
 const PROVIDER_TEXT_SETTING_KEYS = new Set(["openaiBaseUrl", "openaiModel", "hfEndpoint"]);
 const PROVIDER_PERSIST_KEYS = new Set(["llmProvider", "openaiBaseUrl", "openaiModel", "hfEndpoint"]);
@@ -274,6 +275,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
           preserveDrafts: true,
           settings: refreshed,
         });
+        void syncDesktopTheme(refreshed?.theme);
         if (canLoadLocalAsrModels(refreshed.asrProvider, refreshed.runtimeCapabilities)) {
           const asrModels = await loadFasterWhisperModels(refreshed.asrProvider);
           dispatch({ type: "faster_whisper_models_loaded", models: asrModels });
@@ -364,6 +366,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         preserveDrafts: true,
         settings: mergedUi,
       });
+      void syncDesktopTheme(mergedUi?.theme);
       if (reloadAsrModels && canLoadLocalAsrModels(savedSettings.asrProvider, savedSettings.runtimeCapabilities)) {
         const models = await loadFasterWhisperModels(savedSettings.asrProvider);
         if (saveSeq === workspaceSettingsSaveSeq) {
@@ -455,6 +458,9 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
       preserveDrafts: true,
       settings: nextUi,
     });
+    if (patchKeys.has("theme")) {
+      void syncDesktopTheme(nextUi.theme);
+    }
 
     const providerPersistKeys = persistableKeys.filter((key) => PROVIDER_PERSIST_KEYS.has(key));
     const workspacePersistKeys = persistableKeys.filter((key) => !PROVIDER_PERSIST_KEYS.has(key));
@@ -1054,6 +1060,7 @@ const resetUiSettings=()=>({...defaultLocalUiSettings});
         type: "workspace_settings_loaded",
         settings: mergedUi,
       });
+      void syncDesktopTheme(mergedUi?.theme);
       if (canLoadLocalAsrModels(mergedUi.asrProvider, mergedUi.runtimeCapabilities)) {
         const models = await loadFasterWhisperModels(mergedUi.asrProvider);
         if (saveSeq === workspaceSettingsSaveSeq) {
