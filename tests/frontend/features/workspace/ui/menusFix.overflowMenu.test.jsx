@@ -279,6 +279,7 @@ describe("WorkspaceToolbar layout menu integration", () => {
   it("moves focus into the layout menu and keeps arrow navigation working (IME guarded)", async () => {
     renderToolbar();
     const trigger = screen.getByRole("button", { name: "面板布局" });
+    expect(trigger.textContent?.trim()).toBe("");
     fireEvent.click(trigger);
 
     const menu = await screen.findByRole("menu", { name: "面板布局" });
@@ -286,23 +287,75 @@ describe("WorkspaceToolbar layout menu integration", () => {
     await waitFor(() => {
       expect(firstItem).toHaveFocus();
     });
+    expect(firstItem.textContent).toContain("单栏");
 
     fireEvent.keyDown(firstItem, { key: "ArrowDown" });
-    expect(document.activeElement?.textContent).toContain("纯内容双栏");
+    expect(document.activeElement?.textContent).toContain("双栏");
 
     // Composing key events (nativeEvent.isComposing or keyCode 229) must not move focus.
     fireEvent.keyDown(document.activeElement, { key: "ArrowDown", isComposing: true });
     fireEvent.keyDown(document.activeElement, { key: "Home", keyCode: 229 });
-    expect(document.activeElement?.textContent).toContain("纯内容双栏");
+    expect(document.activeElement?.textContent).toContain("双栏");
 
     fireEvent.keyDown(document.activeElement, { key: "Home" });
-    expect(document.activeElement?.textContent).toContain("影音双栏");
+    expect(document.activeElement?.textContent).toContain("单栏");
 
     fireEvent.keyDown(document.activeElement, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("menu", { name: "面板布局" })).not.toBeInTheDocument();
     });
     expect(trigger).toHaveFocus();
+  });
+
+  it("renders a split layout button whose icon toggles 单栏/双栏 without opening the menu, and degrades to a single menu trigger without presets", async () => {
+    const onSelectLayoutPreset = vi.fn();
+    const view = renderToolbar({
+      activeLayoutPreset: "focus-single",
+      onSelectLayoutPreset,
+    });
+
+    const quickButton = screen.getByRole("button", { name: "快速切换布局" });
+    expect(quickButton).toHaveAttribute("title", "当前：单栏 · 点击切换为双栏");
+    expect(quickButton).toHaveAttribute("data-layout-preset", "focus-single");
+    fireEvent.click(quickButton);
+    expect(onSelectLayoutPreset).toHaveBeenCalledWith("content-dual");
+    expect(screen.queryByRole("menu", { name: "面板布局" })).not.toBeInTheDocument();
+
+    view.rerender(
+      <WorkspaceToolbar
+        activeSeries={{ id: "series-1", title: "系列", videos: [] }}
+        settingsOpen={false}
+        onToggleSettingsPanel={vi.fn()}
+        isSidebarOpen
+        onToggleSidebar={vi.fn()}
+        playerVisible
+        onTogglePlayer={vi.fn()}
+        activeLayoutPreset="content-dual"
+        onSelectLayoutPreset={onSelectLayoutPreset}
+        onSplitPanel={vi.fn()}
+        onResetLayout={vi.fn()}
+        canResetLayout
+        focusedPanelLabel="AI 概括"
+      />,
+    );
+    expect(quickButton).toHaveAttribute("title", "当前：双栏 · 点击切换为单栏");
+    fireEvent.click(quickButton);
+    expect(onSelectLayoutPreset).toHaveBeenLastCalledWith("focus-single");
+
+    // Without layout presets (e.g. series scope), no quick-toggle button is rendered and the single trigger opens the menu.
+    view.rerender(
+      <WorkspaceToolbar
+        activeSeries={{ id: "series-1", title: "系列", videos: [] }}
+        settingsOpen={false}
+        onToggleSettingsPanel={vi.fn()}
+        isSidebarOpen
+        onToggleSidebar={vi.fn()}
+        onSplitPanel={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "快速切换布局" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "面板布局" }));
+    expect(await screen.findByRole("menu", { name: "面板布局" })).toBeInTheDocument();
   });
 
   it("closes the layout menu when a modal surface opens", async () => {

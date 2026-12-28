@@ -525,24 +525,44 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
     await waitFor(() => expect(screen.queryByTestId("citation-locate-toast")).toBeNull());
   });
 
-  it("reveals the player when selecting the 影音双栏 preset", () => {
+  it("keeps player visibility orthogonal when switching between 单栏 and 双栏 via menu or quick toggle", async () => {
     const view = renderPage();
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
 
-    openLayoutMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: /影音双栏/ }));
+    // Quick-toggle button switches 单栏 -> 双栏 without changing player visibility
+    const quickToggle = screen.getByRole("button", { name: "快速切换布局" });
+    expect(quickToggle).toHaveAttribute("data-layout-preset", "focus-single");
+    fireEvent.click(quickToggle);
 
+    expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "anchored-mosaic");
+    expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
+    expect(quickToggle).toHaveAttribute("data-layout-preset", "content-dual");
+    expect(await screen.findByTestId("fake-mosaic")).toHaveAttribute("data-panel-ids", "ai-summary::dual-left,overview::dual-right");
+
+    // Open player via independent toggle, then switch 双栏 -> 单栏 -> 双栏: player stays open throughout
+    fireEvent.click(screen.getByRole("button", { name: "显示播放器" }));
+    expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "true");
+    expect(playerPane(view.container).classList.contains("hidden")).toBe(false);
+
+    fireEvent.click(quickToggle);
     expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "dual-pane");
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "true");
     expect(playerPane(view.container).classList.contains("hidden")).toBe(false);
-    expect(screen.getByTestId("fake-scope-pane-ai-summary")).toHaveTextContent("tool:ai-summary");
+    expect(quickToggle).toHaveAttribute("data-layout-preset", "focus-single");
+
+    openLayoutMenu();
+    expect(screen.queryByRole("menuitem", { name: /影音双栏/ })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^双栏/ }));
+    expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "anchored-mosaic");
+    expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "true");
+    expect(playerPane(view.container).classList.contains("hidden")).toBe(false);
   });
 
-  it("renders 纯内容双栏 as a B1 content-only layout with exactly the two content panes", async () => {
+  it("renders 双栏 with exactly the two content panes while keeping hidden player mounted", async () => {
     const view = renderPage();
 
     openLayoutMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: /纯内容双栏/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^双栏/ }));
 
     expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "anchored-mosaic");
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
@@ -570,11 +590,11 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
     expect(screen.getByTestId("fake-scope-pane-notes")).toHaveTextContent("tool:notes");
   });
 
-  it("renders 专注单栏 as one hidden-player content pane without a mosaic or extra overview", () => {
+  it("renders 单栏 as one content pane without a mosaic or extra overview", () => {
     const view = renderPage();
 
     openLayoutMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: /专注单栏/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^单栏/ }));
 
     expect(splitNode(view.container)).toHaveAttribute("data-b1-mode", "dual-pane");
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
@@ -585,12 +605,11 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
     expect(screen.getAllByTestId("fake-player-column")).toHaveLength(1);
   });
 
-  it("activates the player pane when selecting 影音双栏 on a single-pane desktop, but leaves active pane alone on wide screens", async () => {
+  it("activates the player pane when revealing player on a single-pane desktop, but leaves active pane alone on wide screens", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 700 });
     const narrow = renderPage();
     expect(splitNode(narrow.container)).toHaveAttribute("data-b1-single-pane", "true");
-    openLayoutMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: /影音双栏/ }));
+    fireEvent.click(screen.getByRole("button", { name: "显示播放器" }));
     expect(splitNode(narrow.container)).toHaveAttribute("data-player-visible", "true");
     expect(playerPane(narrow.container).classList.contains("hidden")).toBe(false);
     expect(contentPane(narrow.container).classList.contains("hidden")).toBe(true);
@@ -598,8 +617,7 @@ describe("WorkspacePage on-demand media preview representation (#3)", () => {
 
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
     const wide = renderPage();
-    openLayoutMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: /影音双栏/ }));
+    fireEvent.click(screen.getByRole("button", { name: "显示播放器" }));
     expect(splitNode(wide.container)).toHaveAttribute("data-player-visible", "true");
     expect(playerPane(wide.container).classList.contains("hidden")).toBe(false);
 
@@ -708,7 +726,7 @@ describe("WorkspacePage preview commands keep a single anchored player (#4)", ()
     const view = renderPage();
 
     openLayoutMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: /纯内容双栏/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^双栏/ }));
     expect(splitNode(view.container)).toHaveAttribute("data-player-visible", "false");
 
     const scopePane = await screen.findByTestId("fake-scope-pane-ai-summary");

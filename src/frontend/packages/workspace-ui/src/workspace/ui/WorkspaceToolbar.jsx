@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   BookOpenText,
   Check,
   ChevronDown,
+  Columns2,
+  LayoutGrid,
   LayoutPanelLeft,
   MessageSquare,
   MonitorPlay,
   PanelBottom,
   PanelRight,
   RotateCcw,
+  Square,
   SquareTerminal,
   Settings2,
   PanelLeftClose,
@@ -32,20 +35,8 @@ function LayoutPresetThumbnail({ preset, active }) {
   const frameClass = active
     ? "border-accent/40 bg-accent/5"
     : "border-line bg-muted/70";
-  const playerBlockClass = active ? "bg-accent/30 border-accent/40" : "bg-line/80 border-line-strong/60";
   const contentBlockClass = active ? "bg-accent/15 border-accent/30" : "bg-surface border-line";
 
-  if (preset === "media-dual") {
-    return (
-      <span className={`flex h-7 w-11 shrink-0 gap-1 rounded-md border p-1 ${frameClass}`} aria-hidden="true">
-        <span className={`flex w-[44%] flex-col gap-0.5 rounded-[3px] border p-0.5 ${playerBlockClass}`}>
-          <span className="h-2 rounded-[1px] bg-current opacity-20" />
-          <span className="h-1 w-2/3 rounded-[1px] bg-current opacity-15" />
-        </span>
-        <span className={`flex-1 rounded-[3px] border ${contentBlockClass}`} />
-      </span>
-    );
-  }
   if (preset === "content-dual") {
     return (
       <span className={`flex h-7 w-11 shrink-0 gap-1 rounded-md border p-1 ${frameClass}`} aria-hidden="true">
@@ -121,7 +112,17 @@ export function WorkspaceToolbar({
   brand,
 }) {
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const layoutSplitAnchorRef = useRef(null);
   const hasLayoutActions = Boolean(onSelectLayoutPreset || onSplitPanel || onResetLayout);
+  const nextQuickLayoutPreset = activeLayoutPreset === "content-dual" ? "focus-single" : "content-dual";
+  const QuickLayoutIcon = activeLayoutPreset === "content-dual"
+    ? Columns2
+    : (activeLayoutPreset === "focus-single" ? Square : LayoutGrid);
+  const quickLayoutTooltip = activeLayoutPreset === "content-dual"
+    ? "当前：双栏 · 点击切换为单栏"
+    : (activeLayoutPreset === "focus-single"
+      ? "当前：单栏 · 点击切换为双栏"
+      : "当前：自定义布局 · 点击切换为双栏");
   useEffect(() => {
     if (!hasLayoutActions) {
       setLayoutMenuOpen(false);
@@ -217,30 +218,8 @@ export function WorkspaceToolbar({
             <MonitorPlay size={13} className="shrink-0" aria-hidden="true" />
           </button>
         ) : null}
-        {hasLayoutActions ? (
-          <WorkspaceOverflowMenu
-            open={layoutMenuOpen}
-            onOpenChange={setLayoutMenuOpen}
-            label="面板布局"
-            placement="bottom"
-            menuClassName={onSelectLayoutPreset ? "w-[272px]" : "min-w-[180px]"}
-            triggerContent={(
-              <>
-                <LayoutPanelLeft size={13} className="shrink-0" aria-hidden="true" />
-                <span className="hidden lg:inline">面板布局</span>
-                <ChevronDown
-                  size={12}
-                  className={`hidden shrink-0 transition-transform duration-150 lg:inline ${layoutMenuOpen ? "rotate-180" : ""}`}
-                  aria-hidden="true"
-                />
-              </>
-            )}
-            triggerClassName={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 sm:h-7 sm:gap-1.5 sm:px-2.5 sm:text-[11px] ${
-              layoutMenuOpen
-                ? "border-accent/30 bg-accent/10 text-accent"
-                : "border-line/80 bg-muted text-subtle hover:border-accent/40 hover:text-strong"
-            }`}
-          >
+        {hasLayoutActions ? (() => {
+          const layoutMenuContent = (
             <div className="p-1" role="menu" aria-label="面板布局" onKeyDown={handleLayoutMenuKeyDown}>
               {onSelectLayoutPreset ? (
                 <>
@@ -248,22 +227,14 @@ export function WorkspaceToolbar({
                   <div className="space-y-1 px-1 pb-1">
                     {[
                       {
-                        id: "media-dual",
-                        title: "影音双栏",
-                        badge: "默认",
-                        description: "播放列 + 内容单栏",
+                        id: "focus-single",
+                        title: "单栏",
+                        description: "内容单栏专注阅读",
                       },
                       {
                         id: "content-dual",
-                        title: "纯内容双栏",
-                        badge: null,
-                        description: "隐藏播放器 · 双内容并排精读",
-                      },
-                      {
-                        id: "focus-single",
-                        title: "专注单栏",
-                        badge: null,
-                        description: "隐藏播放器 · 内容 100% 宽度",
+                        title: "双栏",
+                        description: "双内容并排对照阅读",
                       },
                     ].map((preset) => {
                       const active = activeLayoutPreset === preset.id;
@@ -286,11 +257,6 @@ export function WorkspaceToolbar({
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center gap-1.5 text-xs font-semibold">
                                 <span className="truncate">{preset.title}</span>
-                                {preset.badge ? (
-                                  <span className="rounded bg-soft px-1 py-0.5 text-[10px] font-medium text-faint">
-                                    {preset.badge}
-                                  </span>
-                                ) : null}
                               </span>
                               <span className="mt-0.5 block truncate text-[11px] text-faint">
                                 {preset.description}
@@ -408,8 +374,93 @@ export function WorkspaceToolbar({
                 </p>
               ) : null}
             </div>
-          </WorkspaceOverflowMenu>
-        ) : null}
+          );
+
+          if (onSelectLayoutPreset) {
+            return (
+              <div
+                ref={layoutSplitAnchorRef}
+                data-testid="toolbar-layout-split"
+                className={`inline-flex h-[22px] shrink-0 items-center overflow-hidden rounded-full border transition-colors sm:h-7 ${
+                  layoutMenuOpen
+                    ? "border-accent/30 bg-accent/10 text-accent"
+                    : "border-line/80 bg-muted text-subtle hover:border-accent/40"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLayoutMenuOpen(false);
+                    onSelectLayoutPreset(nextQuickLayoutPreset);
+                  }}
+                  aria-label="快速切换布局"
+                  title={quickLayoutTooltip}
+                  data-layout-preset={activeLayoutPreset}
+                  className={`inline-flex h-full items-center justify-center pl-2 pr-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30 sm:pl-2.5 sm:pr-2 ${
+                    layoutMenuOpen
+                      ? "text-accent hover:bg-accent/15"
+                      : "text-subtle hover:bg-soft/70 hover:text-strong"
+                  }`}
+                >
+                  <QuickLayoutIcon size={13} className="shrink-0" aria-hidden="true" />
+                </button>
+                <span
+                  aria-hidden="true"
+                  className={`h-3.5 w-px shrink-0 ${layoutMenuOpen ? "bg-accent/25" : "bg-line/90"}`}
+                />
+                <WorkspaceOverflowMenu
+                  open={layoutMenuOpen}
+                  onOpenChange={setLayoutMenuOpen}
+                  anchorRef={layoutSplitAnchorRef}
+                  label="面板布局"
+                  placement="bottom"
+                  menuClassName="w-[272px]"
+                  triggerContent={(
+                    <ChevronDown
+                      size={12}
+                      className={`shrink-0 transition-transform duration-150 ${layoutMenuOpen ? "rotate-180" : ""}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  triggerClassName={`inline-flex h-full items-center justify-center pl-1 pr-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/30 sm:pl-1.5 sm:pr-2 ${
+                    layoutMenuOpen
+                      ? "text-accent hover:bg-accent/15"
+                      : "text-subtle hover:bg-soft/70 hover:text-strong"
+                  }`}
+                >
+                  {layoutMenuContent}
+                </WorkspaceOverflowMenu>
+              </div>
+            );
+          }
+
+          return (
+            <WorkspaceOverflowMenu
+              open={layoutMenuOpen}
+              onOpenChange={setLayoutMenuOpen}
+              label="面板布局"
+              placement="bottom"
+              menuClassName="min-w-[180px]"
+              triggerContent={(
+                <>
+                  <LayoutPanelLeft size={13} className="shrink-0" aria-hidden="true" />
+                  <ChevronDown
+                    size={12}
+                    className={`shrink-0 transition-transform duration-150 ${layoutMenuOpen ? "rotate-180" : ""}`}
+                    aria-hidden="true"
+                  />
+                </>
+              )}
+              triggerClassName={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 sm:h-7 sm:px-2 ${
+                layoutMenuOpen
+                  ? "border-accent/30 bg-accent/10 text-accent"
+                  : "border-line/80 bg-muted text-subtle hover:border-accent/40 hover:text-strong"
+              }`}
+            >
+              {layoutMenuContent}
+            </WorkspaceOverflowMenu>
+          );
+        })() : null}
         {toolbarExtras}
         {onOpenCommandPalette ? (
           <button

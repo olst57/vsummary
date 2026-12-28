@@ -178,13 +178,15 @@ export function createPureContentDualPaneLayout(prevLayout = null, options = {})
   );
   const leftContentId = `${resolvedTools[0]}::dual-left`;
   const rightContentId = `${resolvedTools[1]}::dual-right`;
+  const playerVisible = typeof options.playerVisible === "boolean" ? options.playerVisible : false;
+  const playerVisibleExplicit = typeof options.playerVisibleExplicit === "boolean" ? options.playerVisibleExplicit : false;
   return {
     version: 3,
     sidebarWidth: prevLayout?.sidebarWidth ?? WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
     playerWidth: normalizePlayerWidth(prevLayout?.playerWidth, WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth),
     playerWidthCustomized: Boolean(prevLayout?.playerWidthCustomized),
-    playerVisible: false,
-    playerVisibleExplicit: false,
+    playerVisible,
+    playerVisibleExplicit,
     rememberedContentDualPane: {
       tools: resolvedTools,
       ...(splitPercentages ? { splitPercentages } : {}),
@@ -219,13 +221,15 @@ export function createFocusSinglePaneLayout(prevLayout = null, options = {}) {
     ? options.toolId
     : "ai-summary";
   const contentPanelId = "ai-summary::default";
+  const playerVisible = typeof options.playerVisible === "boolean" ? options.playerVisible : false;
+  const playerVisibleExplicit = typeof options.playerVisibleExplicit === "boolean" ? options.playerVisibleExplicit : false;
   return {
     version: 3,
     sidebarWidth: prevLayout?.sidebarWidth ?? WORKSPACE_LAYOUT_LIMITS.sidebarDefaultWidth,
     playerWidth: normalizePlayerWidth(prevLayout?.playerWidth, WORKSPACE_LAYOUT_LIMITS.playerDefaultWidth),
     playerWidthCustomized: Boolean(prevLayout?.playerWidthCustomized),
-    playerVisible: false,
-    playerVisibleExplicit: false,
+    playerVisible,
+    playerVisibleExplicit,
     rememberedContentDualPane: normalizeRememberedContentDualPane(prevLayout?.rememberedContentDualPane),
     studioLayout: createBalancedStudioLayout(["preview::default", contentPanelId]),
     panelTools: toolId === "ai-summary" ? {} : { [contentPanelId]: toolId },
@@ -270,11 +274,10 @@ export function detectActiveLayoutPreset(layout, scope = "video", mediaPreviewEn
   if (!anchored) {
     return "custom";
   }
-  const playerVisible = layout.playerVisible !== false;
   if (anchored.isDualPane) {
-    return playerVisible ? "media-dual" : "focus-single";
+    return "focus-single";
   }
-  if (!playerVisible && extractContentDualPaneSnapshot(layout.studioLayout, layout.panelTools, scope, mediaPreviewEnabled)) {
+  if (extractContentDualPaneSnapshot(layout.studioLayout, layout.panelTools, scope, mediaPreviewEnabled)) {
     return "content-dual";
   }
   return "custom";

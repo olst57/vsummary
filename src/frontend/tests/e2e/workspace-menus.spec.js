@@ -269,12 +269,12 @@ test("layout menu focus, keyboard navigation, layering, and modal dismissal", as
   await expect(menu).toBeVisible();
   const firstItem = menu.locator('[role="menuitem"]').first();
   await expect(firstItem).toBeFocused();
-  expect(await firstItem.textContent()).toContain("影音双栏");
+  expect(await firstItem.textContent()).toContain("单栏");
 
   await page.keyboard.press("ArrowDown");
-  expect(await page.evaluate(() => document.activeElement?.textContent ?? "")).toContain("纯内容双栏");
+  expect(await page.evaluate(() => document.activeElement?.textContent ?? "")).toContain("双栏");
   await page.keyboard.press("Home");
-  expect(await page.evaluate(() => document.activeElement?.textContent ?? "")).toContain("影音双栏");
+  expect(await page.evaluate(() => document.activeElement?.textContent ?? "")).toContain("单栏");
 
   const popoverZ = await menu.evaluate((node) => Number(getComputedStyle(node.parentElement).zIndex));
   expect(popoverZ).toBe(55);

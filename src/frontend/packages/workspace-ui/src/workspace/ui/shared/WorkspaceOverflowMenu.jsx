@@ -79,6 +79,7 @@ export function WorkspaceOverflowMenu({
   menuRole,
   menuLabel,
   menuClassName = "min-w-[148px]",
+  anchorRef = null,
   triggerContent = null,
   triggerClassName = "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-faint transition-colors hover:bg-soft hover:text-body disabled:cursor-not-allowed disabled:opacity-50",
   children,
@@ -109,12 +110,13 @@ export function WorkspaceOverflowMenu({
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
-    if (isTriggerClippedOutOfView(trigger)) {
+    const anchor = anchorRef?.current ?? trigger;
+    if (isTriggerClippedOutOfView(anchor)) {
       skipRestoreFocusRef.current = true;
       setOpen(false);
       return;
     }
-    const bounds = trigger?.getBoundingClientRect();
+    const bounds = anchor?.getBoundingClientRect();
     const menuEl = menuRef.current;
     const menuBounds = menuEl?.getBoundingClientRect();
     if (!bounds || !menuEl || !menuBounds) {
@@ -148,7 +150,7 @@ export function WorkspaceOverflowMenu({
         : { top: bounds.bottom + POPOVER_GAP },
       maxHeight: Math.max(POPOVER_MIN_HEIGHT, available),
     });
-  }, [placement]);
+  }, [anchorRef, placement]);
 
   useLayoutEffect(() => {
     if (!open) {

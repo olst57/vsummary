@@ -323,7 +323,7 @@ test("createB1DefaultLayout resets to B1 defaults while preserving sidebar and c
 
 test("orthogonal playerVisible and pure-content dual-pane presets preserve anchored preview and remembered pair", () => {
   const initial = createB1DefaultLayout({ sidebarWidth: 300, chatDrawerWidth: 480 });
-  assert.equal(detectActiveLayoutPreset(initial, "video", true), "media-dual");
+  assert.equal(detectActiveLayoutPreset(initial, "video", true), "focus-single");
 
   const pureDual = createPureContentDualPaneLayout(initial, { tools: ["ai-summary", "notes"], splitPercentages: [55, 45] });
   assert.equal(pureDual.playerVisible, false);
@@ -334,10 +334,10 @@ test("orthogonal playerVisible and pure-content dual-pane presets preserve ancho
     splitPercentages: [55, 45],
   });
 
-  // Losslessly toggling playerVisible ON turns pure-content dual-pane into 3-pane custom without changing right subtree
-  const tempThreePane = { ...pureDual, playerVisible: true };
-  assert.equal(detectActiveLayoutPreset(tempThreePane, "video", true), "custom");
-  const backToPureDual = { ...tempThreePane, playerVisible: false };
+  // Losslessly toggling playerVisible ON keeps content-dual identity without changing right subtree
+  const withPlayerDual = { ...pureDual, playerVisible: true };
+  assert.equal(detectActiveLayoutPreset(withPlayerDual, "video", true), "content-dual");
+  const backToPureDual = { ...withPlayerDual, playerVisible: false };
   assert.equal(detectActiveLayoutPreset(backToPureDual, "video", true), "content-dual");
   assert.deepEqual(extractContentDualPaneSnapshot(backToPureDual.studioLayout, backToPureDual.panelTools, "video", true), {
     tools: ["ai-summary", "notes"],
@@ -351,6 +351,22 @@ test("orthogonal playerVisible and pure-content dual-pane presets preserve ancho
     tools: ["ai-summary", "notes"],
     splitPercentages: [55, 45],
   });
+
+  // Explicit playerVisible option lets single/dual switches stay orthogonal to player visibility
+  const dualKeepingPlayer = createPureContentDualPaneLayout(
+    { ...focusSingle, playerVisible: true, playerVisibleExplicit: true },
+    { playerVisible: true, playerVisibleExplicit: true },
+  );
+  assert.equal(dualKeepingPlayer.playerVisible, true);
+  assert.equal(dualKeepingPlayer.playerVisibleExplicit, true);
+  assert.equal(detectActiveLayoutPreset(dualKeepingPlayer, "video", true), "content-dual");
+  const singleKeepingPlayer = createFocusSinglePaneLayout(dualKeepingPlayer, {
+    toolId: "mindmap",
+    playerVisible: true,
+    playerVisibleExplicit: true,
+  });
+  assert.equal(singleKeepingPlayer.playerVisible, true);
+  assert.equal(detectActiveLayoutPreset(singleKeepingPlayer, "video", true), "focus-single");
 
   // Switching back to pure-content dual-pane without explicit tools restores remembered pair & ratio
   const restoredDual = createPureContentDualPaneLayout(focusSingle);

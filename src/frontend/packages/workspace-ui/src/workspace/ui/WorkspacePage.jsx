@@ -1031,48 +1031,20 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       return;
     }
     setCitationLocateToast(null);
-    if (presetId === "media-dual") {
-      if (isSinglePaneViewport) {
-        setB1ActivePane("player");
-      }
-      setLayout((current) => {
-        const anchored = getB1AnchoredParts(current.studioLayout, current.panelTools, studioScope, mediaPreviewEnabled);
-        if (anchored?.isDualPane) {
-          return {
-            ...current,
-            playerVisible: true,
-            playerVisibleExplicit: true,
-          };
-        }
-        const preferredTool = (
-          focusedTargetToolId
-          && focusedTargetToolId !== "preview"
-          && isPanelAllowedForScope(focusedTargetToolId, "video")
-        )
-          ? focusedTargetToolId
-          : "ai-summary";
-        const contentPanelId = "ai-summary::default";
-        return {
-          ...current,
-          playerVisible: true,
-          playerVisibleExplicit: true,
-          studioLayout: {
-            type: "split",
-            direction: "row",
-            children: ["preview::default", contentPanelId],
-          },
-          panelTools: preferredTool === "ai-summary" ? {} : { [contentPanelId]: preferredTool },
-        };
-      });
-      setFocusedPanel("ai-summary::default");
-      return;
-    }
     if (presetId === "content-dual") {
-      const nextDualLayout = createPureContentDualPaneLayout(layout, options);
+      if (isPlayerPaneShown && isSidebarOpen && typeof window !== "undefined" && window.innerWidth < 1220) {
+        setIsSidebarOpen(false);
+      }
+      const nextDualLayout = createPureContentDualPaneLayout(layout, {
+        ...options,
+        playerVisible: layout.playerVisible,
+        playerVisibleExplicit: layout.playerVisibleExplicit,
+      });
       const nextRightIds = getStudioPanelIds(nextDualLayout.studioLayout).filter((id) => id !== "preview::default");
-      setLayout((current) => ({
-        ...createPureContentDualPaneLayout(current, options),
-        playerVisibleExplicit: true,
+      setLayout((current) => createPureContentDualPaneLayout(current, {
+        ...options,
+        playerVisible: current.playerVisible,
+        playerVisibleExplicit: current.playerVisibleExplicit,
       }));
       setFocusedPanel(nextRightIds[0] ?? null);
       return;
@@ -1085,9 +1057,10 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       )
         ? focusedTargetToolId
         : (b1RightToolId && b1RightToolId !== "preview" ? b1RightToolId : "ai-summary");
-      setLayout((current) => ({
-        ...createFocusSinglePaneLayout(current, { toolId: preferredTool }),
-        playerVisibleExplicit: true,
+      setLayout((current) => createFocusSinglePaneLayout(current, {
+        toolId: preferredTool,
+        playerVisible: current.playerVisible,
+        playerVisibleExplicit: current.playerVisibleExplicit,
       }));
       setFocusedPanel("ai-summary::default");
     }

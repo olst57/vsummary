@@ -520,18 +520,22 @@ test("tool bar switching, D3 follow-playback sync, chapter seek, separator resiz
   const tokenAfterBottomSplit = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
   expect(tokenAfterBottomSplit).toBe("player-persisted");
 
-  // Top toolbar "面板布局" -> "纯内容双栏" (hides player, keeps <video> mounted, shows 2 content panes)
+  // Top toolbar "面板布局" -> "双栏" (strictly orthogonal: keeps player visible & <video> mounted, shows 2 content panes)
   await page.getByRole("button", { name: "面板布局" }).click();
-  await page.getByRole("menuitem", { name: /纯内容双栏/ }).click();
-  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
-  await expect(page.locator('[data-b1-pane="player"]')).toBeHidden();
+  await page.getByRole("menuitem", { name: /^双栏/ }).click();
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
+  await expect(page.locator('[data-b1-pane="player"]')).toBeVisible();
   await expect(page.locator(".workspace-mosaic")).toBeVisible();
   await expect(page.locator(".workspace-mosaic-window")).toHaveCount(2);
   const tokenInPureDual = await page.evaluate(() => document.querySelector('[data-b1-pane="player"] video')?.__b1KeepAliveToken ?? null);
   expect(tokenInPureDual).toBe("player-persisted");
 
-  // Press "P" to temporarily reveal player alongside the 2 content panes, then "P" again to collapse losslessly
+  // Press "P" to hide player losslessly while keeping the 2 content panes, then "P" again to reveal and hide
   await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
+  await expect(page.locator('[data-b1-pane="player"]')).toBeHidden();
+  await expect(page.locator(".workspace-mosaic-window")).toHaveCount(2);
   await page.keyboard.press("p");
   await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "true");
   await expect(page.locator('[data-b1-pane="player"]')).toBeVisible();
@@ -541,7 +545,7 @@ test("tool bar switching, D3 follow-playback sync, chapter seek, separator resiz
   await expect(page.locator('[data-b1-pane="player"]')).toBeHidden();
   await expect(page.locator(".workspace-mosaic-window")).toHaveCount(2);
 
-  // Pair chip "概括 + 笔记" switches pure-content dual pane to AI 概括 + 我的笔记
+  // Pair chip "概括 + 笔记" switches dual pane to AI 概括 + 我的笔记 while preserving hidden player
   await page.getByRole("button", { name: "面板布局" }).click();
   await page.getByRole("menuitem", { name: "概括 + 笔记" }).click();
   await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
@@ -1038,14 +1042,17 @@ test("orthogonal player toggle: auto-pause, hidden shortcuts, narrow keep-alive 
   await firstMenuItem.focus();
   await page.keyboard.press("ArrowDown");
   const focusedAfterDown = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
-  expect(focusedAfterDown).toContain("纯内容双栏");
+  expect(focusedAfterDown).toContain("双栏");
   await page.keyboard.press("Home");
   const focusedAfterHome = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
-  expect(focusedAfterHome).toContain("影音双栏");
+  expect(focusedAfterHome).toContain("单栏");
   await page.keyboard.press("Escape");
 
-  // 5. Switch to pure-content dual-pane WITHOUT 逐字稿 ("概括 + 笔记"), click citation [1]:
+  // 5. Hide player via "P" and switch to dual-pane WITHOUT 逐字稿 ("概括 + 笔记"), click citation [1]:
   //    must NOT pop open player, must NOT auto-play, and must show dual-action toast
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
   await page.getByRole("button", { name: "面板布局" }).click();
   await page.getByRole("menuitem", { name: "概括 + 笔记" }).click();
   await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
@@ -1096,8 +1103,11 @@ test("orthogonal player toggle: auto-pause, hidden shortcuts, narrow keep-alive 
   expect(await page.evaluate(() => window.__videoStats.playCalls)).toBeGreaterThan(playCallsBeforePalette);
 
   // 6. Desktop hidden -> Narrow single-pane -> 1-step toggle, citation reveal, & <video> keep-alive
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.keyboard.press("p");
+  await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
   await page.getByRole("button", { name: "面板布局" }).click();
-  await page.getByRole("menuitem", { name: /专注单栏/ }).click();
+  await page.getByRole("menuitem", { name: /^单栏/ }).click();
   await expect(page.locator('[data-b1-split="true"]')).toHaveAttribute("data-player-visible", "false");
 
   await page.setViewportSize({ width: 700, height: 900 });
