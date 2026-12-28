@@ -42,6 +42,11 @@ _LABELS: dict[str, dict[str, str]] = {
         "show_chapter_transcript": "Show transcript for this chapter",
     },
 }
+_ZH_KNOWLEDGE_CARD_KIND_LABELS: dict[str, str] = {
+    "concept": "概念",
+    "method": "方法",
+    "insight": "观点",
+}
 _TRANSCRIPT_TITLE_PATTERN = re.compile(r"# .+ (转写稿|Transcript)")
 _TRANSCRIPT_SECTIONS = ("## 原文转写", "## Transcript")
 _CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
@@ -339,6 +344,8 @@ def _render_knowledge_card(card: dict[str, Any], index: int, labels: dict[str, s
     title = flatten_single_line(_require_text(card.get("title"), f"cards[{index}].title"))
     raw_kind = card.get("kind")
     kind = flatten_single_line(raw_kind) if isinstance(raw_kind, str) and raw_kind.strip() else normalize_knowledge_card_kind(raw_kind)
+    if labels is _LABELS["zh"]:
+        kind = _ZH_KNOWLEDGE_CARD_KIND_LABELS.get(kind.lower(), kind)
     raw_summary = card.get("summary")
     summary = raw_summary.strip() if isinstance(raw_summary, str) else ""
     raw_details = card.get("details")

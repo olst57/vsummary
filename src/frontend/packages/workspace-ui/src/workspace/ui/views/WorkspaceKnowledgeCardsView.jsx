@@ -64,8 +64,22 @@ const CARD_DETAILS_MARKDOWN_COMPONENTS = {
   },
 };
 
+const KNOWLEDGE_CARD_KIND_LABELS = {
+  concept: "概念",
+  method: "方法",
+  insight: "观点",
+};
+
 function flattenMarkdownSingleLine(value) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+export function formatKnowledgeCardKind(kind) {
+  const cleaned = flattenMarkdownSingleLine(kind);
+  if (!cleaned) {
+    return "";
+  }
+  return KNOWLEDGE_CARD_KIND_LABELS[cleaned.toLowerCase()] ?? cleaned;
 }
 
 export function buildCardMarkdown(card) {
@@ -75,7 +89,7 @@ export function buildCardMarkdown(card) {
   lines.push("");
 
   const meta = [];
-  const kind = flattenMarkdownSingleLine(card?.kind);
+  const kind = formatKnowledgeCardKind(card?.kind);
   if (kind) {
     meta.push(`- 类型：${kind}`);
   }
@@ -254,50 +268,53 @@ export function WorkspaceKnowledgeCardsView({
         </button>
       </div>
       <div data-testid="knowledge-cards-list" className="flex min-w-0 flex-col gap-2.5">
-        {knowledgeCards.cards.map((card) => (
-          <article
-            key={card.id}
-            className="workspace-elevated-panel w-full min-w-0 overflow-hidden rounded-2xl border px-4 py-3 transition-colors hover:border-line-strong"
-          >
-            <div className="flex min-w-0 items-center justify-between gap-2.5">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                {card.kind ? (
-                  <span className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">
-                    {card.kind}
-                  </span>
-                ) : null}
-                <h3 className="min-w-0 break-words text-sm font-bold leading-snug text-strong">{card.title}</h3>
+        {knowledgeCards.cards.map((card) => {
+          const kindLabel = formatKnowledgeCardKind(card.kind);
+          return (
+            <article
+              key={card.id}
+              className="workspace-elevated-panel w-full min-w-0 overflow-hidden rounded-2xl border px-4 py-3 transition-colors hover:border-line-strong"
+            >
+              <div className="flex min-w-0 items-center justify-between gap-2.5">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  {kindLabel ? (
+                    <span className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-1.5 py-0.5 text-[11px] font-semibold text-accent">
+                      {kindLabel}
+                    </span>
+                  ) : null}
+                  <h3 className="min-w-0 break-words text-sm font-bold leading-snug text-strong">{card.title}</h3>
+                </div>
+                <CopyToClipboardButton text={buildCardMarkdown(card)} iconSize={12} className="shrink-0" />
               </div>
-              <CopyToClipboardButton text={buildCardMarkdown(card)} iconSize={12} className="shrink-0" />
-            </div>
-            {card.summary ? (
-              <p className="mt-1.5 whitespace-pre-line break-words text-[13px] leading-relaxed text-subtle">{card.summary}</p>
-            ) : null}
-            {card.details ? (
-              <div className="mt-1 min-w-0 max-w-full break-words text-[13px] leading-relaxed text-body">
-                <ReactMarkdown
-                  urlTransform={defaultUrlTransform}
-                  remarkPlugins={CARD_DETAILS_REMARK_PLUGINS}
-                  components={CARD_DETAILS_MARKDOWN_COMPONENTS}
-                >
-                  {card.details}
-                </ReactMarkdown>
-              </div>
-            ) : null}
-            {card.tags?.length ? (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {card.tags.map((tag) => (
-                  <span
-                    key={`${card.id}-${tag}`}
-                    className="max-w-full break-words rounded-full border border-line/70 bg-soft/80 px-2 py-0.5 text-[11px] font-medium text-subtle"
+              {card.summary ? (
+                <p className="mt-1.5 whitespace-pre-line break-words text-[13px] leading-relaxed text-subtle">{card.summary}</p>
+              ) : null}
+              {card.details ? (
+                <div className="mt-1 min-w-0 max-w-full break-words text-[13px] leading-relaxed text-body">
+                  <ReactMarkdown
+                    urlTransform={defaultUrlTransform}
+                    remarkPlugins={CARD_DETAILS_REMARK_PLUGINS}
+                    components={CARD_DETAILS_MARKDOWN_COMPONENTS}
                   >
-                    {tag}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-          </article>
-        ))}
+                    {card.details}
+                  </ReactMarkdown>
+                </div>
+              ) : null}
+              {card.tags?.length ? (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {card.tags.map((tag) => (
+                    <span
+                      key={`${card.id}-${tag}`}
+                      className="max-w-full break-words rounded-full border border-line/70 bg-soft/80 px-2 py-0.5 text-[11px] font-medium text-subtle"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </article>
+          );
+        })}
       </div>
     </div>
   );

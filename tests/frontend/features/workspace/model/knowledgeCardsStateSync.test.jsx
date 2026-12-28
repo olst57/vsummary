@@ -9,7 +9,11 @@ import { workspaceReducer } from "@workspace/workspace/model/workspaceReducer";
 import { createInitialWorkspaceState } from "@workspace/workspace/model/workspaceState";
 import { buildWorkspaceToolExportActions } from "@workspace/workspace/ui/workspaceToolExports";
 import { toWorkspaceKnowledgeCards } from "@workspace/workspace/model/workspaceViewModel";
-import { WorkspaceKnowledgeCardsView, buildCardMarkdown } from "@workspace/workspace/ui/views/WorkspaceKnowledgeCardsView";
+import {
+  WorkspaceKnowledgeCardsView,
+  buildCardMarkdown,
+  formatKnowledgeCardKind,
+} from "@workspace/workspace/ui/views/WorkspaceKnowledgeCardsView";
 
 function createApiStub(overrides = {}) {
   return {
@@ -468,6 +472,16 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
     expect(md).toContain("- 关键词：关键词1 第二行");
     expect(md).toContain("第一段\n\n- 列表项");
 
+    expect(formatKnowledgeCardKind("concept")).toBe("概念");
+    expect(formatKnowledgeCardKind("METHOD")).toBe("方法");
+    expect(formatKnowledgeCardKind("insight")).toBe("观点");
+    expect(formatKnowledgeCardKind("custom")).toBe("custom");
+    expect(formatKnowledgeCardKind("   ")).toBe("");
+
+    expect(buildCardMarkdown({ title: "概念卡", kind: "concept", summary: "S", details: "D" })).toContain("- 类型：概念");
+    expect(buildCardMarkdown({ title: "方法卡", kind: "method", summary: "S", details: "D" })).toContain("- 类型：方法");
+    expect(buildCardMarkdown({ title: "观点卡", kind: "insight", summary: "S", details: "D" })).toContain("- 类型：观点");
+
     const parsed = toWorkspaceKnowledgeCards({
       series_id: "s1",
       video_id: "v1",
@@ -564,6 +578,26 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
               keywords: [],
               relatedCardIds: [],
             },
+            {
+              id: "c-method",
+              title: "方法论卡片",
+              kind: "method",
+              summary: "方法摘要",
+              details: "方法详情",
+              tags: [],
+              keywords: [],
+              relatedCardIds: [],
+            },
+            {
+              id: "c-insight",
+              title: "观点卡片",
+              kind: "insight",
+              summary: "观点摘要",
+              details: "观点详情",
+              tags: [],
+              keywords: [],
+              relatedCardIds: [],
+            },
           ],
         }}
         knowledgeCardsGenerating={false}
@@ -574,6 +608,13 @@ describe("Knowledge cards state isolation, recovery, invalidation, export gating
         onClearKnowledgeCardsFeedback={() => {}}
       />,
     );
+
+    expect(screen.getByText("概念")).toBeTruthy();
+    expect(screen.getByText("方法")).toBeTruthy();
+    expect(screen.getByText("观点")).toBeTruthy();
+    expect(screen.queryByText("concept")).toBeNull();
+    expect(screen.queryByText("method")).toBeNull();
+    expect(screen.queryByText("insight")).toBeNull();
 
     const article = container.querySelector("article");
     expect(article?.className).toContain("min-w-0");

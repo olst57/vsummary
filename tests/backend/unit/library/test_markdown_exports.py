@@ -52,11 +52,42 @@ class MarkdownExportTests(unittest.TestCase):
 
         self.assertIn("# 第一讲 知识卡片\n", markdown)
         self.assertIn("## 冷启动\n", markdown)
-        self.assertIn("- 类型：method\n", markdown)
+        self.assertIn("- 类型：方法\n", markdown)
         self.assertIn("- 标签：增长、产品\n", markdown)
         self.assertIn("- 关键词：曝光\n", markdown)
         self.assertIn("### 摘要\n先解决曝光问题。\n", markdown)
         self.assertIn("### 详情\n围绕目标用户正在关注的话题发布内容。\n", markdown)
+
+    def test_renders_knowledge_card_kind_labels_by_language(self) -> None:
+        zh_markdown = render_knowledge_cards_markdown(
+            {
+                "title": "第一讲",
+                "cards": [
+                    {"title": "概念卡", "kind": "concept", "summary": "核心概念说明", "details": "详细说明"},
+                    {"title": "方法卡", "kind": "METHOD", "summary": "方法步骤说明", "details": "详细说明"},
+                    {"title": "观点卡", "kind": "insight", "summary": "反常识观点说明", "details": "详细说明"},
+                ],
+            }
+        )
+        self.assertIn("- 类型：概念\n", zh_markdown)
+        self.assertIn("- 类型：方法\n", zh_markdown)
+        self.assertIn("- 类型：观点\n", zh_markdown)
+
+        en_markdown = render_knowledge_cards_markdown(
+            {
+                "title": "Lecture 1",
+                "cards": [
+                    {
+                        "title": "Cold Start",
+                        "kind": "method",
+                        "summary": "Solve initial distribution first.",
+                        "details": "Publish around topics your target audience already searches for.",
+                    }
+                ],
+            }
+        )
+        self.assertIn("# Lecture 1 Knowledge Cards\n", en_markdown)
+        self.assertIn("- Type: method\n", en_markdown)
 
     def test_rejects_invalid_knowledge_card_payload(self) -> None:
         with self.assertRaisesRegex(ValueError, "cards 必须是数组"):
