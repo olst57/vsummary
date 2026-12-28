@@ -39,4 +39,4 @@ PyExecJS>=1.5,<2
 ruamel.yaml>=0.18.10,<0.20
 gmssl>=3.2,<4
 
-filelock>=3.16,<4
+filelock>=4.7.0,<5

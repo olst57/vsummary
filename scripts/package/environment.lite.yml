@@ -16,7 +16,7 @@ dependencies:
     - alembic>=1.14,<2
     - PyMySQL>=1.1,<2
     - opencc-python-reimplemented>=0.1,<1
-    - filelock>=3.16,<4
+    - filelock>=4.7.0,<5
     - huggingface-hub>=0.24,<1
     - dashscope>=1.24,<2
     - httpx>=0.27,<1
