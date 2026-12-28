@@ -4,11 +4,11 @@
 
 $ErrorActionPreference = 'Stop'
 
-$GoVersionText  = 'go1.27.4'
-$ZipName        = 'go1.27.4.windows-amd64.zip'
-$ExpectedSha256 = '178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e'
-$ExpectedSize   = 79077744
-$DownloadUrl    = 'https://go.dev/dl/go1.27.4.windows-amd64.zip'
+$GoVersionText  = 'go1.27.5'
+$ZipName        = 'go1.27.5.windows-amd64.zip'
+$ExpectedSha256 = 'd32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847'
+$ExpectedSize   = 79174232
+$DownloadUrl    = 'https://go.dev/dl/go1.27.5.windows-amd64.zip'
 
 function Get-Sha256([string]$Path) {
     try {

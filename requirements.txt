@@ -12,16 +12,16 @@ huggingface-hub>=0.24,<1
 dashscope>=1.24,<2
 httpx>=0.27,<1
 mcp>=1.9,<2
-litellm==1.74.0
+litellm==1.114.2
 markdown-it-py>=3,<4
 langgraph>=0.3,<1
 lancedb>=0.30.2,<1
 pandas>=2.2,<3
-pillow>=11,<12
+pillow>=13,<14
 llama-index-core>=0.12,<1
 llama-index-vector-stores-lancedb>=0.4,<1
 llama-index-embeddings-openai>=0.3,<1
-yt-dlp[default]>=2024.1,<2027
+yt-dlp[default]>=2024.1,<2028
 # JS runtime yt-dlp needs to solve YouTube challenges.
 deno>=2,<3
 DrissionPage>=4.1,<5
@@ -39,4 +39,4 @@ PyExecJS>=1.5,<2
 ruamel.yaml>=0.18.10,<0.20
 gmssl>=3.2,<4
 
-filelock>=3.16,<4
+filelock>=4.7.0,<5

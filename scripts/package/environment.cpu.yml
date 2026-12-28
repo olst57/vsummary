@@ -17,24 +17,24 @@ dependencies:
     - PyMySQL>=1.1,<2
     - faster-whisper>=1.1,<2
     - opencc-python-reimplemented>=0.1,<1
-    - filelock>=3.16,<4
+    - filelock>=4.7.0,<5
     - huggingface-hub>=0.24,<1
     - dashscope>=1.24,<2
     - httpx>=0.27,<1
     - markdown-it-py>=3,<4
     - mcp>=1.9,<2
-    - litellm==1.74.0
+    - litellm==1.114.2
     - langgraph>=0.3,<1
     - lancedb>=0.30.2,<1
     - pandas>=2.2,<3
-    - pillow>=11,<12
+    - pillow>=13,<14
     - llama-index-core>=0.12,<1
     - llama-index-vector-stores-lancedb>=0.4,<1
     - llama-index-embeddings-openai>=0.3,<1
     - fastembed==0.9.1
     - onnxruntime>=1.20,<2
     - deno>=2,<3
-    - yt-dlp[default]>=2024.1,<2027
+    - yt-dlp[default]>=2024.1,<2028
     - DrissionPage>=4.1,<5
     - srt>=3.5,<4
     - chaoxing-downloader==0.1.3
