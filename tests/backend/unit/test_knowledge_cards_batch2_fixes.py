@@ -256,8 +256,13 @@ def test_bug05_and_bug06_export_handles_legacy_empty_fields_and_flattens_single_
 
 def test_bug06_generator_normalizes_kind_aliases_and_clamps_title_and_kind() -> None:
     assert normalize_knowledge_card_kind("核心概念") == "concept"
+    assert normalize_knowledge_card_kind("概念") == "concept"
     assert normalize_knowledge_card_kind("方法论") == "method"
+    assert normalize_knowledge_card_kind("方法") == "method"
     assert normalize_knowledge_card_kind("反常识洞见") == "insight"
+    assert normalize_knowledge_card_kind("洞见") == "insight"
+    assert normalize_knowledge_card_kind("观点") == "insight"
+    assert normalize_knowledge_card_kind("核心观点") == "insight"
     assert normalize_knowledge_card_kind("K" * 100) == "concept"
 
     raw_response = json.dumps(

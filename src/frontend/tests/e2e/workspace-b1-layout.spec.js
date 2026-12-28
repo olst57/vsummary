@@ -617,9 +617,9 @@ test("Phase 2: Ctrl+K command palette (with IME guard & inert), player shortcuts
   await expect(playerToggleBtn).toHaveText("");
   const badgeOrder = await page.evaluate(() => {
     const playerBtn = document.querySelector('header button[aria-label="显示播放器"]');
-    const layoutBtn = document.querySelector('header button[aria-label="面板布局"]');
+    const layoutBtn = document.querySelector('header [data-testid="toolbar-layout-split"]') ?? document.querySelector('header button[aria-label="面板布局"]');
     const healthBtn = Array.from(document.querySelectorAll("button")).find((node) => node.textContent?.includes("待配置 (3)"));
-    const sourceBadge = Array.from(document.querySelectorAll("header *")).find((node) => node.textContent?.trim() === "Source");
+    const sourceBadge = Array.from(document.querySelectorAll("header button, header span")).find((node) => /^(?:v\.)?Source$/.test(node.textContent?.trim() ?? ""));
     const cmdBtn = document.querySelector('header button[aria-label="打开命令面板"]');
     const chatBtn = document.querySelector('header button[aria-label="打开分析助手"]');
     if (!playerBtn || !layoutBtn || !healthBtn || !sourceBadge || !cmdBtn || !chatBtn) return null;
