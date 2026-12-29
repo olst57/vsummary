@@ -1,6 +1,6 @@
 import { WorkspaceSeriesOverviewView } from "@workspace/workspace/ui/views/WorkspaceSeriesOverviewView";
 import { WorkspaceProvider } from "@workspace/runtime/WorkspaceProvider";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 function expand(title) {
@@ -91,29 +91,51 @@ describe("WorkspaceSeriesOverviewView", () => {
   });
 
   it("keeps previous Markdown through failure, cancels and reloads after success", async () => {
-    let emit;
+    const unsubscribed = new WeakSet();
     const api = {
       loadSeriesDigest: vi.fn().mockResolvedValueOnce({ content: "**旧版**", stale: true })
         .mockResolvedValue({ content: "新版" }),
       generateSeriesDigest: vi.fn().mockResolvedValue({ job_id: "job" }),
-      subscribeDurableJobProgress: vi.fn((_, listener) => { emit = listener; return vi.fn(); }),
+      subscribeDurableJobProgress: vi.fn((_, listener) => () => {
+        unsubscribed.add(listener);
+      }),
       cancelDurableJob: vi.fn(),
     };
+    async function startRegeneration(expectedCount) {
+      await act(async () => {
+        expand("重新生成");
+      });
+      const cancelButton = await screen.findByRole("button", { name: "取消生成" });
+      await waitFor(() => {
+        expect(api.subscribeDurableJobProgress).toHaveBeenCalledTimes(expectedCount);
+      });
+      const listener = api.subscribeDurableJobProgress.mock.calls[expectedCount - 1][1];
+      const emit = (event) => {
+        if (unsubscribed.has(listener)) {
+          throw new Error("Attempted to emit on an unsubscribed durable job listener");
+        }
+        return listener(event);
+      };
+      return { cancelButton, emit };
+    }
     renderView({ api, features: { seriesDigest: true } });
     await screen.findByText("旧版");
     expect(api.generateSeriesDigest).not.toHaveBeenCalled();
-    expand("重新生成");
-    await screen.findByRole("button", { name: "取消生成" });
-    await act(() => emit({ status: "failed", error: "超时" }));
+
+    const first = await startRegeneration(1);
+    await act(() => first.emit({ status: "failed", error: "超时" }));
     expect(screen.getByRole("alert")).toHaveTextContent("超时");
     expect(screen.getByText("旧版")).toBeInTheDocument();
-    expand("重新生成");
-    fireEvent.click(await screen.findByRole("button", { name: "取消生成" }));
+
+    const second = await startRegeneration(2);
+    await act(async () => {
+      fireEvent.click(second.cancelButton);
+    });
     expect(api.cancelDurableJob).toHaveBeenCalledWith("job");
-    await act(() => emit({ status: "cancelled" }));
-    expand("重新生成");
-    await screen.findByRole("button", { name: "取消生成" });
-    await act(() => emit({ status: "completed" }));
+    await act(() => second.emit({ status: "cancelled" }));
+
+    const third = await startRegeneration(3);
+    await act(() => third.emit({ status: "completed" }));
     await screen.findByText("新版");
     expect(screen.queryByText("旧版")).toBeNull();
   });
