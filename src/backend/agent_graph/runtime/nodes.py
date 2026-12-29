@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from time import monotonic
 
-from backend.agent.context.budget import fits_context_budget
+from backend.agent.context.budget import estimate_tokens, fits_context_budget
 from backend.agent.memory.context import AgentContext
 from backend.agent.schemas.messages import AgentChatMessage
 from backend.agent_graph.runtime.state import AgentGraphState
@@ -58,40 +58,29 @@ def build_video_context_node(
         if not series_id or not video_id:
             raise ValueError("video scope 缺少 series_id 或 video_id。")
 
-        summary = workspace.get_video_summary(series_id, video_id)
-        transcript = workspace.get_video_transcript(series_id, video_id)
-        summary_item = _build_video_summary_context_item(state, summary)
-        transcript_item = _build_full_transcript_context_item(transcript)
-        visual_reader = getattr(workspace, "get_video_visual_evidence", None)
-        visual_item = _build_visual_evidence_context_item(
-            visual_reader(series_id, video_id) if callable(visual_reader) else None
-        )
-
-        retrieval_results: list[dict[str, object]] = []
-        if summary_item:
-            retrieval_results.append(summary_item)
-        if visual_item:
-            retrieval_results.append(visual_item)
-        if transcript_item and _fits_context_budget(
-            state=state,
-            items=[item for item in [summary_item, visual_item, transcript_item] if item],
+        retrieval_results, mode, summary_included = build_video_injected_context_items(
+            workspace=workspace,
+            series_id=series_id,
+            video_id=video_id,
+            user_message=str(state["user_message"]),
+            memory_messages=list(state.get("memory_messages", [])),
             context_window_tokens=context_window_tokens,
             reserved_output_tokens=reserved_output_tokens,
-        ):
-            retrieval_results.append(transcript_item)
-            mode = "full_transcript"
-        else:
-            retrieval_results.extend(_search_video_transcript(
-                retrieval_service=retrieval_service,
-                state=state,
-                query=str(state["user_message"]),
-            ))
-            mode = "summary_plus_transcript_rag"
+        )
+        if mode != "full_transcript":
+            retrieval_results = [
+                *retrieval_results,
+                *_search_video_transcript(
+                    retrieval_service=retrieval_service,
+                    state=state,
+                    query=str(state["user_message"]),
+                ),
+            ]
 
         next_state = dict(state)
         next_state["retrieval_results"] = retrieval_results
         next_state["video_context_mode"] = mode
-        next_state["video_summary_included"] = summary_item is not None
+        next_state["video_summary_included"] = summary_included
         return next_state
 
     return build_video_context
@@ -890,6 +879,82 @@ def _normalize_web_search_result(item: dict[str, object], *, index: int) -> dict
     }
 
 
+def build_video_injected_context_items(
+    *,
+    workspace,
+    series_id: str,
+    video_id: str,
+    user_message: str = "",
+    memory_messages: list[dict[str, object]] | None = None,
+    context_window_tokens: int,
+    reserved_output_tokens: int,
+) -> tuple[list[dict[str, object]], str, bool]:
+    """按与 `build_video_context` 完全一致的预算截断规则构造单视频静态注入条目。
+
+    当「概括 + 视觉证据 + 完整转写」整体超出可用输入预算时，与图节点一致放弃
+    完整转写并标记为 `summary_plus_transcript_rag`（不触发 RAG 检索，保持轻量）。
+    """
+    state_stub: dict[str, object] = {
+        "series_id": series_id,
+        "video_id": video_id,
+        "user_message": user_message,
+        "memory_messages": list(memory_messages or []),
+    }
+    summary = workspace.get_video_summary(series_id, video_id)
+    transcript = workspace.get_video_transcript(series_id, video_id)
+    summary_item = _build_video_summary_context_item(state_stub, summary)
+    transcript_item = _build_full_transcript_context_item(transcript)
+    visual_reader = getattr(workspace, "get_video_visual_evidence", None)
+    visual_item = _build_visual_evidence_context_item(
+        visual_reader(series_id, video_id) if callable(visual_reader) else None
+    )
+
+    base_items: list[dict[str, object]] = []
+    if summary_item:
+        base_items.append(summary_item)
+    if visual_item:
+        base_items.append(visual_item)
+    if transcript_item and _fits_context_budget(
+        state=state_stub,
+        items=[*base_items, transcript_item],
+        context_window_tokens=context_window_tokens,
+        reserved_output_tokens=reserved_output_tokens,
+    ):
+        return [*base_items, transcript_item], "full_transcript", summary_item is not None
+    return base_items, "summary_plus_transcript_rag", summary_item is not None
+
+
+def estimate_video_scope_context_tokens(
+    *,
+    workspace,
+    context: AgentContext,
+    memory_messages: list[dict[str, object]],
+    window_tokens: int,
+    reserved_output_tokens: int,
+) -> int:
+    """估算单视频作用域实际会注入 LLM 的正文（概括/视觉证据/完整转写）token 数。
+
+    非 `video` 作用域或缺少 `series_id`/`video_id` 时返回 0；全程不触发 RAG/LLM。
+    """
+    if workspace is None or context.scope_type != "video":
+        return 0
+    series_id = str(context.series_id or "").strip()
+    video_id = str(context.video_id or "").strip()
+    if not series_id or not video_id:
+        return 0
+    injected_items, _mode, _has_summary = build_video_injected_context_items(
+        workspace=workspace,
+        series_id=series_id,
+        video_id=video_id,
+        memory_messages=memory_messages,
+        context_window_tokens=window_tokens,
+        reserved_output_tokens=reserved_output_tokens,
+    )
+    if not injected_items:
+        return 0
+    return estimate_tokens(injected_items)
+
+
 def _build_video_summary_context_item(state: AgentGraphState, summary) -> dict[str, object] | None:
     """把视频总结 DTO 投影为本地上下文条目（含一句话/核心问题/要点）。
 
@@ -930,9 +995,12 @@ def _build_full_transcript_context_item(transcript) -> dict[str, object] | None:
     """把完整转写 DTO 投影为本地上下文条目（每行带 `[mm:ss]` 时间戳）。"""
     if transcript is None:
         return None
+    raw_segments = getattr(transcript, "segments", None)
+    if not isinstance(raw_segments, (list, tuple)):
+        return None
     lines: list[str] = []
     segments: list[dict[str, object]] = []
-    for segment in getattr(transcript, "segments", []):
+    for segment in raw_segments:
         text = str(getattr(segment, "text", "")).strip()
         if not text:
             continue
@@ -956,8 +1024,8 @@ def _build_full_transcript_context_item(transcript) -> dict[str, object] | None:
         "source_type": "transcript_full",
         "source_family": "transcript",
         "doc_id": f"series:{getattr(transcript, 'series_id', '')}:video:{getattr(transcript, 'video_id', '')}:transcript_full",
-        "start_seconds": getattr(transcript, "segments", [None])[0].start_seconds if getattr(transcript, "segments", []) else None,
-        "end_seconds": getattr(transcript, "segments", [None])[-1].end_seconds if getattr(transcript, "segments", []) else None,
+        "start_seconds": raw_segments[0].start_seconds if raw_segments else None,
+        "end_seconds": raw_segments[-1].end_seconds if raw_segments else None,
         "text": text,
         "snippet": text,
         "segments": segments,
@@ -968,8 +1036,11 @@ def _build_visual_evidence_context_item(visual_evidence) -> dict[str, object] | 
     """把逐帧视觉文字证据投影为视频级上下文，不携带图片二进制。"""
     if visual_evidence is None:
         return None
+    raw_frames = getattr(visual_evidence, "frames", None)
+    if not isinstance(raw_frames, (list, tuple)):
+        return None
     lines = []
-    for frame in getattr(visual_evidence, "frames", []):
+    for frame in raw_frames:
         text = str(getattr(frame, "text", "")).strip()
         if text:
             lines.append(f"[{_format_seconds(getattr(frame, 'timestamp_seconds', 0.0))}] {text}")

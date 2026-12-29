@@ -12,11 +12,25 @@ token 估算采用"UTF-8 字节数 / 3"的近似；这是一种"宁可高估也�
 from __future__ import annotations
 
 from math import ceil
+from typing import Protocol
 
 from pydantic import BaseModel, Field
 
 from backend.agent.memory.context import AgentContext
 from backend.agent.ports import AgentContextLoader, AgentSessionStore
+
+
+class ScopeContentEstimator(Protocol):
+    """估算当前作用域实际注入到 LLM 的静态内容（如单视频概括/逐字稿/视觉证据）token 数。"""
+
+    def __call__(
+        self,
+        *,
+        context: AgentContext,
+        memory_messages: list[dict[str, object]],
+        window_tokens: int,
+        reserved_output_tokens: int,
+    ) -> int: ...
 
 # 估算"系统指令（LangGraph 节点名 + 程序名）"token 时使用的一份固定字典。
 #
@@ -98,6 +112,7 @@ class AgentContextBudgetService:
         *,
         context_loader: AgentContextLoader,
         session_store: AgentSessionStore | None = None,
+        scope_content_estimator: ScopeContentEstimator | None = None,
         window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS,
         reserved_output_tokens: int = DEFAULT_RESERVED_OUTPUT_TOKENS,
         warning_threshold_ratio: float = DEFAULT_WARNING_THRESHOLD_RATIO,
@@ -110,6 +125,9 @@ class AgentContextBudgetService:
             context_loader: 拉取基础 `AgentContext` 的 Port 实现。
             session_store: 可选的会话存储；提供后会用其 `get_snapshot` 把
                 会话级上下文与会话消息合并进预算估算。
+            scope_content_estimator: 可选的作用域注入内容估算器；提供后把
+                当前作用域实际注入的正文（如单视频概括/视觉证据/完整转写）
+                token 计入 `workspace_context`。
             window_tokens: 模型上下文窗口大小（token）。
             reserved_output_tokens: 为模型输出预留的 token 数。
             warning_threshold_ratio: "提醒"等级阈值占窗口的比例。
@@ -118,6 +136,7 @@ class AgentContextBudgetService:
         """
         self._context_loader = context_loader
         self._session_store = session_store
+        self._scope_content_estimator = scope_content_estimator
         self._window_tokens = window_tokens
         self._reserved_output_tokens = reserved_output_tokens
         self._warning_threshold_tokens = int(window_tokens * warning_threshold_ratio)
@@ -155,6 +174,18 @@ class AgentContextBudgetService:
         system_prompt_tokens = estimate_tokens(GRAPH_RUNTIME_BASELINE)
         memory_tokens = estimate_tokens(memory_messages)
         workspace_context_tokens = _estimate_workspace_context_tokens(context)
+        if self._scope_content_estimator is not None:
+            workspace_context_tokens += max(
+                0,
+                int(
+                    self._scope_content_estimator(
+                        context=context,
+                        memory_messages=memory_messages,
+                        window_tokens=self._window_tokens,
+                        reserved_output_tokens=self._reserved_output_tokens,
+                    )
+                ),
+            )
         tool_results_tokens = 0
         estimated_total_tokens = (
             system_prompt_tokens
@@ -181,6 +212,7 @@ class AgentContextBudgetService:
                 warning_threshold_tokens=self._warning_threshold_tokens,
                 compact_threshold_tokens=self._compact_threshold_tokens,
                 blocking_threshold_tokens=self._blocking_threshold_tokens,
+                has_memory_messages=bool(memory_messages),
             ),
             sources=[
                 AgentContextUsageSource(
@@ -287,22 +319,28 @@ def _resolve_usage_level(
     warning_threshold_tokens: int,
     compact_threshold_tokens: int,
     blocking_threshold_tokens: int,
+    has_memory_messages: bool = True,
 ) -> str:
     """把"已用 token 数"映射到"normal / warning / compact / blocking"四个等级。
+
+    当历史对话为空（`has_memory_messages=False`）时，说明首轮尚未积累可压缩或
+    可通过新建对话清空的历史上下文，此时至多返回 `warning`，避免小窗口+长视频
+    场景误报 `compact`/`blocking` 甚至误锁首轮对话。
 
     Args:
         estimated_total_tokens: 已用 token 估算值。
         warning_threshold_tokens: "提醒"阈值。
         compact_threshold_tokens: "压缩"阈值。
         blocking_threshold_tokens: "阻断"阈值。
+        has_memory_messages: 当前会话是否已包含历史对话消息。
 
     Returns:
         四个字符串之一，按从高到低命中：`blocking` > `compact` > `warning` > `normal`。
     """
     if estimated_total_tokens >= blocking_threshold_tokens:
-        return "blocking"
+        return "blocking" if has_memory_messages else "warning"
     if estimated_total_tokens >= compact_threshold_tokens:
-        return "compact"
+        return "compact" if has_memory_messages else "warning"
     if estimated_total_tokens >= warning_threshold_tokens:
         return "warning"
     return "normal"

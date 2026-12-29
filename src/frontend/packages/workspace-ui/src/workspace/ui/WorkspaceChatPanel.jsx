@@ -1325,11 +1325,19 @@ function formatContextUsageSummary(contextUsage) {
     return null;
   }
 
-  const rawPercent = hasDirectPercent
-    ? contextUsage.usagePercent
-    : (contextUsage.estimatedTotalTokens / contextUsage.windowTokens) * 100;
+  const rawPercent = (() => {
+    if (hasDirectPercent) {
+      if (contextUsage.usagePercent === 0 && hasTokenRatio && contextUsage.estimatedTotalTokens > 0) {
+        return (contextUsage.estimatedTotalTokens / contextUsage.windowTokens) * 100;
+      }
+      return contextUsage.usagePercent;
+    }
+    return (contextUsage.estimatedTotalTokens / contextUsage.windowTokens) * 100;
+  })();
   const clampedPercent = Math.max(0, Math.min(100, rawPercent));
+  const isSubOnePercent = clampedPercent > 0 && clampedPercent < 1;
   const roundedPercent = Math.round(clampedPercent);
+  const percentDisplay = isSubOnePercent ? "<1%" : `${roundedPercent}%`;
   const level = typeof contextUsage.level === "string" ? contextUsage.level.trim().toLowerCase() : "normal";
 
   const toneClass = level === "blocking"
@@ -1350,8 +1358,8 @@ function formatContextUsageSummary(contextUsage) {
   return {
     level,
     percent: roundedPercent,
-    label: `上下文 ${roundedPercent}%`,
-    title: `上下文占用 ${roundedPercent}%${tokenDetail}${levelHint}`,
+    label: `上下文 ${percentDisplay}`,
+    title: `上下文占用 ${percentDisplay}${tokenDetail}${levelHint}`,
     toneClass,
   };
 }

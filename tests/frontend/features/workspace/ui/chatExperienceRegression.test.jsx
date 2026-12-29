@@ -375,11 +375,54 @@ describe("WorkspaceChatPanel trace cards, prompts, and contextUsage", () => {
     expect(screen.queryByText("打开笔记面板")).not.toBeInTheDocument();
   });
 
-  it("renders contextUsage for normal/warning/blocking levels and hides it cleanly when absent", () => {
+  it("renders contextUsage for zero, sub-1%, normal, warning, and blocking levels and hides it cleanly when absent", () => {
     const { rerender } = render(
       <WorkspaceChatPanel {...BASE_PANEL_PROPS} contextUsage={null} />,
     );
-    expect(screen.queryByText(/上下文 \d+%/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/上下文 /)).not.toBeInTheDocument();
+
+    rerender(
+      <WorkspaceChatPanel
+        {...BASE_PANEL_PROPS}
+        contextUsage={{
+          usagePercent: 0,
+          estimatedTotalTokens: 0,
+          windowTokens: 1_000_000,
+          level: "normal",
+        }}
+      />,
+    );
+    const zeroBadge = screen.getByText("上下文 0%");
+    expect(zeroBadge).toHaveAttribute("title", expect.stringContaining("上下文占用 0%"));
+
+    rerender(
+      <WorkspaceChatPanel
+        {...BASE_PANEL_PROPS}
+        contextUsage={{
+          usagePercent: 0.35,
+          estimatedTotalTokens: 3500,
+          windowTokens: 1_000_000,
+          level: "normal",
+        }}
+      />,
+    );
+    const subOneBadge = screen.getByText("上下文 <1%");
+    expect(subOneBadge).toHaveAttribute("data-context-usage-level", "normal");
+    expect(subOneBadge).toHaveAttribute("title", expect.stringContaining("上下文占用 <1%"));
+    expect(subOneBadge).toHaveAttribute("title", expect.stringContaining("3.5k / 1.0M tokens"));
+
+    rerender(
+      <WorkspaceChatPanel
+        {...BASE_PANEL_PROPS}
+        contextUsage={{
+          usagePercent: 0,
+          estimatedTotalTokens: 40,
+          windowTokens: 1_000_000,
+          level: "normal",
+        }}
+      />,
+    );
+    expect(screen.getByText("上下文 <1%")).toBeInTheDocument();
 
     rerender(
       <WorkspaceChatPanel

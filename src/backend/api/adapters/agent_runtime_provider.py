@@ -92,7 +92,6 @@ class LazyAgentRuntimeProvider:
                 app_settings = load_effective_settings(self._root_dir / "config" / "settings.toml", self._root_dir)
                 env_settings = replace(env_settings, model=app_settings.openai.model)
 
-                from backend.agent import AgentContextBudgetService
                 from backend.agent.infrastructure import LiteLLMChatGateway
                 from backend.agent.memory.messages import MemoryMessageCompactor
                 from backend.agent.schemas.tool_calls import ToolName
@@ -107,15 +106,7 @@ class LazyAgentRuntimeProvider:
                 from backend.video_summary.tools.video import execute_video_seek
 
                 context_loader = self._get_context_loader()
-                self._cached_context_budget_service = AgentContextBudgetService(
-                    context_loader=context_loader,
-                    session_store=self.session_store,
-                    window_tokens=app_settings.agent_context.window_tokens,
-                    reserved_output_tokens=app_settings.agent_context.reserved_output_tokens,
-                    warning_threshold_ratio=app_settings.agent_context.warning_threshold_ratio,
-                    compact_threshold_ratio=app_settings.agent_context.compact_threshold_ratio,
-                    blocking_threshold_ratio=app_settings.agent_context.blocking_threshold_ratio,
-                )
+                self._cached_context_budget_service = self._build_context_budget_service(app_settings)
                 self._budget_config_signature = signature
                 planner_gateway = LiteLLMChatGateway(
                     provider=env_settings.provider,
@@ -241,22 +232,30 @@ class LazyAgentRuntimeProvider:
     def delete_workspace_series(self, series_id: str) -> None:
         self._get_or_create_retrieval_service().delete_series(series_id)
 
+    def _build_context_budget_service(self, app_settings) -> AgentContextBudgetService:
+        from backend.agent import AgentContextBudgetService
+        from backend.agent_graph.runtime.nodes import estimate_video_scope_context_tokens
+
+        return AgentContextBudgetService(
+            context_loader=self._get_context_loader(),
+            session_store=self.session_store,
+            scope_content_estimator=lambda **kwargs: estimate_video_scope_context_tokens(
+                workspace=self._workspace,
+                **kwargs,
+            ),
+            window_tokens=app_settings.agent_context.window_tokens,
+            reserved_output_tokens=app_settings.agent_context.reserved_output_tokens,
+            warning_threshold_ratio=app_settings.agent_context.warning_threshold_ratio,
+            compact_threshold_ratio=app_settings.agent_context.compact_threshold_ratio,
+            blocking_threshold_ratio=app_settings.agent_context.blocking_threshold_ratio,
+        )
+
     def get_context_budget_service(self) -> AgentContextBudgetService:
         with self._lock:
             signature = self._build_config_signature()
             if self._cached_context_budget_service is None or signature != self._budget_config_signature:
-                from backend.agent import AgentContextBudgetService
-
                 app_settings = load_effective_settings(self._root_dir / "config" / "settings.toml", self._root_dir)
-                self._cached_context_budget_service = AgentContextBudgetService(
-                    context_loader=self._get_context_loader(),
-                    session_store=self.session_store,
-                    window_tokens=app_settings.agent_context.window_tokens,
-                    reserved_output_tokens=app_settings.agent_context.reserved_output_tokens,
-                    warning_threshold_ratio=app_settings.agent_context.warning_threshold_ratio,
-                    compact_threshold_ratio=app_settings.agent_context.compact_threshold_ratio,
-                    blocking_threshold_ratio=app_settings.agent_context.blocking_threshold_ratio,
-                )
+                self._cached_context_budget_service = self._build_context_budget_service(app_settings)
                 self._budget_config_signature = signature
             return self._cached_context_budget_service
 
