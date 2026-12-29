@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, CircleArrowUp, X } from "lucide-react";
 import { useOptionalWorkspaceRuntime } from "@alpha03123/vsummary-workspace-ui";
 import { desktopBridge as defaultDesktopBridge } from "../../desktop/desktopBridge";
@@ -20,29 +21,93 @@ async function resolveDesktopOfflineVersion(bridge) {
   return "";
 }
 
-function UpdateNotice({ data, onOpen }) {
+const UPDATE_NOTICE_GAP_PX = 14;
+const UPDATE_NOTICE_VIEWPORT_MARGIN_PX = 12;
+const UPDATE_NOTICE_DEFAULT_WIDTH_PX = 256;
+
+function UpdateNotice({ data, onOpen, anchorEl }) {
   const storage = useOptionalWorkspaceRuntime()?.host?.storage ?? null;
   const key = `update-notice:${data.latestVersion}`;
   const [visible, setVisible] = useState(() => !storage?.getItem?.(key));
+  const noticeRef = useRef(null);
+  const [position, setPosition] = useState(null);
+
+  const updatePosition = useCallback(() => {
+    if (!anchorEl || typeof window === "undefined") {
+      return;
+    }
+    const bounds = anchorEl.getBoundingClientRect();
+    const noticeEl = noticeRef.current;
+    const viewportWidth = window.innerWidth || 1024;
+    const fallbackWidth = Math.min(
+      UPDATE_NOTICE_DEFAULT_WIDTH_PX,
+      Math.max(0, viewportWidth - UPDATE_NOTICE_VIEWPORT_MARGIN_PX * 2),
+    );
+    const noticeWidth = noticeEl?.offsetWidth || noticeEl?.getBoundingClientRect?.().width || fallbackWidth;
+    const maxLeft = Math.max(
+      UPDATE_NOTICE_VIEWPORT_MARGIN_PX,
+      viewportWidth - noticeWidth - UPDATE_NOTICE_VIEWPORT_MARGIN_PX,
+    );
+    const preferredLeft = bounds.right - noticeWidth + 20;
+    const left = Math.round(Math.max(UPDATE_NOTICE_VIEWPORT_MARGIN_PX, Math.min(preferredLeft, maxLeft)));
+    const top = Math.round(bounds.bottom + UPDATE_NOTICE_GAP_PX);
+    const anchorCenterX = bounds.left + bounds.width / 2;
+    const arrowLeft = Math.round(
+      Math.max(16, Math.min(Math.max(16, noticeWidth - 26), anchorCenterX - left - 5)),
+    );
+    setPosition({ top, left, arrowLeft });
+  }, [anchorEl]);
+
+  useLayoutEffect(() => {
+    if (!visible) {
+      return undefined;
+    }
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [visible, updatePosition]);
+
   useEffect(() => {
     if (!visible) return undefined;
     storage?.setItem?.(key, "seen");
     const dismiss = () => setVisible(false);
     const onKey = (event) => {
-      if (event.key === "Escape") dismiss();
+      if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
     };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", dismiss, true);
+    const onScroll = (event) => {
+      if (noticeRef.current && event.target instanceof Node && noticeRef.current.contains(event.target)) {
+        return;
+      }
+      dismiss();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [key, storage, visible]);
 
-  if (!visible) return null;
-  return (
-    <aside aria-label="版本更新提示" className="absolute -right-20 top-full mt-3.5 w-64 max-w-[calc(100vw-5rem)] rounded-2xl border border-line bg-raised px-4 py-3 text-left shadow-lg sm:-right-5">
-      <span aria-hidden="true" className="absolute -top-1.5 right-[5.5rem] h-2.5 w-2.5 rotate-45 border-l border-t border-line bg-raised sm:right-12" />
+  if (!visible || typeof document === "undefined") return null;
+  return createPortal(
+    <aside
+      ref={noticeRef}
+      aria-label="版本更新提示"
+      className="fixed z-[55] w-64 max-w-[calc(100vw-24px)] rounded-2xl border border-line bg-raised px-4 py-3 text-left shadow-lg"
+      style={position ? { top: `${position.top}px`, left: `${position.left}px` } : { visibility: "hidden", top: 0, left: 0 }}
+    >
+      <span
+        aria-hidden="true"
+        className="absolute -top-1.5 h-2.5 w-2.5 rotate-45 border-l border-t border-line bg-raised"
+        style={{ left: `${position?.arrowLeft ?? 196}px` }}
+      />
       <div className="flex items-center justify-between gap-2">
         <strong className="text-sm text-strong">{data.latestVersion} 可以更新</strong>
         <button type="button" aria-label="关闭更新提示" className="-mr-1 rounded-md p-1 text-subtle hover:bg-soft" onClick={() => setVisible(false)}><X size={15} /></button>
@@ -53,7 +118,8 @@ function UpdateNotice({ data, onOpen }) {
       <button type="button" onClick={onOpen} className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
         查看更新 <ArrowRight size={13} />
       </button>
-    </aside>
+    </aside>,
+    document.body,
   );
 }
 
@@ -126,6 +192,7 @@ function StandaloneLocalVersionBadge({ api, onOpenUpdate, bridge }) {
 function SharedLocalVersionBadge({ settingsOpen, onOpenUpdate, bridge }) {
   const { snapshot: { status, data } } = useApplicationUpdate();
   const [desktopFallbackVersion, setDesktopFallbackVersion] = useState("");
+  const [updateAnchorEl, setUpdateAnchorEl] = useState(null);
 
   useEffect(() => {
     if (status !== "failed" || data?.currentVersion) {
@@ -145,7 +212,7 @@ function SharedLocalVersionBadge({ settingsOpen, onOpenUpdate, bridge }) {
   if (status === "available") {
     const label = `可更新至 ${data.latestVersion}，当前 ${data.currentVersion}，打开应用更新`;
     return (
-      <div className="relative flex">
+      <div ref={setUpdateAnchorEl} className="relative flex">
         <button
           type="button"
           onClick={onOpenUpdate}
@@ -157,7 +224,7 @@ function SharedLocalVersionBadge({ settingsOpen, onOpenUpdate, bridge }) {
           <span className="hidden sm:inline">可更新</span>
           <span className="inline-flex h-[1.5em] items-center sm:hidden"><span className="h-1.5 w-1.5 rounded-full bg-current" /></span>
         </button>
-        {!settingsOpen && <UpdateNotice key={data.latestVersion} data={data} onOpen={onOpenUpdate} />}
+        {!settingsOpen && <UpdateNotice key={data.latestVersion} data={data} anchorEl={updateAnchorEl} onOpen={onOpenUpdate} />}
       </div>
     );
   }

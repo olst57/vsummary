@@ -397,6 +397,19 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     || (b1RightToolId != null && b1RightToolId !== "ai-summary")
   );
   const chatScopeActive = selectedContextType === "series" || selectedContextType === "video";
+  const desktopChatDrawerRightInset = chatScopeActive && chat.drawerOpen && !isNarrow
+    ? (() => {
+        const viewportW = typeof window !== "undefined" ? window.innerWidth : 1280;
+        const effectiveDrawerW = Math.min(
+          Number.isFinite(layout.chatDrawerWidth)
+            ? layout.chatDrawerWidth
+            : WORKSPACE_LAYOUT_LIMITS.chatDrawerDefaultWidth,
+          Math.max(0, viewportW - 24),
+        );
+        const measuredMainW = Number.isFinite(mainWidth) && mainWidth > 0 ? mainWidth : viewportW;
+        return Math.min(effectiveDrawerW + 12, Math.max(0, measuredMainW - 260));
+      })()
+    : 0;
   const hasRightPane = Boolean(activeSeries);
   const sidebarContainerWidth = containerWidth ?? (typeof window !== "undefined" ? window.innerWidth : 0);
   const sidebarMaxWidth = Math.max(
@@ -1833,49 +1846,56 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
 
           <AnimatePresence>
             {citationLocateToast && !isPlayerPaneShown ? (
-              <motion.div
-                key="citation-locate-toast"
-                role="status"
-                aria-live="polite"
-                data-testid="citation-locate-toast"
-                initial={{ opacity: 0, y: 12, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 8, scale: 0.97 }}
-                transition={{ duration: 0.18 }}
-                className="workspace-elevated-panel absolute bottom-4 left-1/2 z-40 flex max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-full border border-line bg-surface/95 px-3.5 py-2 text-xs text-body shadow-xl backdrop-blur-md"
+              <div
+                key="citation-locate-toast-layer"
+                data-testid="citation-locate-toast-layer"
+                className="pointer-events-none absolute inset-x-0 bottom-4 z-40 flex justify-center px-3 transition-[padding-right] duration-200"
+                style={desktopChatDrawerRightInset > 0 ? { paddingRight: `${desktopChatDrawerRightInset}px` } : undefined}
               >
-                <Captions size={14} className="shrink-0 text-accent" aria-hidden="true" />
-                <span className="font-medium text-strong">
-                  {citationLocateToast.hasOverviewPane
-                    ? `已定位至逐字稿 ${formatTimestamp(citationLocateToast.seconds)}`
-                    : `引用 ${formatTimestamp(citationLocateToast.seconds)} 待定位`}
-                </span>
-                {!citationLocateToast.hasOverviewPane ? (
+                <motion.div
+                  key="citation-locate-toast"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="citation-locate-toast"
+                  initial={{ opacity: 0, y: 12, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 8, scale: 0.97 }}
+                  transition={{ duration: 0.18 }}
+                  className="workspace-elevated-panel pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-full border border-line bg-surface/95 px-3.5 py-2 text-xs text-body shadow-xl backdrop-blur-md"
+                >
+                  <Captions size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                  <span className="font-medium text-strong">
+                    {citationLocateToast.hasOverviewPane
+                      ? `已定位至逐字稿 ${formatTimestamp(citationLocateToast.seconds)}`
+                      : `引用 ${formatTimestamp(citationLocateToast.seconds)} 待定位`}
+                  </span>
+                  {!citationLocateToast.hasOverviewPane ? (
+                    <button
+                      type="button"
+                      onClick={() => switchToOverviewForCitation(citationLocateToast)}
+                      className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                    >
+                      切至逐字稿定位
+                    </button>
+                  ) : null}
                   <button
                     type="button"
-                    onClick={() => switchToOverviewForCitation(citationLocateToast)}
-                    className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                    onClick={() => revealPlayerForCitation(citationLocateToast)}
+                    className="inline-flex items-center gap-1 rounded-full border border-line bg-muted px-2.5 py-1 text-[11px] font-semibold text-subtle transition-colors hover:border-accent/40 hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                   >
-                    切至逐字稿定位
+                    <MonitorPlay size={12} aria-hidden="true" />
+                    展开看画面
                   </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => revealPlayerForCitation(citationLocateToast)}
-                  className="inline-flex items-center gap-1 rounded-full border border-line bg-muted px-2.5 py-1 text-[11px] font-semibold text-subtle transition-colors hover:border-accent/40 hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                >
-                  <MonitorPlay size={12} aria-hidden="true" />
-                  展开看画面
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCitationLocateToast(null)}
-                  aria-label="关闭定位提示"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-strong"
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              </motion.div>
+                  <button
+                    type="button"
+                    onClick={() => setCitationLocateToast(null)}
+                    aria-label="关闭定位提示"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-faint transition-colors hover:bg-soft hover:text-strong"
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </motion.div>
+              </div>
             ) : null}
           </AnimatePresence>
 

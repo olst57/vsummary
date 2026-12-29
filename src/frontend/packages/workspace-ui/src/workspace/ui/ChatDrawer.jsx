@@ -127,7 +127,7 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
   );
   const drawerClassName = fullWidth
     ? "fixed inset-0 z-40 flex max-w-full flex-col bg-surface"
-    : "fixed right-0 top-0 bottom-0 z-40 flex max-w-full flex-col border-l border-line-strong/80 bg-surface shadow-[-14px_0_34px_-10px_rgba(15,23,42,0.22)] ring-1 ring-line/60 dark:shadow-[-18px_0_44px_-10px_rgba(0,0,0,0.52)] md:right-3 md:top-3 md:bottom-3 md:max-w-[calc(100vw-24px)] md:rounded-3xl md:border md:border-line-strong/75 md:shadow-2xl";
+    : "fixed right-0 top-14 bottom-0 z-40 flex max-w-full flex-col border-l border-line-strong/80 bg-surface shadow-[-14px_0_34px_-10px_rgba(15,23,42,0.22)] ring-1 ring-line/60 dark:shadow-[-18px_0_44px_-10px_rgba(0,0,0,0.52)] md:right-3 md:top-[68px] md:bottom-3 md:max-w-[calc(100vw-24px)] md:rounded-3xl md:border md:border-line-strong/75 md:shadow-2xl";
 
   return (
     <AnimatePresence>

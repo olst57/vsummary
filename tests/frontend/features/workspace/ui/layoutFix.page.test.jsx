@@ -855,6 +855,7 @@ describe("WorkspacePage layout and player edge cases (#14)", () => {
     const firstSeekId = screen.getByTestId("fake-player-column").getAttribute("data-seek-id");
     expect(firstSeekId).toMatch(/^same-ms-120::\d+$/);
     expect(screen.getByTestId("citation-locate-toast")).toHaveTextContent("已定位至逐字稿 02:00");
+    expect(screen.getByTestId("citation-locate-toast-layer").style.paddingRight).toBe("");
     expect(splitNode(first.container)).toHaveAttribute("data-player-visible", "false");
 
     first.rerender(renderProps({ seconds: 120, endSeconds: 130, requestId: "same-ms-120", chapterTitle: "" }));
@@ -896,6 +897,32 @@ describe("WorkspacePage layout and player edge cases (#14)", () => {
     view.rerender(renderProps({ seconds: 120, requestId: "cite-ms-121" }));
     expect(onFocus).toHaveBeenCalledTimes(2);
     expect(onFocus).toHaveBeenLastCalledWith(120);
+  });
+
+  it("shifts citation-locate-toast clear of the open non-modal desktop chat drawer", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
+    const storage = createStorage();
+    seedVideoLayout(storage, hiddenOverviewLayout());
+
+    const renderWithDrawer = (chatDrawerOpen) => {
+      const { page } = makePage({
+        storage,
+        stateOverrides: {
+          chatDrawerOpen,
+          playerSeekRequest: { seconds: 113, requestId: "cite-drawer-113" },
+        },
+        controllerOverrides: { chatDrawerOpen },
+      });
+      return <WorkspacePage page={page} />;
+    };
+
+    const view = render(renderWithDrawer(true));
+    expect(screen.getByTestId("citation-locate-toast")).toHaveTextContent("已定位至逐字稿 01:53");
+    // Drawer width (480) + 12px horizontal breathing margin -> 492px right inset.
+    expect(screen.getByTestId("citation-locate-toast-layer").style.paddingRight).toBe("492px");
+
+    view.rerender(renderWithDrawer(false));
+    expect(screen.getByTestId("citation-locate-toast-layer").style.paddingRight).toBe("");
   });
 
   it("switches the hidden citation toast to overview and focuses the requested time", async () => {

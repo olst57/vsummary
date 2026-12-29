@@ -473,6 +473,9 @@ describe("ChatDrawer non-modal behavior, topbar session actions, fullWidth overf
 
     const dialog = screen.getByRole("dialog", { name: "分析助手" });
     expect(dialog).toHaveAttribute("aria-modal", "false");
+    // Must sit below the top WorkspaceToolbar so toolbar controls remain accessible.
+    expect(dialog.className).toContain("top-14");
+    expect(dialog.className).toContain("md:top-[68px]");
     // Must not render a fullscreen fixed inset-0 backdrop that blocks main workspace clicks.
     expect(container.querySelector(".fixed.inset-0")).toBeNull();
 
