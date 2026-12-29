@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.6.6-rc.1
+
+### Feature
+
+- **桌面壳与工作台体验精修**：
+  - Windows 原生标题栏配色、品牌图标与明/暗主题持久化同步（`99b9306d`）。
+  - 顶栏面板布局改为分段快切按钮并与播放栏保持严格正交（`b5aa6566`）。
+  - 知识卡片类型显示与中文导出统一改为中文标签，补齐窄栏换行、安全 Markdown 渲染、GFM 表格横向滚动与 Agent `open_knowledge_cards` 工具联动（`ab053ceb`–`d17b2f2c`、`9e2f93b4`）。
+  - 打通全局默认 AI 概括风格配置与 8 套差异化概括风格提示词，兼容省略 `REF` 前缀的引用标记解析（`6270854e`–`3f96ecca`）。
+
+### Chore / Security
+
+- **全栈依赖安全与工具链升级（严格执行 ≥7 天发布冷却期校验，0 违规）**：
+  - **后端 Python**：升级 `litellm`（`1.74.0 -> 1.114.2`）、`filelock`（`>=4.7.0,<5`）、`pillow`（`>=13,<14`）、`langgraph`（`>=1.3.5,<2`，联动 `langgraph-checkpoint 4.4.1`、`langgraph-sdk 0.4.17`、`langchain-core 1.9.6`）、`markdown-it-py`（`>=4,<5`）与 `pandas`（`>=3,<4`），放宽 `yt-dlp` 上限至 `<2028`；累计消除 **189 项 Python OSV 安全漏洞**（198 → 9）。
+  - **Desktop Go**：本地引导工具链升级至 **`go1.27.5`**（修复 6 项 stdlib CVE），同步升级 `golang.org/x/net`（`v0.65.0`，修复 9 项 OSV 漏洞）、`x/sys`、`x/text` 与 `purego`，Go 安全漏洞清零（15 → 0）。
+  - **前端工具链**：升级至 **Vite 8.4.5**（Rolldown + Oxc，迁移 `rolldownOptions` 与 `codeSplitting.groups`）、`@vitejs/plugin-react 6.3.1`、**Vitest 5.1.2**、`@testing-library/jest-dom 8.0.0`、`@babel/parser 8.1.9`、`react-chartjs-2 6.0.2` 及 20 项 Patch/Minor/Security 依赖；`npm audit` 高/中/危漏洞清零（21 → 4 项低危），全量构建总耗时下降 **58.4%**（`8.20s -> 3.41s`，主应用打包提速约 `3.8x`），主应用产物体积减少 `16.3 kB`（gzip `-19.0 kB`）。
+
+### Fix
+
+- 修复思维导图导出 XSS/SVG 失色、跨章节定位、Schema 校验、画布缩放高亮与 RAG 懒加载并发锁等稳定性问题（`79580f0a`–`e90d5ce1`）。
+- 修复 `packages/workspace-ui/src/styles.css` 中 `.theme-transitioning` 过渡属性在逗号分隔项内重复声明 `!important` 的非法 CSS 语法，确保明/暗主题切换在 LightningCSS 压缩下正常生效。
+- 修复 `WorkspaceSeriesOverviewView.test.jsx` 在高并发 I/O 下未等待 `SeriesDigest` `useEffect` 订阅完成导致的偶发测试竞态（`19b78784`）。
+
 ## v0.6.6
 
 ### Feature
