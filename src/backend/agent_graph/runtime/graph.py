@@ -5,13 +5,20 @@
 - `route_scope` 之后的条件分支由 `_route_after_scope` 决定走 series 还是
   video 链路；
 - 在证据整理（`build_evidence_items`）后再次按 scope 分流：series 进入
-  `synthesize_answer`，video 进入 `plan_and_execute_video_actions` → `answer`；
+  `synthesize_answer`，video 在开启单视频快速路径且问题属于纯问答时直通
+  `answer`（跳过动作规划 LLM 调用），命中明确动作意图或关闭开关时进入
+  `plan_and_execute_video_actions` → `answer`；
 - 未注入的检索/视频回答组件会使用 `_MissingRetrievalService` /
   `_MissingAnswerProgram` 哨兵，运行到对应节点时报错提醒补依赖。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
+from backend.agent_graph.actions.video_action_planner import (
+    should_plan_video_actions,
+)
 from backend.agent_graph.runtime.nodes import (
     build_route_scope_node,
     build_answer_node,
@@ -44,6 +51,7 @@ def build_agent_graph(
     reserved_output_tokens=20_000,
     web_search_gateway=None,
     web_search_settings=None,
+    enable_video_action_fast_path: bool = True,
 ):
     """根据可选依赖构建并编译完整的 Agent Graph。
 
@@ -61,6 +69,10 @@ def build_agent_graph(
         reserved_output_tokens: 预留输出 token（默认 20,000）。
         web_search_gateway: 联网搜索网关（`None` 时跳过联网节点）。
         web_search_settings: 联网搜索配置（`enabled=False` 时跳过）。
+        enable_video_action_fast_path: 是否启用单视频纯问答快速路径（默认 `True`）。
+            开启时仅在检测到明确动作意图或需要结合上下文的短追问时进入
+            `plan_and_execute_video_actions`，其余纯问答直通 `answer`；
+            关闭时恢复所有 video 请求必经 `plan_and_execute_video_actions` 的行为。
 
     Returns:
         编译好的 LangGraph 图对象，可直接 `invoke` / `stream`。
@@ -153,10 +165,16 @@ def build_agent_graph(
     graph.add_edge("build_video_context", "optional_web_search")
     graph.add_conditional_edges(
         "build_evidence_items",
-        _route_after_evidence_items,
+        _build_route_after_evidence_items(
+            enable_video_action_fast_path=enable_video_action_fast_path,
+            has_video_action_pipeline=(
+                video_action_planner is not None and tool_executor is not None
+            ),
+        ),
         {
             "series": "synthesize_answer",
-            "video": "plan_and_execute_video_actions",
+            "video_actions": "plan_and_execute_video_actions",
+            "video_answer": "answer",
         },
     )
     graph.add_edge("plan_and_execute_video_actions", "answer")
@@ -204,9 +222,54 @@ def _route_after_scope(state: AgentGraphState) -> str:
     raise ValueError(f"Unsupported scope_type: {state.get('scope_type', '')}")
 
 
-def _route_after_evidence_items(state: AgentGraphState) -> str:
-    """在 `build_evidence_items` 之后再次按 scope 路由（series 合成 / video 规划执行）。"""
-    return _route_after_scope(state)
+def _build_route_after_evidence_items(
+    *,
+    enable_video_action_fast_path: bool,
+    has_video_action_pipeline: bool,
+) -> Callable[[AgentGraphState], str]:
+    """构造 `build_evidence_items` 之后的路由函数。"""
+    def route_after_evidence_items(state: AgentGraphState) -> str:
+        return _route_after_evidence_items(
+            state,
+            enable_video_action_fast_path=enable_video_action_fast_path,
+            has_video_action_pipeline=has_video_action_pipeline,
+        )
+
+    return route_after_evidence_items
+
+
+def _route_after_evidence_items(
+    state: AgentGraphState,
+    *,
+    enable_video_action_fast_path: bool = True,
+    has_video_action_pipeline: bool = True,
+) -> str:
+    """在 `build_evidence_items` 之后按 scope 与动作意图分流。
+
+    Returns:
+        - `"series"`: 进入 `synthesize_answer`；
+        - `"video_actions"`: 进入 `plan_and_execute_video_actions`；
+        - `"video_answer"`: 单视频纯问答快速路径，直通 `answer`。
+    """
+    scope = _route_after_scope(state)
+    if scope == "series":
+        return "series"
+    if not enable_video_action_fast_path:
+        return "video_actions"
+    if not has_video_action_pipeline:
+        return "video_answer"
+    raw_memory = state.get("memory_messages", [])
+    memory_messages = (
+        [item for item in raw_memory if isinstance(item, dict)]
+        if isinstance(raw_memory, list)
+        else []
+    )
+    if should_plan_video_actions(
+        str(state.get("user_message", "")),
+        memory_messages=memory_messages,
+    ):
+        return "video_actions"
+    return "video_answer"
 
 
 def _route_after_series_context(state: AgentGraphState) -> str:

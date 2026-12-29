@@ -120,83 +120,91 @@ export function ChatDrawer({ isOpen, onClose, width, onWidthChange, fullWidth = 
   const contextLabel = chatPanelProps.selectedContextType === "series"
     ? chatPanelProps.activeSeries?.title
     : (chatPanelProps.selectedVideo?.title || chatPanelProps.activeSeries?.title || null);
+  const hasSessionActions = Boolean(
+    chatPanelProps.onSelectChatSession
+    || chatPanelProps.onStartNewChat
+    || chatPanelProps.onClearChat,
+  );
+  const drawerClassName = fullWidth
+    ? "fixed inset-0 z-40 flex max-w-full flex-col bg-surface"
+    : "fixed right-0 top-0 bottom-0 z-40 flex max-w-full flex-col border-l border-line-strong/80 bg-surface shadow-[-14px_0_34px_-10px_rgba(15,23,42,0.22)] ring-1 ring-line/60 dark:shadow-[-18px_0_44px_-10px_rgba(0,0,0,0.52)] md:right-3 md:top-3 md:bottom-3 md:max-w-[calc(100vw-24px)] md:rounded-3xl md:border md:border-line-strong/75 md:shadow-2xl";
 
   return (
     <AnimatePresence>
       {isOpen ? (
-        <>
-          <motion.div
-            className="fixed inset-0 z-30 bg-black/20 backdrop-blur-[1px]"
-            onClick={onClose}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            aria-hidden="true"
-          />
-          <motion.aside
-            className="fixed right-0 top-0 bottom-0 z-40 flex flex-col overflow-hidden border-l border-line bg-surface shadow-2xl md:right-3 md:top-3 md:bottom-3 md:rounded-3xl md:border"
-            style={{ width: fullWidth ? "100%" : `min(${width}px, calc(100vw - 32px))` }}
-            initial={{ x: "100%" }}
-            animate={{ x: 0 }}
-            exit={{ x: "100%" }}
-            transition={{ type: "tween", duration: 0.22 }}
-            role="dialog"
-            aria-label="分析助手"
-          >
-            {!fullWidth ? (
-              <div
-                role="separator"
-                tabIndex={0}
-                aria-orientation="vertical"
-                aria-label="调整分析助手宽度"
-                aria-valuenow={ariaDrawerWidth}
-                aria-valuemin={minDrawerWidth}
-                aria-valuemax={maxDrawerWidth}
-                onPointerDown={beginResize}
-                onKeyDown={handleResizeKeyDown}
-                className="group absolute -left-2 top-0 z-10 flex h-full w-4 cursor-col-resize touch-none items-center justify-center outline-none"
-              >
-                <div className="h-10 w-[5px] rounded-full border border-line-strong/80 bg-surface shadow-sm transition-all group-hover:border-accent group-hover:bg-accent group-focus-visible:border-accent group-focus-visible:bg-accent" />
+        <motion.aside
+          key="chat-drawer"
+          className={drawerClassName}
+          style={{
+            width: fullWidth ? "100%" : `min(${numericWidth}px, 100vw)`,
+            maxWidth: fullWidth ? "100vw" : undefined,
+          }}
+          initial={{ x: "100%" }}
+          animate={{ x: 0 }}
+          exit={{ x: "100%" }}
+          transition={{ type: "tween", duration: 0.22 }}
+          role="dialog"
+          aria-modal={fullWidth ? "true" : "false"}
+          aria-label="分析助手"
+        >
+          {!fullWidth ? (
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="调整分析助手宽度"
+              aria-valuenow={ariaDrawerWidth}
+              aria-valuemin={minDrawerWidth}
+              aria-valuemax={maxDrawerWidth}
+              onPointerDown={beginResize}
+              onKeyDown={handleResizeKeyDown}
+              className="group absolute -left-2 top-0 z-20 flex h-full w-4 cursor-col-resize touch-none items-center justify-center outline-none"
+            >
+              <div className="h-10 w-[5px] rounded-full border border-line-strong/80 bg-surface shadow-sm transition-all group-hover:border-accent group-hover:bg-accent group-focus-visible:border-accent group-focus-visible:bg-accent" />
+            </div>
+          ) : null}
+          <header className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3.5 ${fullWidth ? "" : "md:rounded-t-3xl"}`}>
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent/20 bg-accent/10 text-accent">
+                <Sparkles size={14} aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold leading-tight text-strong">AI 助手</h2>
+                {contextLabel ? (
+                  <p className="truncate text-[11px] leading-tight text-faint">{contextLabel}</p>
+                ) : null}
               </div>
-            ) : null}
-            <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-4">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-accent/20 bg-accent/10 text-accent">
-                  <Sparkles size={14} aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold leading-tight text-strong">AI 助手</h2>
-                  {contextLabel ? (
-                    <p className="truncate text-[11px] leading-tight text-faint">{contextLabel}</p>
-                  ) : null}
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {chatPanelProps.onSelectChatSession || chatPanelProps.onStartNewChat ? (
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {hasSessionActions ? (
+                <>
                   <WorkspaceChatSessionManager
                     chatSessions={chatPanelProps.chatSessions}
                     activeSessionId={chatPanelProps.activeSessionId}
+                    chatMessages={chatPanelProps.chatMessages}
+                    chatPending={chatPanelProps.chatPending}
                     onSelectChatSession={chatPanelProps.onSelectChatSession}
                     onStartNewChat={chatPanelProps.onStartNewChat}
+                    onClearChat={chatPanelProps.onClearChat}
                   />
-                ) : null}
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="关闭对话"
-                  title="关闭对话"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-soft hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                >
-                  <X size={16} aria-hidden="true" />
-                </button>
-              </div>
-            </header>
-            <div className="min-h-0 flex-1 overflow-hidden">
-              <WorkspaceChatPanel {...chatPanelProps} />
+                  <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-line/80" />
+                </>
+              ) : null}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="关闭对话"
+                title="关闭对话"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-subtle transition-colors hover:bg-soft hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
             </div>
-          </motion.aside>
-        </>
+          </header>
+          <div className={`min-h-0 flex-1 overflow-hidden ${fullWidth ? "" : "md:rounded-b-3xl"}`}>
+            <WorkspaceChatPanel {...chatPanelProps} />
+          </div>
+        </motion.aside>
       ) : null}
     </AnimatePresence>
   );

@@ -431,6 +431,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
     },
     onSelectChatSession: chat.selectChatSession,
     onStartNewChat: chat.startNewChat,
+    onClearChat: chat.clearChat,
     onOpenSeekReference: chat.openSeekReference,
     onOpenCitationReference: openChatCitationReference,
     onOpenSettings: () => actions.openSettingsPanel("runtime"),
@@ -1419,8 +1420,11 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
         <WorkspaceChatSessionManager
           chatSessions={chat.sessions}
           activeSessionId={chat.activeSessionId}
+          chatMessages={chat.messages}
+          chatPending={chat.pending}
           onSelectChatSession={chat.selectChatSession}
           onStartNewChat={chat.startNewChat}
+          onClearChat={chat.clearChat}
         />
       );
     }

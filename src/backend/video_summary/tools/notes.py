@@ -40,5 +40,5 @@ def execute_open_notes(call: OpenNotesCall, context: AgentContext) -> ToolExecut
     return ToolExecutionResult(
         tool_name=ToolName.OPEN_NOTES,
         status="ok",
-        payload={},
+        payload={"action": "open_notes"},
     )

@@ -806,7 +806,7 @@ class SeriesScopeContractTests(unittest.TestCase):
         result = graph.invoke(video_graph_input("打开笔记"))
 
         self.assertEqual(result["tool_results"][0]["tool_name"], "open_notes")
-        self.assertEqual(result["tool_results"][0]["payload"], {})
+        self.assertEqual(result["tool_results"][0]["payload"], {"action": "open_notes"})
 
     def test_stream_with_context_streams_deferred_series_answer_from_gateway(self) -> None:
         synthesizer = FakeDeferredSeriesAnswerSynthesizer()

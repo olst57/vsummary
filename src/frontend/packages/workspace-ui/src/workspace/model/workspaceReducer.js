@@ -2040,6 +2040,17 @@ export function workspaceReducer(state, action) {
         action.chatBaseScopeKey,
       );
       persistChatSessionIdsByScope(resolvedSessions.chatSessionIdsByScope, resolvedSessions.chatSessionListsByScope, state.preferenceStorage);
+      if (state.chatBaseScopeKey !== action.chatBaseScopeKey) {
+        return {
+          ...state,
+          chatPendingByScope: nextChatPendingByScope,
+          chatSessionIdsByScope: resolvedSessions.chatSessionIdsByScope,
+          chatSessionListsByScope: resolvedSessions.chatSessionListsByScope,
+          chatThreads: nextChatThreads,
+          chatRecoveryByScope: nextChatRecoveryByScope,
+          contextUsageByScope: nextContextUsageByScope,
+        };
+      }
       return {
         ...state,
         chatPendingByScope: nextChatPendingByScope,

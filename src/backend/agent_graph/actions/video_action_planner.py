@@ -9,6 +9,7 @@ video scope 应该执行哪些工具调用；规划结果会被 `ActionDispatche
 from __future__ import annotations
 
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, TypeAdapter, model_validator
@@ -81,6 +82,197 @@ VIDEO_ACTION_TOOL_MODELS = {
 }
 ALLOWED_VIDEO_ACTIONS = frozenset(VIDEO_ACTION_TOOL_MODELS)
 _TOOL_CALL_ADAPTER = TypeAdapter(ToolCall)
+
+_TIMESTAMP_PATTERN = re.compile(
+    r"(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)"
+    r"|第\s*[\d零一二两三四五六七八九十百]+\s*(?:分钟|分|秒钟|秒)"
+    r"|\d+\s*分\s*\d+\s*秒"
+    r"|(?:跳到|定位到|播放到|切到|拉到|快进到|倒回到|从|到)\s*[\d零一二两三四五六七八九十百]+\s*(?:分钟|分|秒钟|秒)"
+    r"|[\d零一二两三四五六七八九十百]+\s*(?:分钟|秒钟|秒)\s*(?:处|左右|附近|那里|那段|开始|讲)"
+)
+
+_ZH_SEEK_INTENT_PATTERN = re.compile(
+    r"跳转|跳到|跳去|跳回|跳一下|跳过去"
+    r"|定位"
+    r"|播一下|放一下|播放到|开始播|重新播|继续播|帮我播|给我播|从头(?:播|看)|从.{0,12}播"
+    r"|快进|倒回|拉到|切到|切换到.{0,8}(?:那段|片段|部分|章节|分钟|秒|视频)"
+    r"|带我看|带我去|回到(?:开头|前面|刚才)"
+    r"|往(?:前|后|回)(?:跳|拉|倒|退|进|移|看|播|一点|几秒|几分钟|\d)"
+    r"|在?哪[里儿]?(?:讲|提|说|出现|演|展示)"
+    r"|哪(?:一段|一节|一处|段|个片段|部分讲|个位置|个时间)"
+    r"|什么(?:时间|位置)|什么时候(?:开始)?(?:讲|提|说|出现|演|展示)"
+    r"|第几(?:分钟|秒|节|段)|几分几秒|几点几分"
+    r"|时间点|时间戳|时间轴|进度条"
+    r"|(?:找一下|找出|看下|看看).{0,10}(?:在哪|那段|那一段|片段|位置)"
+)
+
+_EN_SEEK_INTENT_PATTERN = re.compile(
+    r"\bvideo_seek\b"
+    r"|\b(?:seek|jump|rewind|fast[- ]?forward|scrub)\b"
+    r"|\bskip\s+(?:to|ahead|forward|back|backward)\b"
+    r"|\bgo\s+back\b"
+    r"|\b(?:take\s+me\s+to|navigate\s+to)\b"
+    r"|(?:^\s*go\s+to\b|\bgo\s+to\s+(?:the\s+)?(?:part|clip|segment|section|timestamp|minute|second|point|beginning|start|end|\d{1,2}:\d{2})\b)"
+    r"|\b(?:play\s+(?:from|at|the\s+(?:part|clip|segment|section|video|moment))|start\s+playing|resume\s+playing|replay\s+(?:that|this|the\s+(?:part|clip|segment)))\b"
+    r"|\b(?:timestamp|timecode|timeline|time\s+stamp)\b"
+    r"|\blocate\b"
+    r"|\bfind\s+(?:where\b|(?:the\s+)?(?:exact\s+)?(?:part|clip|segment|section|moment|timestamp|time|place|spot)\b)"
+    r"|\b(?:where|when)\s+(?:in\s+the\s+video|does\s+(?:it|he|she|the\s+(?:video|speaker|author|presenter|lecturer))|do\s+they|did\s+(?:he|she|they|the\s+(?:video|speaker|author)))\b"
+    r"|\bwhere\s+(?:is|are|was|were)\b.{0,30}\b(?:mentioned|discussed|explained|covered|shown|introduced)\b"
+    r"|\bat\s+what\s+(?:time|minute|second|point)\b"
+    r"|\bwhat\s+time\s+(?:does|did|is|are|in\s+the\s+video|point|stamp)\b"
+    r"|\b(?:which|what)\s+(?:minute|second|timestamp)\b"
+    r"|\b(?:which|what)\s+(?:part|section|segment|clip)\s+(?:of\s+the\s+video\s+)?(?:talks?|discuss(?:es)?|mentions?|explains?|covers?|shows?|starts?|is\s+about)\b",
+    re.IGNORECASE,
+)
+
+_ZH_NOTES_INTENT_PATTERN = re.compile(
+    r"笔记"
+    r"|记一下|记录一下|帮我记|记下|记录下来|记录重点|记一笔|存到备忘|打开备忘"
+)
+
+_EN_NOTES_INTENT_PATTERN = re.compile(
+    r"\bopen_notes\b"
+    r"|\b(?:open|show|view|switch\s+to|go\s+to|take|make|write|add|save|jot|keep|check)\s+(?:my\s+|the\s+|some\s+|a\s+)?notes?\b"
+    r"|\bnotes?\s+(?:panel|pane|tab|view|tool|page|drawer|section)\b"
+    r"|\bnote[- ]?taking\b"
+    r"|\b(?:jot|write)\s+(?:this|that|it)\s+down\b"
+    r"|\bsave\s+(?:this|that|it)\s+to\s+(?:my\s+|the\s+)?notes?\b",
+    re.IGNORECASE,
+)
+
+_PURE_QA_FOLLOWUP_PATTERN = re.compile(
+    r"为什么|为啥|怎么理解|怎么回事|什么意思|是什么|是啥"
+    r"|解释|总结|概括|归纳|提炼|梳理|翻译|对比|比较|区别|优缺点"
+    r"|举例|例子|展开|详细|具体说说|原理|核心|结论|要点|观点|作用|意义"
+    r"|\b(?:why|how|what\s+is|what\s+are|explain|summarize|summary|translate|compare|difference|pros|cons|example|elaborate|details?)\b",
+    re.IGNORECASE,
+)
+
+_SHORT_CONTEXT_ACTION_CUES = re.compile(
+    r"^(?:好|好的|行|可以|嗯|是的|对|对的|继续|再来|换一个|下一个|下一段|上一个|上一段|前面呢|后面呢|然后呢|还有呢|打开吧|开吧|跳吧|切过去|跳过去|那个呢|这个呢|第[一二三四五六七八九十\d]+个呢?)$"
+    r"|^(?:yes|yeah|yep|ok|okay|sure|go\s+ahead|do\s+it|open\s+it|play\s+it|next|next\s+one|previous|prev|back|continue|go\s+on|that\s+one|this\s+one|the\s+(?:first|second|third)\s+one)$",
+    re.IGNORECASE,
+)
+
+_RECENT_MEMORY_ACTION_CUES = re.compile(
+    r"跳转|跳到|定位|播一下|播放到|时间点|时间戳|时间轴|笔记|记一下|记录一下|video_seek|open_notes"
+    r"|\b(?:seek|jump|timestamp|notes?)\b",
+    re.IGNORECASE,
+)
+
+_PUNCTUATION_PATTERN = re.compile(r"[\s，。！？,.!?:：;；、~～]+")
+
+
+def should_plan_video_actions(
+    user_message: str,
+    memory_messages: list[dict[str, object]] | None = None,
+) -> bool:
+    """判定单视频提问是否需要进入 `VideoActionPlanner` 进行结构化动作规划。
+
+    策略采用“纯问答直通、动作意图保守放行”原则：
+    - 命中 `video_seek`（跳转/定位/播放片段/时间点询问/时间戳，中英文）或
+      `open_notes`（打开/查看/记录笔记，中英文）意图时返回 `True`；
+    - 存在多轮上下文且当前消息是依赖上下文的短追问（如确认、指代切换或
+      承接上一轮动作的短句）时保守返回 `True`；
+    - 其余纯问答请求（总结、概念解释、观点对比、翻译、举例等）返回 `False`，
+      由图路由直接跳过动作规划 LLM 调用以降低首字延迟。
+
+    Args:
+        user_message: 用户当前输入文本。
+        memory_messages: 可选的多轮对话历史列表（`{role, content}` 字典）。
+
+    Returns:
+        `True` 表示应进入 `plan_and_execute_video_actions`；`False` 表示可直通回答节点。
+    """
+    normalized = str(user_message or "").strip()
+    if not normalized:
+        return False
+
+    if _matches_explicit_video_action_intent(normalized):
+        return True
+
+    if _is_context_dependent_short_followup(normalized, memory_messages):
+        return True
+
+    return False
+
+
+def _matches_explicit_video_action_intent(text: str) -> bool:
+    """检查文本是否包含明确的 `video_seek` 或 `open_notes` 动作线索。"""
+    return bool(
+        _TIMESTAMP_PATTERN.search(text)
+        or _ZH_SEEK_INTENT_PATTERN.search(text)
+        or _EN_SEEK_INTENT_PATTERN.search(text)
+        or _ZH_NOTES_INTENT_PATTERN.search(text)
+        or _EN_NOTES_INTENT_PATTERN.search(text)
+    )
+
+
+def _is_context_dependent_short_followup(
+    text: str,
+    memory_messages: list[dict[str, object]] | None,
+) -> bool:
+    """当存在历史会话时，对短小且依赖上下文的追问保守放行进入 planner。"""
+    if not _has_non_empty_memory(memory_messages):
+        return False
+
+    compact = _PUNCTUATION_PATTERN.sub("", text)
+    if not compact:
+        return False
+    cleaned_words = _PUNCTUATION_PATTERN.sub(" ", text).strip().split()
+    cleaned_phrase = " ".join(cleaned_words)
+
+    if _SHORT_CONTEXT_ACTION_CUES.search(compact) or (
+        cleaned_phrase and _SHORT_CONTEXT_ACTION_CUES.search(cleaned_phrase)
+    ):
+        return True
+
+    if _PURE_QA_FOLLOWUP_PATTERN.search(text):
+        return False
+
+    is_ascii = compact.isascii()
+    if is_ascii:
+        if len(cleaned_words) <= 2 and len(compact) <= 12:
+            return True
+    elif len(compact) <= 8:
+        return True
+
+    if _recent_memory_mentions_action(memory_messages):
+        if is_ascii:
+            return len(cleaned_words) <= 5
+        return len(compact) <= 20
+
+    return False
+
+
+def _has_non_empty_memory(memory_messages: list[dict[str, object]] | None) -> bool:
+    """判断历史记忆中是否至少包含一条非空消息。"""
+    if not memory_messages:
+        return False
+    return any(
+        isinstance(item, dict) and bool(str(item.get("content", "")).strip())
+        for item in memory_messages
+    )
+
+
+def _recent_memory_mentions_action(
+    memory_messages: list[dict[str, object]] | None,
+    *,
+    window: int = 2,
+) -> bool:
+    """检查最近几条非空历史消息是否涉及视频跳转或笔记动作上下文。"""
+    if not memory_messages:
+        return False
+    recent_contents = [
+        str(item.get("content", "")).strip()
+        for item in memory_messages
+        if isinstance(item, dict) and str(item.get("content", "")).strip()
+    ][-window:]
+    return any(
+        bool(_RECENT_MEMORY_ACTION_CUES.search(content) or _TIMESTAMP_PATTERN.search(content))
+        for content in recent_contents
+    )
 
 
 class VideoActionPlanner:

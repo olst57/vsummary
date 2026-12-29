@@ -330,3 +330,34 @@ test("speed and subtitle popovers close on hide/modal and sit below dialogs", as
   await expect(settingsOverlay).toBeVisible();
   expect(await settingsOverlay.evaluate((node) => Number(getComputedStyle(node).zIndex))).toBe(60);
 });
+
+test("non-modal ChatDrawer keeps main workspace interactive and preserves topbar session controls and Escape layering", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setupMockApi(page);
+  await openSeries(page);
+
+  await page.getByRole("button", { name: "打开分析助手" }).click();
+  const drawer = page.getByRole("dialog", { name: "分析助手" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute("aria-modal", "false");
+
+  // Non-modal: interacting with the main workspace (e.g. toggling the video list) does not close the drawer.
+  await page.getByRole("button", { name: "收起视频列表" }).click();
+  await expect(drawer).toBeVisible();
+
+  // Topbar directly exposes 新建对话, 清空当前对话 (disabled on empty single session), and 展开对话管理.
+  await expect(drawer.getByRole("button", { name: "新建对话" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "清空当前对话" })).toBeDisabled();
+  const switchBtn = drawer.getByRole("button", { name: "展开对话管理" });
+  await switchBtn.click();
+  const listbox = drawer.getByRole("listbox", { name: "切换对话" });
+  await expect(listbox).toBeVisible();
+
+  // First Escape closes the session switcher popover without closing the drawer; second Escape closes the drawer.
+  await page.keyboard.press("Escape");
+  await expect(listbox).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+});

@@ -1,13 +1,13 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Sparkles, ArrowUp, LoaderCircle, Square, ChevronLeft, ChevronRight, Wrench, Clock3, BrainCircuit, CheckCircle2, FileText, PlayCircle, Plus, MessagesSquare } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, BrainCircuit, CheckCircle2, ChevronRight, Clock3, FileText, LoaderCircle, MessagesSquare, PlayCircle, Sparkles, Square, Wrench, XCircle } from "lucide-react";
 import { isImeComposing } from "../../shared/lib/isImeComposing";
 import { formatRange } from "../../shared/lib/time";
-import { useOutsidePointerUp } from "../../shared/lib/useOutsidePointerUp";
 
 import { CopyToClipboardButton } from "./shared/CopyToClipboardButton";
 import { WorkspaceErrorBoundary } from "./shared/WorkspaceErrorBoundary";
-import { WorkspaceProviderSelect } from "./shared/WorkspaceSettingsControls";
+
+export { WorkspaceChatSessionManager } from "./WorkspaceChatSessionManager";
 
 const WorkspaceMarkdownMessage = lazy(() =>
   import("./shared/WorkspaceMarkdownMessageLazy").then((module) => ({
@@ -15,118 +15,53 @@ const WorkspaceMarkdownMessage = lazy(() =>
   })),
 );
 
-const SUGGESTED_PROMPTS = [
-  { title: "总结核心结论", desc: "给我总结一下这个视频的核心结论", icon: Sparkles },
-  { title: "记录重点知识", desc: "帮我记一下这个视频的重点", icon: FileText },
-  { title: "提取系列主题", desc: "这个系列主要讲了哪些主题？", icon: BrainCircuit },
-  { title: "时间轴定位", desc: "某个知识点在视频里的什么时间出现？", icon: Clock3 },
+const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 64;
+const SMOOTH_SCROLL_SETTLE_MS = 650;
+
+const VIDEO_SUGGESTED_PROMPTS = [
+  { title: "总结核心结论", desc: "帮我总结这个视频的核心结论和关键要点", icon: Sparkles },
+  { title: "梳理知识脉络", desc: "按逻辑顺序梳理这个视频的重点内容", icon: BrainCircuit },
+  { title: "定位视频片段", desc: "帮我定位视频里最关键的那一段并跳到对应时间点", icon: Clock3 },
+  { title: "打开笔记面板", desc: "帮我打开笔记面板，方便我整理这个视频的要点", icon: FileText },
 ];
 
-export function WorkspaceChatSessionManager({ chatSessions = [], activeSessionId = null, onSelectChatSession, onStartNewChat }) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef(null);
-  const triggerRef = useRef(null);
-  const outsideRefs = useMemo(() => [containerRef], []);
-  const chatSessionOptions = useMemo(
-    () => chatSessions.map((session) => ({ id: session.id, label: session.title || "新话题" })),
-    [chatSessions],
-  );
+const SERIES_SUGGESTED_PROMPTS = [
+  { title: "提取系列主题", desc: "这个系列主要讲了哪些核心主题和知识模块？", icon: BrainCircuit },
+  { title: "梳理学习顺序", desc: "结合系列里的视频，帮我规划一个循序渐进的学习顺序", icon: Sparkles },
+  { title: "对比核心观点", desc: "系列中不同视频对核心概念有哪些补充或不同角度的讲解？", icon: FileText },
+  { title: "定位相关视频", desc: "系列里哪几个视频重点讲了最核心的实操或案例？", icon: Clock3 },
+];
 
-  useOutsidePointerUp(open, outsideRefs, () => setOpen(false));
+const TOOL_NAME_LABELS = {
+  list_series_videos: "查看系列视频",
+  open_series_overview: "打开系列概览",
+  open_series_home: "打开系列首页",
+  get_video_summary: "读取视频概括",
+  get_video_tools: "读取视频内容",
+  get_video_transcript: "读取视频逐字稿",
+  open_overview: "打开视频概括",
+  open_mindmap: "打开思维导图",
+  open_knowledge_cards: "打开知识卡片",
+  open_notes: "打开笔记",
+  open_video: "打开视频预览",
+  video_seek: "定位视频片段",
+  generate_overview: "生成视频概括",
+  generate_mindmap: "生成思维导图",
+};
 
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-    function handleKeyDown(event) {
-      if (isImeComposing(event)) {
-        return;
-      }
-      if (event.key !== "Escape" || event.defaultPrevented) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus?.({ preventScroll: true });
-    }
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [open]);
-
-  return (
-    <div ref={containerRef} className="relative flex h-full items-center">
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setOpen((current) => !current)}
-        aria-label={open ? "收起对话管理" : "展开对话管理"}
-        aria-expanded={open}
-        className="inline-flex h-7 items-center gap-1 rounded-lg px-1.5 text-xs font-bold uppercase tracking-widest text-faint transition-colors hover:bg-soft hover:text-accent"
-      >
-        {open ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-        对话管理
-      </button>
-      <AnimatePresence initial={false}>
-        {open ? (
-          <motion.div
-            initial={{ opacity: 0, x: 10, y: -4 }}
-            animate={{ opacity: 1, x: 0, y: 0 }}
-            exit={{ opacity: 0, x: 10, y: -4 }}
-            transition={{ duration: 0.16, ease: "easeOut" }}
-            className="workspace-elevated-panel absolute right-0 top-full z-50 mt-2 w-60 rounded-2xl border p-1.5 shadow-lg"
-          >
-            {chatSessionOptions.length ? (
-              <div className="flex items-stretch rounded-xl border border-line transition-colors focus-within:border-accent/40">
-                <WorkspaceProviderSelect
-                  value={activeSessionId}
-                  options={chatSessionOptions}
-                  onChange={(sessionId) => {
-                    onSelectChatSession?.(sessionId);
-                    setOpen(false);
-                  }}
-                  ariaLabel="切换对话"
-                  hideGroupLabels
-                  align="end"
-                  menuClassName="min-w-[14rem]"
-                  className="min-w-0 flex-1"
-                  triggerVariant="bare"
-                  leading={<MessagesSquare size={14} />}
-                />
-                {onStartNewChat ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onStartNewChat();
-                      setOpen(false);
-                    }}
-                    className="inline-flex w-9 shrink-0 items-center justify-center rounded-r-xl border-l border-line text-faint transition-colors hover:bg-accent/10 hover:text-accent"
-                    title="新建话题"
-                    aria-label="新建话题"
-                  >
-                    <Plus size={16} />
-                  </button>
-                ) : null}
-              </div>
-            ) : onStartNewChat ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onStartNewChat();
-                  setOpen(false);
-                }}
-                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-subtle transition-colors hover:bg-accent/10 hover:text-accent dark:hover:bg-accent/15"
-              >
-                <Plus size={16} />
-                新对话
-              </button>
-            ) : null}
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-    </div>
-  );
-}
+const STAGE_NODE_LABELS = {
+  route_scope: "选择处理方式",
+  prepare_series_context: "准备系列内容",
+  build_video_context: "读取视频内容",
+  plan_and_execute_video_actions: "规划并执行操作",
+  understand_query: "理解问题",
+  retrieve_evidence: "检索相关内容",
+  optional_web_search: "联网搜索",
+  build_evidence_items: "整理参考内容",
+  synthesize_answer: "整理回答",
+  answer: "生成回答",
+  finalize: "完成整理",
+};
 
 export function WorkspaceChatPanel({
   workspaceTitle,
@@ -137,6 +72,8 @@ export function WorkspaceChatPanel({
   chatSessions = [],
   activeSessionId = null,
   chatPending = false,
+  contextUsage = null,
+  contextUsageLoading = false,
   ragModels = [],
   knowledgeMemorySnapshot = null,
   draft = "",
@@ -151,6 +88,7 @@ export function WorkspaceChatPanel({
   summaryLocked = false,
 }) {
   const [fallbackDraft, setFallbackDraft] = useState("");
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const currentDraft = onDraftChange ? draft : fallbackDraft;
   const updateDraft = onDraftChange ?? setFallbackDraft;
   const chatHistoryRef = useRef(null);
@@ -158,6 +96,18 @@ export function WorkspaceChatPanel({
   const threadRef = useRef(null);
   const bottomAlignedSessionRef = useRef(null);
   const visibleSessionRef = useRef(null);
+  const autoScrollEnabledRef = useRef(true);
+  const userScrolledUpIntentRef = useRef(false);
+  const isSmoothScrollingToBottomRef = useRef(false);
+  const smoothScrollTargetHeightRef = useRef(0);
+  const smoothScrollTimerRef = useRef(null);
+  const scrollFrameRef = useRef(null);
+  const pendingScrollRequestRef = useRef(null);
+  const lastScrollTopRef = useRef(null);
+  const lastScrollHeightRef = useRef(null);
+  const touchStartYRef = useRef(null);
+  const suggestedPrompts = selectedContextType === "series" ? SERIES_SUGGESTED_PROMPTS : VIDEO_SUGGESTED_PROMPTS;
+  const contextUsageSummary = useMemo(() => formatContextUsageSummary(contextUsage), [contextUsage]);
   const embeddingModel = ragModels.find((model) => model.key === "embedding") ?? null;
   const seriesRagLocked = selectedContextType === "series" && embeddingModel != null && !embeddingModel.downloaded;
   const seriesIndexingLocked =
@@ -209,6 +159,95 @@ export function WorkspaceChatPanel({
     onOpenCitationReferenceRef.current?.(reference);
   }, []);
 
+  const cancelQueuedScrollFrame = useCallback(() => {
+    if (scrollFrameRef.current != null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+    pendingScrollRequestRef.current = null;
+  }, []);
+
+  const cancelSmoothScrollTracking = useCallback(() => {
+    isSmoothScrollingToBottomRef.current = false;
+    if (smoothScrollTimerRef.current != null && typeof window !== "undefined") {
+      window.clearTimeout(smoothScrollTimerRef.current);
+      smoothScrollTimerRef.current = null;
+    }
+  }, []);
+
+  const updateScrollToBottomVisibility = useCallback((visible) => {
+    setShowScrollToBottom((current) => (current === visible ? current : visible));
+  }, []);
+
+  const scheduleAutoScrollToBottom = useCallback(({ force = false, markSessionAligned = null } = {}) => {
+    const previous = pendingScrollRequestRef.current;
+    pendingScrollRequestRef.current = {
+      force: Boolean(previous?.force || force),
+      markSessionAligned: markSessionAligned ?? previous?.markSessionAligned ?? null,
+    };
+
+    const runScrollAlignment = () => {
+      scrollFrameRef.current = null;
+      const request = pendingScrollRequestRef.current;
+      pendingScrollRequestRef.current = null;
+      const chatHistory = chatHistoryRef.current;
+      if (!chatHistory || !request) {
+        return;
+      }
+
+      if (request.markSessionAligned && request.markSessionAligned === visibleSessionRef.current) {
+        cancelSmoothScrollTracking();
+        chatHistory.scrollTop = chatHistory.scrollHeight;
+        bottomAlignedSessionRef.current = request.markSessionAligned;
+        autoScrollEnabledRef.current = true;
+        userScrolledUpIntentRef.current = false;
+        lastScrollHeightRef.current = chatHistory.scrollHeight;
+        lastScrollTopRef.current = chatHistory.scrollTop;
+        updateScrollToBottomVisibility(false);
+        return;
+      }
+
+      if (isSmoothScrollingToBottomRef.current) {
+        lastScrollHeightRef.current = chatHistory.scrollHeight;
+        return;
+      }
+
+      const prevHeight = lastScrollHeightRef.current;
+      const wasAwayFromBottom =
+        prevHeight != null
+        && chatHistory.clientHeight > 0
+        && prevHeight - chatHistory.scrollTop - chatHistory.clientHeight > AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
+
+      if (!request.force && (!autoScrollEnabledRef.current || wasAwayFromBottom)) {
+        autoScrollEnabledRef.current = false;
+        lastScrollHeightRef.current = chatHistory.scrollHeight;
+        if (getDistanceFromBottom(chatHistory) > AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
+          updateScrollToBottomVisibility(true);
+        }
+        return;
+      }
+
+      chatHistory.scrollTop = chatHistory.scrollHeight;
+      lastScrollHeightRef.current = chatHistory.scrollHeight;
+      lastScrollTopRef.current = chatHistory.scrollTop;
+      updateScrollToBottomVisibility(false);
+    };
+
+    if (scrollFrameRef.current != null) {
+      return;
+    }
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      scrollFrameRef.current = window.requestAnimationFrame(runScrollAlignment);
+    } else {
+      runScrollAlignment();
+    }
+  }, [cancelSmoothScrollTracking, updateScrollToBottomVisibility]);
+
+  useEffect(() => () => {
+    cancelQueuedScrollFrame();
+    cancelSmoothScrollTracking();
+  }, [cancelQueuedScrollFrame, cancelSmoothScrollTracking]);
+
   useEffect(() => {
     if (!activeSessionId) {
       return undefined;
@@ -216,21 +255,221 @@ export function WorkspaceChatPanel({
     if (visibleSessionRef.current !== activeSessionId) {
       visibleSessionRef.current = activeSessionId;
       bottomAlignedSessionRef.current = null;
+      autoScrollEnabledRef.current = true;
+      userScrolledUpIntentRef.current = false;
+      lastScrollTopRef.current = null;
+      lastScrollHeightRef.current = null;
+      cancelQueuedScrollFrame();
+      cancelSmoothScrollTracking();
+      updateScrollToBottomVisibility(false);
     }
     if (chatMessages.length === 0 || bottomAlignedSessionRef.current === activeSessionId) {
       return undefined;
     }
 
-    const frameId = window.requestAnimationFrame(() => {
+    scheduleAutoScrollToBottom({ force: true, markSessionAligned: activeSessionId });
+    return undefined;
+  }, [
+    activeSessionId,
+    chatMessages.length,
+    cancelQueuedScrollFrame,
+    cancelSmoothScrollTracking,
+    scheduleAutoScrollToBottom,
+    updateScrollToBottomVisibility,
+  ]);
+
+  useEffect(() => {
+    if (lockState) {
+      return;
+    }
+    const chatHistory = chatHistoryRef.current;
+    if (!chatHistory) {
+      return;
+    }
+    if (chatMessages.length === 0 && !chatPending) {
+      lastScrollHeightRef.current = chatHistory.scrollHeight;
+      lastScrollTopRef.current = chatHistory.scrollTop;
+      updateScrollToBottomVisibility(false);
+      return;
+    }
+    if (activeSessionId && bottomAlignedSessionRef.current !== activeSessionId) {
+      return;
+    }
+    scheduleAutoScrollToBottom();
+  }, [
+    activeSessionId,
+    chatMessages,
+    chatPending,
+    lockState,
+    scheduleAutoScrollToBottom,
+    updateScrollToBottomVisibility,
+  ]);
+
+  useEffect(() => {
+    if (lockState || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const thread = threadRef.current;
+    if (!thread) {
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
       const chatHistory = chatHistoryRef.current;
       if (!chatHistory) {
         return;
       }
-      chatHistory.scrollTop = chatHistory.scrollHeight;
-      bottomAlignedSessionRef.current = activeSessionId;
+      const nextHeight = chatHistory.scrollHeight;
+      const prevHeight = lastScrollHeightRef.current;
+      if (prevHeight != null && nextHeight <= prevHeight) {
+        lastScrollHeightRef.current = nextHeight;
+        return;
+      }
+      if (autoScrollEnabledRef.current && !isSmoothScrollingToBottomRef.current) {
+        scheduleAutoScrollToBottom();
+      } else {
+        lastScrollHeightRef.current = nextHeight;
+      }
     });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [activeSessionId, chatMessages.length]);
+    observer.observe(thread);
+    return () => observer.disconnect();
+  }, [lockState, scheduleAutoScrollToBottom]);
+
+  const handleChatHistoryScroll = useCallback(() => {
+    const chatHistory = chatHistoryRef.current;
+    if (!chatHistory) {
+      return;
+    }
+    const distance = getDistanceFromBottom(chatHistory);
+    const nearBottom = distance <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX;
+    const prevScrollTop = lastScrollTopRef.current;
+    const scrolledUp = prevScrollTop != null && chatHistory.scrollTop < prevScrollTop - 1;
+    const scrolledDown = prevScrollTop != null && chatHistory.scrollTop > prevScrollTop + 1;
+    lastScrollTopRef.current = chatHistory.scrollTop;
+    lastScrollHeightRef.current = chatHistory.scrollHeight;
+
+    if (isSmoothScrollingToBottomRef.current) {
+      if (nearBottom) {
+        cancelSmoothScrollTracking();
+        autoScrollEnabledRef.current = true;
+        userScrolledUpIntentRef.current = false;
+        updateScrollToBottomVisibility(false);
+        return;
+      }
+      if (scrolledUp) {
+        cancelSmoothScrollTracking();
+        autoScrollEnabledRef.current = false;
+        userScrolledUpIntentRef.current = true;
+        updateScrollToBottomVisibility(true);
+      }
+      return;
+    }
+
+    if (!nearBottom) {
+      autoScrollEnabledRef.current = false;
+      updateScrollToBottomVisibility(true);
+      return;
+    }
+
+    if (scrolledUp && userScrolledUpIntentRef.current) {
+      autoScrollEnabledRef.current = false;
+      return;
+    }
+
+    if (scrolledDown || distance <= 4 || !userScrolledUpIntentRef.current) {
+      userScrolledUpIntentRef.current = false;
+      autoScrollEnabledRef.current = true;
+      updateScrollToBottomVisibility(false);
+    }
+  }, [cancelSmoothScrollTracking, updateScrollToBottomVisibility]);
+
+  const handleChatHistoryWheel = useCallback((event) => {
+    const chatHistory = chatHistoryRef.current;
+    if (!chatHistory) {
+      return;
+    }
+    const scrollable = chatHistory.scrollHeight - chatHistory.clientHeight > 1;
+    if (event.deltaY < 0 && scrollable) {
+      cancelQueuedScrollFrame();
+      cancelSmoothScrollTracking();
+      autoScrollEnabledRef.current = false;
+      userScrolledUpIntentRef.current = true;
+      if (getDistanceFromBottom(chatHistory) > AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
+        updateScrollToBottomVisibility(true);
+      }
+    } else if (event.deltaY > 0) {
+      userScrolledUpIntentRef.current = false;
+      if (getDistanceFromBottom(chatHistory) <= AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
+        autoScrollEnabledRef.current = true;
+        updateScrollToBottomVisibility(false);
+      }
+    }
+  }, [cancelQueuedScrollFrame, cancelSmoothScrollTracking, updateScrollToBottomVisibility]);
+
+  const handleChatHistoryTouchStart = useCallback((event) => {
+    touchStartYRef.current = event.touches?.[0]?.clientY ?? null;
+  }, []);
+
+  const handleChatHistoryTouchMove = useCallback((event) => {
+    const chatHistory = chatHistoryRef.current;
+    const currentY = event.touches?.[0]?.clientY;
+    if (!chatHistory || touchStartYRef.current == null || typeof currentY !== "number") {
+      return;
+    }
+    const deltaY = currentY - touchStartYRef.current;
+    touchStartYRef.current = currentY;
+    const scrollable = chatHistory.scrollHeight - chatHistory.clientHeight > 1;
+    if (deltaY > 2 && scrollable) {
+      cancelQueuedScrollFrame();
+      cancelSmoothScrollTracking();
+      autoScrollEnabledRef.current = false;
+      userScrolledUpIntentRef.current = true;
+      if (getDistanceFromBottom(chatHistory) > AUTO_SCROLL_BOTTOM_THRESHOLD_PX) {
+        updateScrollToBottomVisibility(true);
+      }
+    } else if (deltaY < -2) {
+      userScrolledUpIntentRef.current = false;
+    }
+  }, [cancelQueuedScrollFrame, cancelSmoothScrollTracking, updateScrollToBottomVisibility]);
+
+  const handleChatHistoryTouchEnd = useCallback(() => {
+    touchStartYRef.current = null;
+  }, []);
+
+  const handleScrollToBottom = useCallback(() => {
+    const chatHistory = chatHistoryRef.current;
+    cancelQueuedScrollFrame();
+    cancelSmoothScrollTracking();
+    autoScrollEnabledRef.current = true;
+    userScrolledUpIntentRef.current = false;
+    updateScrollToBottomVisibility(false);
+    if (!chatHistory) {
+      return;
+    }
+    if (typeof chatHistory.scrollTo === "function") {
+      isSmoothScrollingToBottomRef.current = true;
+      smoothScrollTargetHeightRef.current = chatHistory.scrollHeight;
+      if (typeof window !== "undefined") {
+        smoothScrollTimerRef.current = window.setTimeout(() => {
+          smoothScrollTimerRef.current = null;
+          isSmoothScrollingToBottomRef.current = false;
+          const currentEl = chatHistoryRef.current;
+          if (!currentEl) {
+            return;
+          }
+          if (autoScrollEnabledRef.current && currentEl.scrollHeight > smoothScrollTargetHeightRef.current) {
+            currentEl.scrollTop = currentEl.scrollHeight;
+          }
+          lastScrollTopRef.current = currentEl.scrollTop;
+          lastScrollHeightRef.current = currentEl.scrollHeight;
+        }, SMOOTH_SCROLL_SETTLE_MS);
+      }
+      chatHistory.scrollTo({ top: chatHistory.scrollHeight, behavior: "smooth" });
+    } else {
+      chatHistory.scrollTop = chatHistory.scrollHeight;
+      lastScrollTopRef.current = chatHistory.scrollTop;
+      lastScrollHeightRef.current = chatHistory.scrollHeight;
+    }
+  }, [cancelQueuedScrollFrame, cancelSmoothScrollTracking, updateScrollToBottomVisibility]);
 
   // Grow the composer with its content instead of reserving a fixed block.
   // A tall fixed height wasted ~48px of chat space whenever the box was empty,
@@ -261,9 +500,13 @@ export function WorkspaceChatPanel({
   }
 
   const jumpToConversationTurn = useCallback((messageId) => {
+    cancelQueuedScrollFrame();
+    cancelSmoothScrollTracking();
+    autoScrollEnabledRef.current = false;
+    userScrolledUpIntentRef.current = true;
     const target = document.getElementById(`chat-message-${messageId}`);
     target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-  }, []);
+  }, [cancelQueuedScrollFrame, cancelSmoothScrollTracking]);
 
   const renderMessageContent = useCallback((message, isAssistant) => {
     if (message.kind === "thought-trace") {
@@ -343,8 +586,17 @@ export function WorkspaceChatPanel({
         </div>
       ) : (
       <div className={`relative z-0 min-h-0 flex-1 transition ${lockedContentClass}`}>
-        <div ref={chatHistoryRef} className="h-full overflow-auto px-4 py-4">
-          <div ref={threadRef} className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+        <div
+          ref={chatHistoryRef}
+          onScroll={handleChatHistoryScroll}
+          onWheel={handleChatHistoryWheel}
+          onTouchStart={handleChatHistoryTouchStart}
+          onTouchMove={handleChatHistoryTouchMove}
+          onTouchEnd={handleChatHistoryTouchEnd}
+          onTouchCancel={handleChatHistoryTouchEnd}
+          className="h-full overflow-auto px-4 py-4"
+        >
+          <div ref={threadRef} className="mx-auto flex w-full max-w-4xl flex-col gap-3.5">
             {chatMessages.length === 0 ? (
               <div className="mt-6 flex flex-1 flex-col items-center justify-center px-2 py-8">
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-accent/20 bg-accent/10 shadow-sm">
@@ -353,12 +605,12 @@ export function WorkspaceChatPanel({
             <h2 className="mb-1.5 text-base font-bold text-strong">想问点什么？</h2>
             <p className="mb-6 max-w-sm text-center text-xs leading-relaxed text-subtle">直接输入问题，或者点下面的快捷提问。</p>
 
-            <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 md:grid-cols-2">
-              {SUGGESTED_PROMPTS.map((prompt, idx) => {
+            <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 @sm:grid-cols-2">
+              {suggestedPrompts.map((prompt) => {
                 const Icon = prompt.icon;
                 return (
                   <button
-                    key={idx}
+                    key={prompt.title}
                     type="button"
                     onClick={() => updateDraft(prompt.desc)}
                     disabled={summaryLocked || seriesRagLocked || seriesIndexingLocked}
@@ -398,6 +650,27 @@ export function WorkspaceChatPanel({
             ) : null}
           </div>
         </div>
+        <AnimatePresence>
+          {showScrollToBottom ? (
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+              className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4"
+            >
+              <button
+                type="button"
+                onClick={handleScrollToBottom}
+                aria-label="回到底部"
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/95 px-3 py-1.5 text-xs font-medium text-strong shadow-md backdrop-blur transition-colors hover:border-accent/40 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                <ArrowDown size={13} aria-hidden="true" />
+                回到底部
+              </button>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
         <ConversationJumpRail turns={conversationTurns} onJump={jumpToConversationTurn} anchorRef={threadRef} />
       </div>
       )}
@@ -441,7 +714,28 @@ export function WorkspaceChatPanel({
             {chatPending ? <Square size={12} fill="currentColor" /> : <ArrowUp size={16} strokeWidth={2.4} />}
           </button>
         </div>
-        {composerHint ? (
+        {contextUsageSummary ? (
+          <div className="mx-auto mt-1.5 flex max-w-4xl items-center justify-between gap-2 px-1">
+            {composerHint ? (
+              <div className="flex min-w-0 items-center gap-1.5 opacity-75">
+                <Sparkles size={11} className="shrink-0 text-faint" />
+                <p className="truncate text-[11px] font-medium text-faint">{composerHint}</p>
+              </div>
+            ) : (
+              <p className="min-w-0 truncate text-[11px] text-faint">回答由 AI 生成，可能有误</p>
+            )}
+            <span
+              data-context-usage-level={contextUsageSummary.level}
+              title={contextUsageSummary.title}
+              aria-label={contextUsageSummary.title}
+              className={`shrink-0 whitespace-nowrap text-[11px] tabular-nums transition-opacity ${
+                contextUsageLoading ? "opacity-65" : ""
+              } ${contextUsageSummary.toneClass}`}
+            >
+              {contextUsageSummary.label}
+            </span>
+          </div>
+        ) : composerHint ? (
           <div className="mt-2 flex items-center justify-center gap-1.5 opacity-75">
             <Sparkles size={11} className="text-faint" />
             <p className="text-[11px] font-medium text-faint">{composerHint}</p>
@@ -485,7 +779,22 @@ function AssistantMessageFallback({ content }) {
 // does not re-render every earlier message in the thread.
 const ConversationMessage = memo(function ConversationMessage({ message, renderMessageContent }) {
   const isAssistant = message.role === "assistant";
+  const isTraceMessage =
+    message.kind === "thought-trace"
+    || message.kind === "tool-trace"
+    || message.kind === "seek-reference";
   const canCopy = message.kind == null && typeof message.content === "string" && message.content.trim();
+
+  if (isTraceMessage) {
+    return (
+      <div
+        id={`chat-message-${message.id}`}
+        className="w-full max-w-2xl pl-[38px]"
+      >
+        {renderMessageContent(message, isAssistant)}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -500,13 +809,9 @@ const ConversationMessage = memo(function ConversationMessage({ message, renderM
       <div className={`min-w-0 flex flex-col gap-1.5 ${isAssistant ? "" : "items-end"}`}>
         <div
           className={
-            message.kind === "thought-trace"
-              || message.kind === "tool-trace"
-              || message.kind === "seek-reference"
-              ? "w-full"
-              : isAssistant
-                ? "markdown-body rounded-2xl rounded-tl-md border border-line bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-body shadow-sm"
-                : "rounded-2xl rounded-tr-md border border-accent/80 bg-accent px-3.5 py-2.5 text-sm leading-relaxed text-on-accent shadow-sm"
+            isAssistant
+              ? "markdown-body rounded-2xl rounded-tl-md border border-line bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-body shadow-sm"
+              : "rounded-2xl rounded-tr-md border border-accent/80 bg-accent px-3.5 py-2.5 text-sm leading-relaxed text-on-accent shadow-sm"
           }
         >
           {renderMessageContent(message, isAssistant)}
@@ -634,277 +939,421 @@ function truncateConversationPrompt(prompt) {
 function WorkspaceToolTraceMessage({ message }) {
   const steps = Array.isArray(message.toolTrace?.steps) ? message.toolTrace.steps : [];
   const durationLabel = formatDurationLabel(message.toolTrace?.durationMs);
-  const isRunning = message.toolTrace?.status === "running";
-  const isIdle = message.toolTrace?.status === "idle";
-  const isFailed = message.toolTrace?.status === "failed";
-  const isCancelled = message.toolTrace?.status === "cancelled";
+  const status = message.toolTrace?.status ?? "completed";
+  const isRunning = status === "running";
+  const isFailed = status === "failed";
+  const isCancelled = status === "cancelled";
+  const summaryTitle = buildToolTraceSummaryTitle(steps, status);
 
   return (
-    <details className="group rounded-2xl border border-line/80 bg-surface/90 shadow-sm">
-      <summary className="list-none cursor-pointer px-4 py-3.5">
-        <div className="flex items-center gap-3 text-body">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-warning-subtle text-warning">
-            <Wrench size={16} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <strong className="text-base font-semibold">{message.content}</strong>
-              {durationLabel ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-subtle">
-                  <Clock3 size={12} />
-                  用时 {durationLabel}
-                </span>
-              ) : null}
-              {isRunning ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-warning-subtle px-2 py-0.5 text-xs font-medium text-warning">
-                  <LoaderCircle size={12} className="animate-spin" />
-                  调用中
-                </span>
-              ) : isFailed ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-danger-subtle px-2 py-0.5 text-xs font-medium text-danger">
-                  失败
-                </span>
-              ) : isCancelled ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-subtle">
-                  已中断
-                </span>
-              ) : null}
-            </div>
-            <p className="mt-1 text-xs text-subtle">
-              {isRunning
-                ? "正在处理后台任务..."
-                : isFailed
-                  ? "任务执行过程中发生错误"
-                  : isCancelled
-                    ? "任务已被中断"
-                  : isIdle
-                    ? "当前步骤已完成，正在准备后续处理"
-                    : "展开查看具体的执行步骤说明"}
-            </p>
-          </div>
-          <ChevronRight size={18} className="shrink-0 text-faint transition-transform group-open:rotate-90" />
-        </div>
+    <details
+      className={`group rounded-xl border text-xs transition-colors ${
+        isFailed
+          ? "border-danger/30 bg-danger-subtle/35"
+          : "border-line/70 bg-surface/70 hover:border-line"
+      }`}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-1.5 select-none [&::-webkit-details-marker]:hidden">
+        {isRunning ? (
+          <LoaderCircle size={13} className="shrink-0 animate-spin text-warning" aria-hidden="true" />
+        ) : isFailed ? (
+          <AlertCircle size={13} className="shrink-0 text-danger" aria-hidden="true" />
+        ) : isCancelled ? (
+          <XCircle size={13} className="shrink-0 text-faint" aria-hidden="true" />
+        ) : (
+          <Wrench size={12} className="shrink-0 text-faint" aria-hidden="true" />
+        )}
+        <span className={`min-w-0 flex-1 truncate font-medium ${isFailed ? "text-danger" : "text-subtle"}`}>
+          {summaryTitle}
+        </span>
+        {isRunning ? (
+          <span className="shrink-0 rounded-full bg-warning-subtle px-1.5 py-0.5 text-[10px] font-medium text-warning">
+            执行中
+          </span>
+        ) : isFailed ? (
+          <span className="shrink-0 rounded-full bg-danger-subtle px-1.5 py-0.5 text-[10px] font-medium text-danger">
+            失败
+          </span>
+        ) : isCancelled ? (
+          <span className="shrink-0 rounded-full bg-soft px-1.5 py-0.5 text-[10px] font-medium text-subtle">
+            已中断
+          </span>
+        ) : null}
+        {durationLabel ? (
+          <span className="shrink-0 text-[11px] tabular-nums text-faint">{durationLabel}</span>
+        ) : null}
+        <ChevronRight size={13} className="shrink-0 text-faint transition-transform group-open:rotate-90" aria-hidden="true" />
       </summary>
 
-      <div className="border-t border-line/80 px-4 py-3">
-        <div className="flex flex-col gap-2.5">
-          {steps.map((step, index) => (
-            <div
-              key={`${step.toolName}-${index}`}
-              className="rounded-2xl border border-line/70 bg-muted/80 px-3 py-3"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="rounded-md bg-softer/80 px-2 py-0.5 text-xs font-semibold text-body">
-                  {step.toolName}
-                </code>
-                <span className="text-sm font-medium text-body">{step.label}</span>
-                <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${step.status === "running"
-                  ? "bg-warning-subtle text-warning"
-                  : step.status === "failed"
-                    ? "bg-danger-subtle text-danger"
-                    : step.status === "cancelled"
-                      ? "bg-soft text-subtle"
-                    : "bg-success-subtle text-success"
-                  }`}>
-                  {step.status === "running" ? "进行中" : step.status === "failed" ? "失败" : step.status === "cancelled" ? "已中断" : "已完成"}
-                </span>
-                {step.target ? (
-                  <span className="truncate text-xs text-subtle">({step.target})</span>
-                ) : null}
-                {shouldShowDuration(step.durationMs) ? (
-                  <span className="text-xs text-faint">用时 {formatDurationLabel(step.durationMs)}</span>
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
+      <div className="border-t border-line/60 px-3 py-2">
+        {steps.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            {steps.map((step, index) => {
+              const stepRunning = step.status === "running";
+              const stepFailed = step.status === "failed";
+              const stepCancelled = step.status === "cancelled";
+              const stepTitle = getFriendlyToolStepTitle(step);
+              return (
+                <div
+                  key={`${step.id ?? step.toolName ?? "step"}-${index}`}
+                  className="flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {stepRunning ? (
+                      <LoaderCircle size={12} className="shrink-0 animate-spin text-warning" aria-hidden="true" />
+                    ) : stepFailed ? (
+                      <AlertCircle size={12} className="shrink-0 text-danger" aria-hidden="true" />
+                    ) : stepCancelled ? (
+                      <XCircle size={12} className="shrink-0 text-faint" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 size={12} className="shrink-0 text-success" aria-hidden="true" />
+                    )}
+                    <span className="truncate font-medium text-body">{stepTitle}</span>
+                    {step.target ? (
+                      <span className="min-w-0 truncate text-[11px] text-faint">· {step.target}</span>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+                    <span
+                      className={
+                        stepRunning
+                          ? "text-warning"
+                          : stepFailed
+                            ? "text-danger"
+                            : stepCancelled
+                              ? "text-faint"
+                              : "text-faint"
+                      }
+                    >
+                      {stepRunning ? "进行中" : stepFailed ? "失败" : stepCancelled ? "已中断" : "已完成"}
+                    </span>
+                    {shouldShowDuration(step.durationMs) ? (
+                      <span className="tabular-nums text-faint">{formatDurationLabel(step.durationMs)}</span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-subtle">
+            {isRunning ? "正在执行操作..." : isFailed ? "操作执行失败。" : isCancelled ? "操作已中断。" : "操作已完成。"}
+          </p>
+        )}
       </div>
     </details>
   );
 }
 
 function WorkspaceSeekReferenceMessage({ message, onOpenSeekReference }) {
+  const [expanded, setExpanded] = useState(false);
   const reference = message.seekReference ?? {};
   const hasRange = typeof reference.seconds === "number";
   const title = hasRange
-    ? `已定位到 ${formatRange(reference.seconds, reference.endSeconds ?? reference.seconds)}${reference.chapterTitle ? ` · ${reference.chapterTitle}` : ""}`
+    ? `已定位 ${formatRange(reference.seconds, reference.endSeconds ?? reference.seconds)}${reference.chapterTitle ? ` · ${reference.chapterTitle}` : ""}`
     : "已找到相关转写片段";
 
   return (
-    <details className="group rounded-2xl border border-info/20 bg-info-subtle shadow-sm dark:border-info/10 dark:bg-info-subtle">
-      <summary className="list-none cursor-pointer px-4 py-3.5">
-        <div className="flex items-center gap-3 text-body">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-surface/80 text-accent dark:bg-accent/10 dark:text-accent">
-            <FileText size={16} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <strong className="text-base font-semibold">{title}</strong>
-            </div>
-            <p className="mt-1 text-xs text-subtle">
-              展开查看命中的转写片段，再决定是否跳到视频。
+    <div className="rounded-xl border border-info/25 bg-info-subtle/65 text-xs transition-colors dark:border-info/15">
+      <div className="flex items-center gap-2 px-3 py-1.5">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-subtle transition-colors hover:text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 rounded-md"
+        >
+          <Clock3 size={13} className="shrink-0 text-accent" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate font-medium text-body">{title}</span>
+          <ChevronRight
+            size={13}
+            className={`shrink-0 text-faint transition-transform ${expanded ? "rotate-90" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenSeekReference?.(reference)}
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-accent/30 bg-surface/90 px-2.5 py-0.5 text-[11px] font-medium text-accent transition hover:border-accent/50 hover:bg-accent/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 dark:hover:bg-accent/10"
+        >
+          <PlayCircle size={12} aria-hidden="true" />
+          跳到视频定位
+        </button>
+      </div>
+
+      {expanded ? (
+        <div className="border-t border-info/20 px-3 py-2.5 dark:border-info/10">
+          {reference.query ? (
+            <p className="text-[11px] text-subtle">
+              相关问题：{reference.query}
             </p>
-          </div>
-          <ChevronRight size={18} className="shrink-0 text-faint transition-transform group-open:rotate-90" />
+          ) : null}
+          {reference.matchedText ? (
+            <blockquote className="mt-1.5 rounded-lg border border-line/60 bg-surface/80 px-2.5 py-2 text-xs leading-5 text-body">
+              {reference.matchedText}
+            </blockquote>
+          ) : (
+            <p className="mt-1.5 text-xs text-subtle">
+              已定位到对应时间点，可点击上方按钮跳转播放。
+            </p>
+          )}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+function WorkspaceThoughtTraceMessage({ message }) {
+  const status = message.thoughtTrace?.status ?? "completed";
+  const isRunning = status === "running";
+  const isFailed = status === "failed";
+  const isCancelled = status === "cancelled";
+  const durationLabel = formatDurationLabel(message.thoughtTrace?.durationMs);
+  const summary = typeof message.thoughtTrace?.summary === "string" ? message.thoughtTrace.summary.trim() : "";
+  const stages = Array.isArray(message.thoughtTrace?.stages) ? message.thoughtTrace.stages : [];
+  const hasStages = stages.length > 0;
+  const activeStage = hasStages ? stages.find((stage) => stage.status === "running") ?? stages[stages.length - 1] : null;
+
+  const activeStageLabel = activeStage ? getFriendlyStageLabel(activeStage) : "";
+  const summaryTitle = hasStages
+    ? isRunning
+      ? (activeStageLabel ? (activeStageLabel.endsWith("中") ? activeStageLabel : `${activeStageLabel}中`) : "处理中")
+      : isFailed
+        ? "处理失败"
+        : isCancelled
+          ? "已中断"
+          : "已完成分析"
+    : isRunning
+      ? "思考中"
+      : isFailed
+        ? "思考过程失败"
+        : isCancelled
+          ? "思考已中断"
+          : "思考过程";
+
+  const displaySummary = summary || (
+    isRunning
+      ? "正在整理思路..."
+      : isFailed
+        ? "处理过程中发生错误。"
+        : isCancelled
+          ? "本次思考已中断。"
+          : "暂无思考过程摘要。"
+  );
+
+  return (
+    <details
+      className={`group rounded-xl border text-xs transition-colors ${
+        isFailed
+          ? "border-danger/30 bg-danger-subtle/35"
+          : "border-line/70 bg-surface/70 hover:border-line"
+      }`}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-1.5 select-none [&::-webkit-details-marker]:hidden">
+        {isRunning ? (
+          <LoaderCircle size={13} className="shrink-0 animate-spin text-accent" aria-hidden="true" />
+        ) : isFailed ? (
+          <AlertCircle size={13} className="shrink-0 text-danger" aria-hidden="true" />
+        ) : isCancelled ? (
+          <XCircle size={13} className="shrink-0 text-faint" aria-hidden="true" />
+        ) : (
+          <BrainCircuit size={13} className="shrink-0 text-faint" aria-hidden="true" />
+        )}
+        <span className={`min-w-0 flex-1 truncate font-medium ${isFailed ? "text-danger" : "text-subtle"}`}>
+          {summaryTitle}
+        </span>
+        {isRunning ? (
+          <span className="shrink-0 rounded-full bg-info-subtle px-1.5 py-0.5 text-[10px] font-medium text-info">
+            进行中
+          </span>
+        ) : isFailed ? (
+          <span className="shrink-0 rounded-full bg-danger-subtle px-1.5 py-0.5 text-[10px] font-medium text-danger">
+            失败
+          </span>
+        ) : isCancelled ? (
+          <span className="shrink-0 rounded-full bg-soft px-1.5 py-0.5 text-[10px] font-medium text-subtle">
+            已中断
+          </span>
+        ) : null}
+        {durationLabel ? (
+          <span className="shrink-0 text-[11px] tabular-nums text-faint">{durationLabel}</span>
+        ) : null}
+        <ChevronRight size={13} className="shrink-0 text-faint transition-transform group-open:rotate-90" aria-hidden="true" />
       </summary>
 
-      <div className="border-t border-info/20 px-4 py-4 dark:border-info/10">
-        {reference.query ? (
-          <p className="text-xs font-medium text-subtle">
-            检索问题：{reference.query}
-          </p>
-        ) : null}
-        {reference.matchedText ? (
-          <blockquote className="mt-3 rounded-2xl border border-line/60 bg-surface/80 px-4 py-3 text-sm leading-6 text-body">
-            {reference.matchedText}
-          </blockquote>
+      <div className="border-t border-line/60 px-3 py-2">
+        {hasStages ? (
+          <div className="flex flex-col gap-1.5">
+            {stages.map((stage) => {
+              const stageRunning = stage.status === "running";
+              const stageFailed = stage.status === "failed";
+              const stageCancelled = stage.status === "cancelled";
+              const stageDurationLabel = formatDurationLabel(stage.durationMs);
+              return (
+                <div
+                  key={stage.id}
+                  className="flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {stageRunning ? (
+                      <LoaderCircle size={12} className="shrink-0 animate-spin text-info" aria-hidden="true" />
+                    ) : stageFailed ? (
+                      <AlertCircle size={12} className="shrink-0 text-danger" aria-hidden="true" />
+                    ) : stageCancelled ? (
+                      <XCircle size={12} className="shrink-0 text-faint" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 size={12} className="shrink-0 text-success" aria-hidden="true" />
+                    )}
+                    <span className="truncate font-medium text-body">{getFriendlyStageLabel(stage)}</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+                    <span
+                      className={
+                        stageRunning
+                          ? "text-info"
+                          : stageFailed
+                            ? "text-danger"
+                            : "text-faint"
+                      }
+                    >
+                      {stageRunning ? "进行中" : stageFailed ? "失败" : stageCancelled ? "已中断" : "已完成"}
+                    </span>
+                    {stageDurationLabel ? (
+                      <span className="tabular-nums text-faint">{stageDurationLabel}</span>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
-          <p className="mt-3 text-sm text-body">
-            当前没有返回完整命中原文，但已经定位到对应时间点。
+          <p className="whitespace-pre-wrap text-xs leading-5 text-subtle">
+            {displaySummary}
           </p>
         )}
-        <div className="mt-4 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => onOpenSeekReference?.(reference)}
-            className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-surface/90 px-3 py-1.5 text-xs font-semibold text-accent transition hover:border-accent/50 hover:bg-accent/5 dark:hover:bg-accent/10"
-          >
-            <PlayCircle size={14} />
-            跳到视频定位
-          </button>
-        </div>
       </div>
     </details>
   );
 }
 
-function WorkspaceThoughtTraceMessage({ message }) {
-  const isRunning = message.thoughtTrace?.status === "running";
-  const isFailed = message.thoughtTrace?.status === "failed";
-  const isCancelled = message.thoughtTrace?.status === "cancelled";
-  const durationLabel = formatDurationLabel(message.thoughtTrace?.durationMs);
-  const summary = typeof message.thoughtTrace?.summary === "string" ? message.thoughtTrace.summary : "";
-  const stages = Array.isArray(message.thoughtTrace?.stages) ? message.thoughtTrace.stages : [];
-  const hasStages = stages.length > 0;
-  const displaySummary = summary || (isRunning ? "正在思考中..." : "暂无思考过程摘要。");
+function getDistanceFromBottom(element) {
+  if (!element) {
+    return 0;
+  }
+  return Math.max(0, element.scrollHeight - element.scrollTop - element.clientHeight);
+}
 
-  if (hasStages) {
-    return (
-      <details className="group rounded-2xl border border-line/80 bg-surface/90 shadow-sm">
-        <summary className="list-none cursor-pointer px-4 py-3.5">
-          <div className="flex items-center gap-3 text-body">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-accent/10 text-accent">
-              {isRunning ? <LoaderCircle size={16} className="animate-spin" /> : <BrainCircuit size={16} />}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <strong className="text-base font-semibold">{message.content}</strong>
-                {durationLabel ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-subtle">
-                    <Clock3 size={12} />
-                    用时 {durationLabel}
-                  </span>
-                ) : null}
-              </div>
-              <p className="mt-1 text-xs text-subtle">
-                {isRunning ? "当前按图节点顺序执行中" : isFailed ? "本轮图节点执行失败" : isCancelled ? "本轮图节点执行已中断" : "本轮图节点执行已完成"}
-              </p>
-            </div>
-            <ChevronRight size={18} className="shrink-0 text-faint transition-transform group-open:rotate-90" />
-          </div>
-        </summary>
+function getFriendlyToolLabel(toolName) {
+  if (typeof toolName !== "string") {
+    return "执行操作";
+  }
+  const normalized = toolName.trim().toLowerCase();
+  return TOOL_NAME_LABELS[normalized] ?? "执行操作";
+}
 
-        <div className="border-t border-line/80 px-4 py-4">
-          <div className="flex flex-col gap-3">
-            <AnimatePresence initial={false}>
-              {stages.map((stage) => {
-                const stageRunning = stage.status === "running";
-                const stageFailed = stage.status === "failed";
-                const stageCancelled = stage.status === "cancelled";
-                const stageDurationLabel = formatDurationLabel(stage.durationMs);
-                return (
-                  <motion.div
-                    key={stage.id}
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.18, ease: "easeOut" }}
-                    className="rounded-2xl border border-line/70 bg-muted/80 px-3.5 py-3"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-2xl ${stageRunning
-                          ? "bg-info-subtle text-info"
-                          : stageFailed
-                            ? "bg-danger-subtle text-danger"
-                            : stageCancelled
-                              ? "bg-soft text-subtle"
-                            : "bg-success-subtle text-success"
-                          }`}>
-                          {stageRunning ? <LoaderCircle size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-body">{stage.label}</div>
-                          <div className="mt-0.5 text-xs text-subtle">{stage.nodeId}</div>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${stageRunning
-                          ? "bg-info-subtle text-info"
-                          : stageFailed
-                            ? "bg-danger-subtle text-danger"
-                            : stageCancelled
-                              ? "bg-soft text-subtle"
-                            : "bg-success-subtle text-success"
-                          }`}>
-                          {stageRunning ? "执行中" : stageFailed ? "失败" : stageCancelled ? "已中断" : "已完成"}
-                        </span>
-                        {stageDurationLabel ? (
-                          <span className="text-xs text-faint">用时 {stageDurationLabel}</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              })}
-            </AnimatePresence>
-          </div>
-        </div>
-      </details>
-    );
+function getFriendlyToolStepTitle(step) {
+  const rawLabel = typeof step?.label === "string" ? step.label.trim() : "";
+  const rawToolName = typeof step?.toolName === "string" ? step.toolName.trim() : "";
+  if (
+    rawLabel
+    && rawLabel !== rawToolName
+    && !/^[a-z0-9_]+$/i.test(rawLabel)
+    && rawLabel !== "执行工作流步骤"
+  ) {
+    return rawLabel;
+  }
+  return getFriendlyToolLabel(rawToolName);
+}
+
+function buildToolTraceSummaryTitle(steps, status) {
+  if (status === "failed") {
+    return steps.length === 1 ? `${getFriendlyToolStepTitle(steps[0])}失败` : "操作执行失败";
+  }
+  if (status === "cancelled") {
+    return "操作已中断";
+  }
+  if (steps.length === 1) {
+    const title = getFriendlyToolStepTitle(steps[0]);
+    return status === "running" ? (title.startsWith("正在") ? title : `正在${title}`) : title;
+  }
+  if (steps.length > 1) {
+    return status === "running" ? `正在执行 ${steps.length} 项操作` : `已执行 ${steps.length} 项操作`;
+  }
+  return status === "running" ? "正在执行操作" : "操作已完成";
+}
+
+function getFriendlyStageLabel(stage) {
+  const rawLabel = typeof stage?.label === "string" ? stage.label.trim() : "";
+  const rawNodeId = typeof stage?.nodeId === "string" ? stage.nodeId.trim() : "";
+  if (rawLabel && rawLabel !== rawNodeId && !/^[a-z0-9_]+$/i.test(rawLabel)) {
+    return rawLabel;
+  }
+  if (rawNodeId && STAGE_NODE_LABELS[rawNodeId]) {
+    return STAGE_NODE_LABELS[rawNodeId];
+  }
+  if (rawLabel && STAGE_NODE_LABELS[rawLabel]) {
+    return STAGE_NODE_LABELS[rawLabel];
+  }
+  return "处理步骤";
+}
+
+function formatCompactTokens(tokens) {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) {
+    return "";
+  }
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    return `${(tokens / 1_000).toFixed(1)}k`;
+  }
+  return `${Math.round(tokens)}`;
+}
+
+function formatContextUsageSummary(contextUsage) {
+  if (!contextUsage || typeof contextUsage !== "object") {
+    return null;
+  }
+  const hasDirectPercent =
+    typeof contextUsage.usagePercent === "number" && Number.isFinite(contextUsage.usagePercent);
+  const hasTokenRatio =
+    typeof contextUsage.estimatedTotalTokens === "number"
+    && Number.isFinite(contextUsage.estimatedTotalTokens)
+    && typeof contextUsage.windowTokens === "number"
+    && Number.isFinite(contextUsage.windowTokens)
+    && contextUsage.windowTokens > 0;
+  if (!hasDirectPercent && !hasTokenRatio) {
+    return null;
   }
 
-  return (
-    <details className="group rounded-2xl border border-line/80 bg-surface/90 shadow-sm">
-      <summary className="list-none cursor-pointer px-4 py-3.5">
-        <div className="flex items-center gap-3 text-body">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-accent/10 text-accent">
-            {isRunning ? <LoaderCircle size={16} className="animate-spin" /> : <BrainCircuit size={16} />}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <strong className="text-base font-semibold">{message.content}</strong>
-              {durationLabel ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-subtle">
-                  <Clock3 size={12} />
-                  用时 {durationLabel}
-                </span>
-              ) : null}
-            </div>
-            <p className="mt-1 text-xs text-subtle">
-              {isRunning ? "正在分析当前问题，思考过程将实时展开" : isFailed ? "思考过程执行失败，展开查看错误摘要" : isCancelled ? "思考过程已中断" : "展开查看对问题的思考过程摘要"}
-            </p>
-          </div>
-          <ChevronRight size={18} className="shrink-0 text-faint transition-transform group-open:rotate-90" />
-        </div>
-      </summary>
+  const rawPercent = hasDirectPercent
+    ? contextUsage.usagePercent
+    : (contextUsage.estimatedTotalTokens / contextUsage.windowTokens) * 100;
+  const clampedPercent = Math.max(0, Math.min(100, rawPercent));
+  const roundedPercent = Math.round(clampedPercent);
+  const level = typeof contextUsage.level === "string" ? contextUsage.level.trim().toLowerCase() : "normal";
 
-      <div className="border-t border-line/80 px-4 py-3 text-sm leading-6 text-subtle">
-        {displaySummary}
-      </div>
-    </details>
-  );
+  const toneClass = level === "blocking"
+    ? "rounded-full border border-danger/25 bg-danger-subtle/80 px-2 py-0.5 font-medium text-danger"
+    : level === "warning" || level === "compact"
+      ? "rounded-full border border-warning/25 bg-warning-subtle/80 px-2 py-0.5 font-medium text-warning"
+      : "text-faint";
+
+  const tokenDetail = hasTokenRatio
+    ? `（约 ${formatCompactTokens(contextUsage.estimatedTotalTokens)} / ${formatCompactTokens(contextUsage.windowTokens)} tokens）`
+    : "";
+  const levelHint = level === "blocking"
+    ? " · 接近上下文上限，建议新建对话"
+    : level === "warning" || level === "compact"
+      ? " · 上下文占用较高"
+      : "";
+
+  return {
+    level,
+    percent: roundedPercent,
+    label: `上下文 ${roundedPercent}%`,
+    title: `上下文占用 ${roundedPercent}%${tokenDetail}${levelHint}`,
+    toneClass,
+  };
 }
 
 function shouldShowDuration(durationMs) {

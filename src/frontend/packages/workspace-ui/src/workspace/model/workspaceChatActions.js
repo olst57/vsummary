@@ -1,6 +1,5 @@
-
 import { buildAgentChatContextPayload } from "./workspaceChatRuntime";
-import { createNextChatSessionMeta, getChatSessionListForScope } from "./workspaceState";
+import { createNextChatSessionMeta } from "./workspaceState";
 
 function getAbortControllersMap(chatAbortControllerRef) {
   if (chatAbortControllerRef?.current instanceof Map) {
@@ -13,7 +12,67 @@ function getAbortControllersMap(chatAbortControllerRef) {
   return map;
 }
 
+const sessionLifecycleByControllersMap = new WeakMap();
+
+function getSessionLifecycle(abortControllers) {
+  let lifecycle = sessionLifecycleByControllersMap.get(abortControllers);
+  if (!lifecycle) {
+    lifecycle = {
+      clearingSessions: new Set(),
+      clearEpochBySession: new Map(),
+    };
+    sessionLifecycleByControllersMap.set(abortControllers, lifecycle);
+  }
+  return lifecycle;
+}
+
+function getSessionClearEpoch(lifecycle, sessionId) {
+  return lifecycle.clearEpochBySession.get(sessionId) ?? 0;
+}
+
+function bumpSessionClearEpoch(lifecycle, sessionId) {
+  const nextEpoch = getSessionClearEpoch(lifecycle, sessionId) + 1;
+  lifecycle.clearEpochBySession.set(sessionId, nextEpoch);
+  return nextEpoch;
+}
+
+function resolveChatBaseScopeKey(sessionId, fallbackBaseScopeKey) {
+  if (!sessionId) {
+    return fallbackBaseScopeKey ?? null;
+  }
+  if (
+    fallbackBaseScopeKey
+    && (sessionId === fallbackBaseScopeKey || sessionId.startsWith(`${fallbackBaseScopeKey}::`))
+  ) {
+    return fallbackBaseScopeKey;
+  }
+  const separatorIndex = sessionId.indexOf("::");
+  if (separatorIndex > 0) {
+    return sessionId.slice(0, separatorIndex);
+  }
+  if (sessionId.startsWith("video|") || sessionId.startsWith("series|")) {
+    return sessionId;
+  }
+  return fallbackBaseScopeKey ?? null;
+}
+
 let nextToolFocusNonce = 0;
+let lastChatRequestId = 0;
+let lastNewSessionTimestamp = 0;
+
+function allocateChatRequestId() {
+  const now = Date.now();
+  const nextId = now > lastChatRequestId ? now : lastChatRequestId + 1;
+  lastChatRequestId = nextId;
+  return nextId;
+}
+
+function allocateSessionTimestamp() {
+  const now = Date.now();
+  const nextTimestamp = now > lastNewSessionTimestamp ? now : lastNewSessionTimestamp + 1;
+  lastNewSessionTimestamp = nextTimestamp;
+  return nextTimestamp;
+}
 
 export function createWorkspaceChatActions({
   api,
@@ -23,11 +82,39 @@ export function createWorkspaceChatActions({
   chatAbortControllerRef,
   currentChatScopeKeyRef = null,
 }) {
-  const {streamAgentChat,loadAgentContextUsage,clearAgentSession}=api;
+  const { streamAgentChat, loadAgentContextUsage, clearAgentSession } = api;
   const abortControllers = getAbortControllersMap(chatAbortControllerRef);
+  const lifecycle = getSessionLifecycle(abortControllers);
+
+  function abortActiveSessionRequest(sessionId, { markCancelled = true } = {}) {
+    if (!sessionId) {
+      return null;
+    }
+    const activeRequest = abortControllers.get(sessionId);
+    if (!activeRequest) {
+      return null;
+    }
+    abortControllers.delete(sessionId);
+    activeRequest.dropPendingDelta?.();
+    activeRequest.controller.abort();
+    if (markCancelled) {
+      dispatch({
+        type: "chat_stream_event_received",
+        chatScopeKey: activeRequest.sessionId,
+        requestId: activeRequest.requestId,
+        event: {
+          type: "cancelled",
+          payload: { message: "本次对话已中断" },
+        },
+      });
+    }
+    return activeRequest;
+  }
+
   async function onSubmitChat(message) {
     const trimmedMessage = message.trim();
-    if (!trimmedMessage || state.chatPending) {
+    const sessionId = currentChatScopeKeyRef?.current ?? state.chatScopeKey;
+    if (!trimmedMessage || (sessionId === state.chatScopeKey && state.chatPending)) {
       return;
     }
 
@@ -37,23 +124,22 @@ export function createWorkspaceChatActions({
       ? activeSeries?.videos?.some((video) => video.processed)
       : selectedVideo?.processed === true;
     if (!hasSummary) {
-      dispatch({ type: "load_failed", chatScopeKey: state.chatScopeKey, message: "先生成 AI 概括，再开始对话。" });
+      dispatch({ type: "load_failed", chatScopeKey: sessionId, message: "先生成 AI 概括，再开始对话。" });
       return;
     }
 
     if (state.selectedContextType === "series") {
       const series = state.library?.series?.find((item) => item.id === state.selectedSeriesId);
       if (series && (!Array.isArray(series.videos) || series.videos.length === 0)) {
-        dispatch({ type: "load_failed", chatScopeKey: state.chatScopeKey, message: "此系列没有视频" });
+        dispatch({ type: "load_failed", chatScopeKey: sessionId, message: "此系列没有视频" });
         return;
       }
     }
 
-    const sessionId = state.chatScopeKey;
     if (!sessionId) {
       throw new Error("先选一个系列或视频，再开始对话。");
     }
-    if (abortControllers.has(sessionId)) {
+    if (abortControllers.has(sessionId) || lifecycle.clearingSessions.has(sessionId)) {
       return;
     }
     const context = buildAgentChatContextPayload(
@@ -63,10 +149,18 @@ export function createWorkspaceChatActions({
       state.selectedVideoId,
     );
 
-    const requestId = Date.now();
+    const requestId = allocateChatRequestId();
+    const clearEpochAtStart = getSessionClearEpoch(lifecycle, sessionId);
     const abortController = new AbortController();
     let pendingDeltaEvent = null;
     let cancelPendingFlush = null;
+
+    const isRequestActive = () => (
+      !abortController.signal.aborted
+      && abortControllers.get(sessionId)?.requestId === requestId
+      && !lifecycle.clearingSessions.has(sessionId)
+      && getSessionClearEpoch(lifecycle, sessionId) === clearEpochAtStart
+    );
 
     const clearScheduledFlush = () => {
       if (cancelPendingFlush) {
@@ -83,6 +177,10 @@ export function createWorkspaceChatActions({
     const flushPendingDelta = () => {
       clearScheduledFlush();
       if (!pendingDeltaEvent) {
+        return;
+      }
+      if (!isRequestActive()) {
+        pendingDeltaEvent = null;
         return;
       }
       const nextEvent = pendingDeltaEvent;
@@ -126,6 +224,10 @@ export function createWorkspaceChatActions({
 
     try {
       await streamAgentChat(sessionId, trimmedMessage, context, async (event) => {
+        if (!isRequestActive()) {
+          dropPendingDelta();
+          return;
+        }
         if (
           (event?.type === "answer_delta" || event?.type === "thinking_delta")
           && typeof event.payload?.delta === "string"
@@ -140,6 +242,9 @@ export function createWorkspaceChatActions({
             };
           } else {
             flushPendingDelta();
+            if (!isRequestActive()) {
+              return;
+            }
             pendingDeltaEvent = {
               ...event,
               payload: { ...event.payload },
@@ -150,6 +255,9 @@ export function createWorkspaceChatActions({
         }
 
         flushPendingDelta();
+        if (!isRequestActive()) {
+          return;
+        }
         dispatch({
           type: "chat_stream_event_received",
           chatScopeKey: sessionId,
@@ -157,14 +265,22 @@ export function createWorkspaceChatActions({
           event,
         });
 
-        await applyAgentStreamSideEffects(event, sessionId, requestId);
+        await applyAgentStreamSideEffects(event, sessionId, requestId, clearEpochAtStart);
       }, { signal: abortController.signal });
+
+      if (!isRequestActive()) {
+        dropPendingDelta();
+        return;
+      }
       flushPendingDelta();
-      if (abortControllers.get(sessionId)?.requestId !== requestId) {
+      if (!isRequestActive()) {
         return;
       }
       try {
         const usage = await loadAgentContextUsage(sessionId, context);
+        if (!isRequestActive()) {
+          return;
+        }
         dispatch({
           type: "context_usage_loaded",
           chatScopeKey: sessionId,
@@ -174,7 +290,7 @@ export function createWorkspaceChatActions({
         // Context-usage refresh is best-effort and must never mark a completed reply as failed.
       }
     } catch (error) {
-      if (isChatRequestAborted(error)) {
+      if (isChatRequestAborted(error) || !isRequestActive()) {
         dropPendingDelta();
         return;
       }
@@ -198,7 +314,7 @@ export function createWorkspaceChatActions({
         message,
       });
     } finally {
-      clearScheduledFlush();
+      dropPendingDelta();
       if (abortControllers.get(sessionId)?.requestId === requestId) {
         abortControllers.delete(sessionId);
       }
@@ -207,22 +323,7 @@ export function createWorkspaceChatActions({
 
   function onCancelChat() {
     const activeSessionId = currentChatScopeKeyRef?.current ?? state.chatScopeKey;
-    const activeRequest = activeSessionId ? abortControllers.get(activeSessionId) : null;
-    if (!activeRequest) {
-      return;
-    }
-    abortControllers.delete(activeSessionId);
-    activeRequest.dropPendingDelta?.();
-    activeRequest.controller.abort();
-    dispatch({
-      type: "chat_stream_event_received",
-      chatScopeKey: activeRequest.sessionId,
-      requestId: activeRequest.requestId,
-      event: {
-        type: "cancelled",
-        payload: { message: "本次对话已中断" },
-      },
-    });
+    abortActiveSessionRequest(activeSessionId, { markCancelled: true });
   }
 
   function onStartNewChat() {
@@ -230,8 +331,13 @@ export function createWorkspaceChatActions({
     if (!chatBaseScopeKey) {
       throw new Error("先选一个系列或视频，再新建对话。");
     }
-    const sessionId = `${chatBaseScopeKey}::${Date.now()}`;
+    const activeSessionId = currentChatScopeKeyRef?.current ?? state.chatScopeKey;
+    abortActiveSessionRequest(activeSessionId, { markCancelled: true });
+    const sessionId = `${chatBaseScopeKey}::${allocateSessionTimestamp()}`;
     const sessionMeta = createNextChatSessionMeta(state.chatSessionListsByScope, chatBaseScopeKey, sessionId);
+    if (currentChatScopeKeyRef) {
+      currentChatScopeKeyRef.current = sessionId;
+    }
     dispatch({
       type: "chat_session_started",
       chatBaseScopeKey,
@@ -244,6 +350,14 @@ export function createWorkspaceChatActions({
     if (!state.chatBaseScopeKey || !sessionId) {
       return;
     }
+    const activeSessionId = currentChatScopeKeyRef?.current ?? state.chatScopeKey;
+    if (activeSessionId === sessionId) {
+      return;
+    }
+    abortActiveSessionRequest(activeSessionId, { markCancelled: true });
+    if (currentChatScopeKeyRef) {
+      currentChatScopeKeyRef.current = sessionId;
+    }
     dispatch({
       type: "chat_session_selected",
       chatBaseScopeKey: state.chatBaseScopeKey,
@@ -252,16 +366,18 @@ export function createWorkspaceChatActions({
   }
 
   async function onClearChat() {
-    const sessionId = state.chatScopeKey;
+    const sessionId = currentChatScopeKeyRef?.current ?? state.chatScopeKey;
     if (!sessionId) {
       throw new Error("先选一个系列或视频，再清空对话。");
     }
-    const activeRequest = abortControllers.get(sessionId);
-    if (activeRequest) {
-      abortControllers.delete(sessionId);
-      activeRequest.dropPendingDelta?.();
-      activeRequest.controller.abort();
+    if (lifecycle.clearingSessions.has(sessionId)) {
+      return;
     }
+    lifecycle.clearingSessions.add(sessionId);
+    bumpSessionClearEpoch(lifecycle, sessionId);
+
+    const activeRequest = abortActiveSessionRequest(sessionId, { markCancelled: false });
+    const chatBaseScopeKey = resolveChatBaseScopeKey(sessionId, state.chatBaseScopeKey);
     const context = buildAgentChatContextPayload(
       state.library,
       state.selectedContextType,
@@ -270,17 +386,37 @@ export function createWorkspaceChatActions({
     );
     try {
       await clearAgentSession(sessionId, context);
+      bumpSessionClearEpoch(lifecycle, sessionId);
       dispatch({
         type: "chat_session_removed",
-        chatBaseScopeKey: state.chatBaseScopeKey,
+        chatBaseScopeKey,
         sessionId,
       });
     } catch (error) {
-      dispatch({
-        type: "load_failed",
-        chatScopeKey: sessionId,
-        message: error instanceof Error ? error.message : "清空对话失败",
-      });
+      if (activeRequest) {
+        dispatch({
+          type: "chat_stream_event_received",
+          chatScopeKey: activeRequest.sessionId,
+          requestId: activeRequest.requestId,
+          event: {
+            type: "cancelled",
+            payload: { message: "本次对话已中断" },
+          },
+        });
+        dispatch({
+          type: "chat_pending_cleared",
+          chatScopeKey: activeRequest.sessionId,
+        });
+      }
+      if (!isChatRequestAborted(error)) {
+        dispatch({
+          type: "load_failed",
+          chatScopeKey: sessionId,
+          message: error instanceof Error ? error.message : "清空对话失败",
+        });
+      }
+    } finally {
+      lifecycle.clearingSessions.delete(sessionId);
     }
   }
 
@@ -339,11 +475,18 @@ export function createWorkspaceChatActions({
     });
   }
 
-  async function applyAgentStreamSideEffects(event, sessionId, requestId) {
+  async function applyAgentStreamSideEffects(event, sessionId, requestId, clearEpochAtStart = null) {
     if (event?.type !== "tool_completed") {
       return;
     }
-    if (abortControllers.get(sessionId)?.requestId !== requestId) {
+    const activeRequest = abortControllers.get(sessionId);
+    if (!activeRequest || activeRequest.requestId !== requestId || activeRequest.controller.signal.aborted) {
+      return;
+    }
+    if (
+      lifecycle.clearingSessions.has(sessionId)
+      || (clearEpochAtStart != null && getSessionClearEpoch(lifecycle, sessionId) !== clearEpochAtStart)
+    ) {
       return;
     }
     if (currentChatScopeKeyRef && currentChatScopeKeyRef.current !== sessionId) {
@@ -378,6 +521,7 @@ export function createWorkspaceChatActions({
     const isOpenMindmap = payload.action === "open_mindmap" || toolName === "open_mindmap";
     const isGenerateMindmap = payload.action === "generate_mindmap" || toolName === "generate_mindmap";
     const isOpenKnowledgeCards = payload.action === "open_knowledge_cards" || toolName === "open_knowledge_cards";
+    const isOpenNotes = payload.action === "open_notes" || toolName === "open_notes";
 
     if (toolStatus === "ok" && (isOpenMindmap || isGenerateMindmap)) {
       nextToolFocusNonce += 1;
@@ -405,6 +549,14 @@ export function createWorkspaceChatActions({
       });
     }
 
+    if (toolStatus === "ok" && !isSeriesScope && isOpenNotes) {
+      nextToolFocusNonce += 1;
+      dispatch({
+        type: "tool_focus_requested",
+        toolId: "notes",
+        requestId: `${Date.now()}-${nextToolFocusNonce}-notes`,
+      });
+    }
   }
 
   return {
@@ -419,5 +571,5 @@ export function createWorkspaceChatActions({
 }
 
 function isChatRequestAborted(error) {
-  return error instanceof DOMException && error.name === "AbortError";
+  return (error instanceof DOMException && error.name === "AbortError") || error?.name === "AbortError";
 }

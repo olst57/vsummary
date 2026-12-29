@@ -132,12 +132,17 @@ export function WorkspaceCoursewareView({
       ) {
         return;
       }
-      // A higher layer (modal, drawer, menu, popover) owns the keyboard while it is open.
-      if (typeof document !== "undefined" && document.querySelector("[role='dialog'], [role='menu']")) {
-        return;
-      }
+      // A modal dialog or open menu owns arrow keys; non-modal drawers (aria-modal="false")
+      // let courseware slides flip when focus is outside the drawer, while still taking
+      // precedence on Escape below.
+      const hasAnyOverlay =
+        typeof document !== "undefined" && Boolean(document.querySelector("[role='dialog'], [role='menu']"));
+      const hasModalOrMenu =
+        typeof document !== "undefined"
+        && Boolean(document.querySelector("[role='dialog']:not([aria-modal='false']), [role='menu']"));
       const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey;
       if (!hasModifier && event.key === "ArrowLeft") {
+        if (hasModalOrMenu) return;
         // Big-slide reading owns the arrow keys over global player seeking;
         // consume them before the player's bubble-phase shortcut handler can.
         event.preventDefault();
@@ -146,15 +151,17 @@ export function WorkspaceCoursewareView({
           prev === null ? null : Math.max(0, prev - 1),
         );
       } else if (!hasModifier && event.key === "ArrowRight") {
+        if (hasModalOrMenu) return;
         event.preventDefault();
         event.stopPropagation();
         setActiveSlideIndex((prev) =>
           prev === null ? null : Math.min(slides.length - 1, prev + 1),
         );
       } else if (event.key === "Escape") {
+        if (hasAnyOverlay) return;
         // Consume Escape so lower window listeners do not also react; higher
-        // dialog/menu layers (including the backdrop-backed ChatDrawer) already
-        // stood this handler down above.
+        // dialog/menu layers (including the ChatDrawer) already stood this
+        // handler down above.
         event.preventDefault();
         event.stopPropagation();
         setActiveSlideIndex(null);
