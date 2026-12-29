@@ -371,6 +371,53 @@ def test_extract_usage_parses_all_three_cached_token_schemas(
     )
 
 
+def test_extract_usage_reads_pydantic_model_extra_and_model_dump_and_ignores_default_zero_shadowing() -> None:
+    # 1. Pydantic-style model_extra where LiteLLM defaults prompt_tokens_details.cached_tokens=0
+    #    while DeepSeek's real hit count sits in model_extra["prompt_cache_hit_tokens"].
+    class _PydanticLikeUsage:
+        def __init__(self, *, extra: dict[str, object], dumped: dict[str, object] | None = None) -> None:
+            self.prompt_tokens = 20000
+            self.completion_tokens = 150
+            self.total_tokens = 20150
+            self.prompt_tokens_details = SimpleNamespace(cached_tokens=0)
+            self.model_extra = extra
+            self._dumped = dumped
+
+        def model_dump(self) -> dict[str, object]:
+            return dict(self._dumped) if self._dumped is not None else {}
+
+    via_extra = _extract_usage(
+        {"usage": _PydanticLikeUsage(extra={"prompt_cache_hit_tokens": 16400})}
+    )
+    assert via_extra["cached_tokens"] == 16400
+
+    # 2. Custom wrapper where cache_read_input_tokens is only exposed via model_dump()
+    via_dump = _extract_usage(
+        {
+            "usage": _PydanticLikeUsage(
+                extra={},
+                dumped={
+                    "prompt_tokens": 20000,
+                    "prompt_tokens_details": {"cached_tokens": 0},
+                    "cache_read_input_tokens": 18200,
+                },
+            )
+        }
+    )
+    assert via_dump["cached_tokens"] == 18200
+
+    # 3. When all present cache fields are explicitly 0, return 0 (not None)
+    all_zero = _extract_usage(
+        {
+            "usage": _PydanticLikeUsage(
+                extra={"prompt_cache_hit_tokens": 0},
+                dumped={"prompt_tokens_details": {"cached_tokens": 0}, "cache_read_input_tokens": 0},
+            )
+        }
+    )
+    assert all_zero["cached_tokens"] == 0
+
+
 def test_non_streaming_and_streaming_gateways_log_cached_tokens_and_hit_rate(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -2079,16 +2079,50 @@ def _extract_cached_tokens(usage: Any) -> int | None:
     1. `prompt_tokens_details.cached_tokens`（OpenAI / Gemini / LiteLLM 标准）
     2. `prompt_cache_hit_tokens`（DeepSeek / SiliconFlow 等兼容实现）
     3. `cache_read_input_tokens`（Anthropic / Claude）
+
+    注意：LiteLLM 常会把 `prompt_tokens_details.cached_tokens` 默认初始化为 `0`，
+    而把厂商原生字段写入 `model_extra` 或 `model_dump()`。因此优先返回首个 `> 0`
+    的有效整数，仅在所有存在字段均为 `0` 时返回 `0`。
     """
-    prompt_details = _lookup(usage, "prompt_tokens_details")
+    dumped = _try_model_dump(usage)
+    prompt_details = _lookup_usage_field(usage, dumped, "prompt_tokens_details")
+    prompt_details_dumped = _try_model_dump(prompt_details) if prompt_details is not None else None
     candidates = (
-        _lookup(prompt_details, "cached_tokens") if prompt_details is not None else None,
-        _lookup(usage, "prompt_cache_hit_tokens"),
-        _lookup(usage, "cache_read_input_tokens"),
+        _lookup_usage_field(prompt_details, prompt_details_dumped, "cached_tokens")
+        if prompt_details is not None
+        else None,
+        _lookup_usage_field(usage, dumped, "prompt_cache_hit_tokens"),
+        _lookup_usage_field(usage, dumped, "cache_read_input_tokens"),
     )
+    saw_zero = False
     for value in candidates:
         if _is_non_negative_int(value):
-            return value
+            if value > 0:
+                return value
+            saw_zero = True
+    return 0 if saw_zero else None
+
+
+def _try_model_dump(source: Any) -> Mapping[str, Any] | None:
+    model_dump = getattr(source, "model_dump", None)
+    if not callable(model_dump):
+        return None
+    try:
+        dumped = model_dump()
+    except Exception:
+        return None
+    return dumped if isinstance(dumped, Mapping) else None
+
+
+def _lookup_usage_field(source: Any, dumped: Mapping[str, Any] | None, key: str) -> Any:
+    value = _lookup(source, key)
+    if value is not None:
+        return value
+    model_extra = getattr(source, "model_extra", None)
+    if isinstance(model_extra, Mapping) and key in model_extra:
+        return model_extra[key]
+    if dumped is not None and key in dumped:
+        return dumped[key]
     return None
 
 
