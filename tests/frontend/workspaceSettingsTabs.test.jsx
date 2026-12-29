@@ -3,7 +3,10 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useState } from "react";
 import { WorkspaceSettingsPanel } from "../../src/frontend/src/local-features/workspace/ui/WorkspaceSettingsPanel";
 import { normalizeUiSettings } from "../../src/frontend/src/local-features/workspace/model/localUiNormalizer";
-import { resolveSettingsTabTarget } from "../../src/frontend/src/local-features/workspace/ui/settings/settingsConfig";
+import {
+  resolveSettingsTabTarget,
+  targetForHealthItem,
+} from "../../src/frontend/src/local-features/workspace/ui/settings/settingsConfig";
 
 const baseUi = normalizeUiSettings({
   llmProvider: "openai",
@@ -287,6 +290,49 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
     // WorkspaceProviderSelect built-in Escape closes the listbox
     fireEvent.keyDown(providerTrigger, { key: "Escape" });
     expect(screen.queryByRole("listbox", { name: "模型协议" })).not.toBeInTheDocument();
+  });
+
+  it("keeps SetupTab chat vs generation reasoning advisories isolated for one-click downgrade and tab navigation", () => {
+    const onChangeSetting = vi.fn();
+    renderPanel({
+      initialTab: "setup",
+      uiOverrides: {
+        reasoningEffort: "high",
+        generationReasoningEffort: "high",
+      },
+      props: { onChangeSetting },
+    });
+
+    const chatCard = screen.getByText("对话思考强度").closest(".rounded-2xl");
+    const genCard = screen.getByText("内容生成思考强度").closest(".rounded-2xl");
+    expect(chatCard).not.toBeNull();
+    expect(genCard).not.toBeNull();
+
+    // Downgrading chat reasoning does not touch generation reasoning.
+    fireEvent.click(within(chatCard).getByRole("button", { name: "一键设为「低」" }));
+    expect(onChangeSetting).toHaveBeenCalledWith("reasoningEffort", "low");
+    expect(onChangeSetting).not.toHaveBeenCalledWith("generationReasoningEffort", expect.anything());
+
+    onChangeSetting.mockClear();
+    // Downgrading generation reasoning does not touch chat reasoning.
+    fireEvent.click(within(genCard).getByRole("button", { name: "设为「无」" }));
+    expect(onChangeSetting).toHaveBeenCalledWith("generationReasoningEffort", "none");
+    expect(onChangeSetting).not.toHaveBeenCalledWith("reasoningEffort", expect.anything());
+
+    // Jump links and health target mapper route each advisory to its dedicated tab.
+    expect(targetForHealthItem({ id: "reasoning_effort" })).toEqual({ tab: "chat" });
+    expect(targetForHealthItem({ id: "generation_reasoning_effort" })).toEqual({ tab: "summary" });
+
+    fireEvent.click(within(chatCard).getByRole("button", { name: /前往对话设置/ }));
+    expect(screen.getByRole("tab", { name: "对话" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("group", { name: "对话思考强度" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "联网搜索" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /快速配置/ }));
+    const genCardAgain = screen.getByText("内容生成思考强度").closest(".rounded-2xl");
+    fireEvent.click(within(genCardAgain).getByRole("button", { name: /前往总结与生成/ }));
+    expect(screen.getByRole("tab", { name: "总结与生成" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("group", { name: "内容生成思考强度" })).toBeInTheDocument();
   });
 
   it("shows calm cloud-lite runtime overview with Phase 2 previews and collapsible read-only models", () => {

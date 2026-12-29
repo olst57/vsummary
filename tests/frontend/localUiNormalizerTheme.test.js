@@ -20,4 +20,16 @@ describe("normalizeUiSettings theme", () => {
     const once = normalizeUiSettings({ theme: "system" });
     expect(normalizeUiSettings(once).theme).toBe("system");
   });
+
+  it("normalizes legacy generationReasoningEffort 'follow' and unknown values to 'none' while keeping valid values independent of reasoningEffort", () => {
+    expect(normalizeUiSettings({ reasoningEffort: "high", generationReasoningEffort: "follow" })).toMatchObject({
+      reasoningEffort: "high",
+      generationReasoningEffort: "none",
+    });
+    expect(normalizeUiSettings({ reasoningEffort: "high" }).generationReasoningEffort).toBe("none");
+    expect(normalizeUiSettings({ generationReasoningEffort: "invalid" }).generationReasoningEffort).toBe("none");
+    for (const effort of ["none", "low", "medium", "high"]) {
+      expect(normalizeUiSettings({ generationReasoningEffort: effort }).generationReasoningEffort).toBe(effort);
+    }
+  });
 });
