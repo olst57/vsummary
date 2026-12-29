@@ -9,5 +9,5 @@ export default defineConfig({plugins:[react()],build:{
  // bundled CSS (ignoring assetsInlineLimit), so hosts must import font CSS (e.g. KaTeX).
  cssCodeSplit:false,
  lib:{entry:fileURLToPath(new URL('./src/index.jsx',import.meta.url)),formats:['es'],fileName:'index',cssFileName:'style'},
- rollupOptions:{external:id=>dependencies.some(name=>id===name||id.startsWith(name+'/'))}
+ rolldownOptions:{external:id=>dependencies.some(name=>id===name||id.startsWith(name+'/'))}
 }});

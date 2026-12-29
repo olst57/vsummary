@@ -6,45 +6,38 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      "@src": path.resolve(__dirname, "src"),
-      "@workspace": path.resolve(__dirname, "packages/workspace-ui/src"),
-      "@alpha03123/vsummary-workspace-ui/styles.css": path.resolve(__dirname, "packages/workspace-ui/src/styles.css"),
-      "@alpha03123/vsummary-workspace-ui": path.resolve(__dirname, "packages/workspace-ui/src/index.jsx"),
-      "@testing-library/react": path.resolve(__dirname, "node_modules/@testing-library/react"),
-      react: path.resolve(__dirname, "node_modules/react"),
-      "react-dom": path.resolve(__dirname, "node_modules/react-dom"),
-      "markmap-view": path.resolve(__dirname, "node_modules/markmap-view"),
-      d3: path.resolve(__dirname, "node_modules/d3"),
+      "@src": path.resolve(import.meta.dirname, "src"),
+      "@workspace": path.resolve(import.meta.dirname, "packages/workspace-ui/src"),
+      "@alpha03123/vsummary-workspace-ui/styles.css": path.resolve(import.meta.dirname, "packages/workspace-ui/src/styles.css"),
+      "@alpha03123/vsummary-workspace-ui": path.resolve(import.meta.dirname, "packages/workspace-ui/src/index.jsx"),
+      "@testing-library/react": path.resolve(import.meta.dirname, "node_modules/@testing-library/react"),
+      react: path.resolve(import.meta.dirname, "node_modules/react"),
+      "react-dom": path.resolve(import.meta.dirname, "node_modules/react-dom"),
+      "markmap-view": path.resolve(import.meta.dirname, "node_modules/markmap-view"),
+      d3: path.resolve(import.meta.dirname, "node_modules/d3"),
     },
   },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes("node_modules")) {
-            return undefined;
-          }
-          if (
-            id.includes("react-markdown") ||
-            id.includes("remark-gfm") ||
-            id.includes("remark-") ||
-            id.includes("rehype-") ||
-            id.includes("unified") ||
-            id.includes("micromark") ||
-            id.includes("mdast") ||
-            id.includes("hast") ||
-            id.includes("unist") ||
-            id.includes("vfile")
-          ) {
-            return "vendor-markdown";
-          }
-          if (id.includes("framer-motion")) {
-            return "vendor-motion";
-          }
-          if (id.includes("lucide-react")) {
-            return "vendor-icons";
-          }
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-markdown",
+              test: /node_modules[\\/].*(?:react-markdown|remark-gfm|remark-|rehype-|unified|micromark|mdast|hast|unist|vfile)/,
+              priority: 30,
+            },
+            {
+              name: "vendor-motion",
+              test: /node_modules[\\/].*framer-motion/,
+              priority: 20,
+            },
+            {
+              name: "vendor-icons",
+              test: /node_modules[\\/].*lucide-react/,
+              priority: 10,
+            },
+          ],
         },
       },
     },
@@ -53,7 +46,7 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 4173,
     fs: {
-      allow: [path.resolve(__dirname, "../..")],
+      allow: [path.resolve(import.meta.dirname, "../..")],
     },
     proxy: {
       "/api": {
@@ -68,8 +61,8 @@ export default defineConfig({
   },
   test: {
     alias: {
-      "@workspace": path.resolve(__dirname, "packages/workspace-ui/src"),
-      "@alpha03123/vsummary-workspace-ui": path.resolve(__dirname, "packages/workspace-ui/src/index.jsx"),
+      "@workspace": path.resolve(import.meta.dirname, "packages/workspace-ui/src"),
+      "@alpha03123/vsummary-workspace-ui": path.resolve(import.meta.dirname, "packages/workspace-ui/src/index.jsx"),
     },
     environment: "jsdom",
     globals: true,
