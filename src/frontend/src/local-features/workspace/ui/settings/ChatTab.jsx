@@ -3,8 +3,9 @@ import {
   WorkspaceSegmentedControl,
   WorkspaceSettingRow,
   WorkspaceTextInput,
+  WorkspaceToggleSwitch,
 } from "@alpha03123/vsummary-workspace-ui";
-import { ANSWER_DETAIL_OPTIONS } from "./settingsConfig";
+import { ANSWER_DETAIL_OPTIONS, REASONING_EFFORT_OPTIONS } from "./settingsConfig";
 import { JumpLink, SectionLabel, StatusPill } from "./settingsUi";
 
 export function RagAdvancedSection({
@@ -156,6 +157,31 @@ export function ChatTab({
         />
       </WorkspaceSettingRow>
 
+      <SectionLabel className="pt-2">推理与联网</SectionLabel>
+      <WorkspaceSettingRow
+        title="对话思考强度"
+        description="仅控制 AI 助手对话的思考深度（不影响视频总结与内容生成；日常建议「无」或「低」）。"
+      >
+        <WorkspaceSegmentedControl
+          value={ui.reasoningEffort}
+          ariaLabel="对话思考强度"
+          options={REASONING_EFFORT_OPTIONS}
+          onChange={(nextValue) => onChangeSetting("reasoningEffort", nextValue)}
+        />
+      </WorkspaceSettingRow>
+
+      <WorkspaceSettingRow
+        title="联网搜索"
+        description="开启后，AI 助手仅在本地内容缺失或你明确要求联网时才会使用联网搜索。需要当前模型或供应商支持联网搜索。"
+      >
+        <WorkspaceToggleSwitch
+          checked={ui.webSearchEnabled}
+          onChange={(value) => onChangeSetting("webSearchEnabled", value)}
+          ariaLabel="联网搜索"
+        />
+      </WorkspaceSettingRow>
+
+      <SectionLabel className="pt-2">上下文与偏好</SectionLabel>
       <WorkspaceSettingRow title="上下文大小" description="控制模型单次可用的上下文预算。">
         <WorkspaceTextInput
           value={String(ui.windowTokens)}

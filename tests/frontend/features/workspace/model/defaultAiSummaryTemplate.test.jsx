@@ -165,7 +165,7 @@ describe("Default AI summary template end-to-end frontend behavior", () => {
         ui={{
           outputLanguage: "auto",
           aiSummaryTemplate: "general",
-          generationReasoningEffort: "follow",
+          generationReasoningEffort: "none",
           autoGenerateArtifacts: [],
           chapterVisualMode: "screenshots",
           noteVisualMode: "off",

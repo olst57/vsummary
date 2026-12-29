@@ -46,8 +46,8 @@ describe("evaluateLocalSetupHealth", () => {
     expect(health.overallStatus).toBe("ready");
   });
 
-  it("raises a speed advisory when reasoningEffort is high", () => {
-    const health = evaluateLocalSetupHealth({
+  it("raises independent speed advisories when chat or generation reasoningEffort is high", () => {
+    const chatHigh = evaluateLocalSetupHealth({
       ui: {
         llmProvider: "openai",
         openaiBaseUrl: "https://api.example.com/v1",
@@ -56,14 +56,44 @@ describe("evaluateLocalSetupHealth", () => {
         asrProvider: "faster_whisper",
         asrModelQuality: "large-v3-turbo",
         reasoningEffort: "high",
+        generationReasoningEffort: "none",
       },
       fasterWhisperModels: [{ id: "large-v3-turbo", label: "Large V3 Turbo", downloaded: true }],
       ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: true }],
     });
 
-    expect(health.allRequiredReady).toBe(true);
-    expect(health.warningCount).toBe(1);
-    expect(health.overallStatus).toBe("warning");
+    expect(chatHigh.allRequiredReady).toBe(true);
+    expect(chatHigh.warningCount).toBe(1);
+    expect(chatHigh.overallStatus).toBe("warning");
+    expect(chatHigh.advisories.find((item) => item.id === "reasoning_effort")).toMatchObject({
+      tab: "chat",
+      status: "warning",
+    });
+    expect(chatHigh.advisories.find((item) => item.id === "generation_reasoning_effort")).toMatchObject({
+      tab: "summary",
+      status: "ready",
+    });
+
+    const genHigh = evaluateLocalSetupHealth({
+      ui: {
+        llmProvider: "openai",
+        openaiBaseUrl: "https://api.example.com/v1",
+        openaiModel: "agnes-2.5-flash",
+        hasOpenaiApiKey: true,
+        asrProvider: "faster_whisper",
+        asrModelQuality: "large-v3-turbo",
+        reasoningEffort: "none",
+        generationReasoningEffort: "high",
+      },
+      fasterWhisperModels: [{ id: "large-v3-turbo", label: "Large V3 Turbo", downloaded: true }],
+      ragModels: [{ key: "embedding", label: "bge-small-zh-v1.5", downloaded: true }],
+    });
+    expect(genHigh.warningCount).toBe(1);
+    expect(genHigh.overallStatus).toBe("warning");
+    expect(genHigh.advisories.find((item) => item.id === "generation_reasoning_effort")).toMatchObject({
+      tab: "summary",
+      status: "warning",
+    });
   });
 
   it("does not count an unsaved API Key draft as configured", () => {

@@ -155,7 +155,7 @@ class WorkspaceSettings:
     chaoxing_init_course_delay_seconds: float
     output_language: str = "auto"
     ai_summary_template: str = "general"
-    generation_reasoning_effort: str = "follow"
+    generation_reasoning_effort: str = "none"
     rag_embedding_provider: str = "fastembed"
     rag_embedding_endpoint: str = ""
     rag_embedding_model: str = "BAAI/bge-small-zh-v1.5"
@@ -401,7 +401,7 @@ class SettingsService:
             chaoxing_init_course_delay_seconds=settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=settings.generation.output_language,
             ai_summary_template=settings.generation.ai_summary_template,
-            generation_reasoning_effort=settings.generation.reasoning_effort or "follow",
+            generation_reasoning_effort=settings.generation.reasoning_effort,
             rag_embedding_provider=settings.agent_retrieval.embedding_provider,
             rag_embedding_endpoint=settings.agent_retrieval.embedding_endpoint,
             rag_embedding_model=settings.agent_retrieval.embedding_model,
@@ -558,7 +558,7 @@ class SettingsService:
         if generation_reasoning_effort is not None and generation_reasoning_effort not in (
             VALID_REASONING_EFFORTS | {"follow"}
         ):
-            raise SettingsValidationError("generation_reasoning_effort 必须是 follow、none、low、medium 或 high。")
+            raise SettingsValidationError("generation_reasoning_effort 必须是 none、low、medium 或 high。")
         if chaoxing_request_delay_seconds < 0:
             raise SettingsValidationError("chaoxing_request_delay_seconds 必须是大于等于 0 的数字。")
         if chaoxing_init_course_delay_seconds < 0:
@@ -785,7 +785,7 @@ class SettingsService:
             chaoxing_init_course_delay_seconds=next_settings.external_import.chaoxing.init_course_delay_seconds,
             output_language=next_settings.generation.output_language,
             ai_summary_template=next_settings.generation.ai_summary_template,
-            generation_reasoning_effort=next_settings.generation.reasoning_effort or "follow",
+            generation_reasoning_effort=next_settings.generation.reasoning_effort,
             rag_embedding_provider=next_settings.agent_retrieval.embedding_provider,
             rag_embedding_endpoint=next_settings.agent_retrieval.embedding_endpoint,
             rag_embedding_model=next_settings.agent_retrieval.embedding_model,

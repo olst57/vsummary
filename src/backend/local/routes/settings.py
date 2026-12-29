@@ -158,7 +158,11 @@ def _to_workspace_settings_response(settings) -> WorkspaceSettingsResponse:
         chaoxing_init_course_delay_seconds=settings.chaoxing_init_course_delay_seconds,
         output_language=settings.output_language,
         ai_summary_template=getattr(settings, "ai_summary_template", "general"),
-        generation_reasoning_effort=getattr(settings, "generation_reasoning_effort", "follow"),
+        generation_reasoning_effort=(
+            "none"
+            if getattr(settings, "generation_reasoning_effort", "none") in (None, "", "follow")
+            else getattr(settings, "generation_reasoning_effort", "none")
+        ),
         runtime_capabilities=RuntimeCapabilitiesResponse(
             platform=capabilities.platform,
             accelerator=capabilities.accelerator,

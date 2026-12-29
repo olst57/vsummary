@@ -395,8 +395,8 @@ class GenerationConcurrencySettings:
     output_language: str = DEFAULT_OUTPUT_LANGUAGE
     # Default writing style template for AI summaries when not explicitly overridden.
     ai_summary_template: str = "general"
-    # Optional reasoning_effort override for generation pipelines; `None` inherits `agent_context.reasoning_effort`.
-    reasoning_effort: str | None = None
+    # Independent reasoning_effort for all content generation pipelines ("none" / "low" / "medium" / "high").
+    reasoning_effort: str = "none"
 
 
 @dataclass(frozen=True)
@@ -741,7 +741,7 @@ def load_settings(config_path: Path, root_dir: Path) -> AppSettings:
         ai_summary_template=normalize_ai_summary_template(
             generation_payload.get("ai_summary_template"),
         ),
-        reasoning_effort=_normalize_optional_reasoning_effort(
+        reasoning_effort=_normalize_generation_reasoning_effort(
             generation_payload.get("reasoning_effort"),
             field_name="generation.reasoning_effort",
         ),
@@ -1237,22 +1237,22 @@ def replace_ai_summary_template(settings: AppSettings, ai_summary_template: str)
 
 
 def replace_generation_reasoning_effort(settings: AppSettings, reasoning_effort: str | None) -> AppSettings:
-    """派生替换生成管线的独立思考深度（`None`/`""`/`"follow"` 表示继承对话思考深度）。"""
-    normalized = _normalize_optional_reasoning_effort(
+    """派生替换生成管线的独立思考深度（与对话思考深度完全独立；旧值 `None`/`""`/`"follow"` 归一为 `"none"`）。"""
+    normalized = _normalize_generation_reasoning_effort(
         reasoning_effort,
         field_name="generation.reasoning_effort",
     )
     return replace(settings, generation=replace(settings.generation, reasoning_effort=normalized))
 
 
-def _normalize_optional_reasoning_effort(value: object, *, field_name: str) -> str | None:
+def _normalize_generation_reasoning_effort(value: object, *, field_name: str) -> str:
     if value is None:
-        return None
+        return "none"
     if not isinstance(value, str):
         raise ValueError(f"{field_name} 必须是字符串。")
     normalized = value.strip().lower()
     if not normalized or normalized == "follow":
-        return None
+        return "none"
     if normalized not in VALID_REASONING_EFFORTS:
         raise ValueError(f"Unsupported {field_name}: {value!r}")
     return normalized
@@ -1515,7 +1515,7 @@ def _render_settings_toml(settings: AppSettings) -> str:
         f"auto_generate_artifacts = {_toml_string_list(settings.generation.auto_generate_artifacts)}",
         f'output_language = "{settings.generation.output_language}"',
         f'ai_summary_template = "{settings.generation.ai_summary_template}"',
-        *([f'reasoning_effort = "{settings.generation.reasoning_effort}"'] if settings.generation.reasoning_effort is not None else []),
+        f'reasoning_effort = "{settings.generation.reasoning_effort}"',
         "",
         "[web_search]",
         f"enabled = {_toml_bool(settings.web_search.enabled)}",

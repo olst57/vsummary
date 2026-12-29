@@ -177,9 +177,12 @@ export function normalizeUiSettings(value) {
       record.reasoningEffort === "low" || record.reasoningEffort === "medium" || record.reasoningEffort === "high"
         ? record.reasoningEffort
         : "none",
-    generationReasoningEffort: ["follow", "none", "low", "medium", "high"].includes(record.generationReasoningEffort)
-      ? record.generationReasoningEffort
-      : "follow",
+    generationReasoningEffort:
+      record.generationReasoningEffort === "low"
+      || record.generationReasoningEffort === "medium"
+      || record.generationReasoningEffort === "high"
+        ? record.generationReasoningEffort
+        : "none",
     talkCustomPrompt: typeof record.talkCustomPrompt === "string" ? record.talkCustomPrompt : "",
     videoGenerationConcurrency:
       typeof record.videoGenerationConcurrency === "number"

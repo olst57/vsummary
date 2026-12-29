@@ -2,14 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   isImeComposing,
   WorkspaceProviderSelect,
-  WorkspaceSegmentedControl,
   WorkspaceSettingRow,
   WorkspaceTextInput,
-  WorkspaceToggleSwitch,
 } from "@alpha03123/vsummary-workspace-ui";
 import { ArrowRight, LoaderCircle } from "lucide-react";
 import { allowsEmptyLlmApiKey } from "../../model/localSetupHealth";
-import { PROVIDER_OPTIONS, REASONING_EFFORT_OPTIONS } from "./settingsConfig";
+import { PROVIDER_OPTIONS } from "./settingsConfig";
 import { SectionLabel, TestResultBar, UnsavedBadge } from "./settingsUi";
 
 export function LlmSection({
@@ -379,41 +377,20 @@ export function LlmSection({
         </div>
       </WorkspaceSettingRow>
 
-      <SectionLabel className="pt-2">推理与能力</SectionLabel>
-      <WorkspaceSettingRow
-        title="思考强度"
-        description="控制对话与默认内容生成的思考深度（也可在「总结与生成」中为生成任务单独覆盖；日常建议「无」或「低」）。"
-      >
-        <WorkspaceSegmentedControl
-          value={ui.reasoningEffort}
-          ariaLabel="思考强度"
-          options={REASONING_EFFORT_OPTIONS}
-          onChange={(nextValue) => onChangeSetting("reasoningEffort", nextValue)}
-        />
-      </WorkspaceSettingRow>
-
-      <WorkspaceSettingRow
-        title="联网搜索"
-        description="开启后，Agent 仅在本地内容缺失或你明确要求联网时才会使用联网搜索。需要当前模型或供应商支持联网搜索。"
-      >
-        <WorkspaceToggleSwitch
-          checked={ui.webSearchEnabled}
-          onChange={(value) => onChangeSetting("webSearchEnabled", value)}
-          ariaLabel="联网搜索"
-        />
-      </WorkspaceSettingRow>
-
       {typeof onOpenUsagePage === "function" ? (
-        <WorkspaceSettingRow title="API 用量统计" description="查看真实 token 用量、供应商与模型分布。">
-          <button
-            type="button"
-            onClick={onOpenUsagePage}
-            className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-on-accent shadow-sm transition-colors hover:bg-accent/90"
-          >
-            打开用量统计
-            <ArrowRight size={14} className="ml-1 inline" aria-hidden="true" />
-          </button>
-        </WorkspaceSettingRow>
+        <>
+          <SectionLabel className="pt-2">用量与统计</SectionLabel>
+          <WorkspaceSettingRow title="API 用量统计" description="查看真实 token 用量、供应商与模型分布。">
+            <button
+              type="button"
+              onClick={onOpenUsagePage}
+              className="rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-on-accent shadow-sm transition-colors hover:bg-accent/90"
+            >
+              打开用量统计
+              <ArrowRight size={14} className="ml-1 inline" aria-hidden="true" />
+            </button>
+          </WorkspaceSettingRow>
+        </>
       ) : null}
     </>
   );

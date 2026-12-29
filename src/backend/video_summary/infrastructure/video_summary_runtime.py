@@ -175,20 +175,15 @@ def build_litellm_completion_gateway(
 ) -> LiteLLMCompletionGateway:
     """根据 settings 构建生成管线使用的 `LiteLLMCompletionGateway`。
 
-    优先读取 `settings.generation.reasoning_effort`；未显式配置（`None`）时
-    向后兼容地继承 `settings.agent_context.reasoning_effort`。
+    生成管线只读取 `settings.generation.reasoning_effort`，与 Agent 对话的
+    `settings.agent_context.reasoning_effort` 完全独立。
     """
-    effective_reasoning_effort = (
-        settings.generation.reasoning_effort
-        if settings.generation.reasoning_effort is not None
-        else settings.agent_context.reasoning_effort
-    )
     return LiteLLMCompletionGateway(
         provider=settings.openai.provider,
         model=settings.openai.model,
         base_url=settings.openai.base_url,
         api_key=settings.openai.api_key,
-        reasoning_effort=effective_reasoning_effort,
+        reasoning_effort=settings.generation.reasoning_effort,
         usage_recorder=usage_recorder,
         usage_category=usage_category,
         output_language=settings.generation.output_language,

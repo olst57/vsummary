@@ -786,10 +786,30 @@ export function SetupTab({
                     >
                       设为「无」
                     </button>
-                    <JumpLink onClick={() => onNavigate("providers", "llm")}>前往模型设置</JumpLink>
+                    <JumpLink onClick={() => onNavigate("chat")}>前往对话设置</JumpLink>
                   </div>
                 ) : advisory.id === "reasoning_effort" ? (
-                  <JumpLink onClick={() => onNavigate("providers", "llm")}>前往模型设置</JumpLink>
+                  <JumpLink onClick={() => onNavigate("chat")}>前往对话设置</JumpLink>
+                ) : isWarning && advisory.id === "generation_reasoning_effort" ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onChangeSetting("generationReasoningEffort", "low")}
+                      className="rounded-xl bg-accent px-3 py-1.5 text-xs font-bold text-on-accent transition-opacity hover:opacity-90"
+                    >
+                      一键设为「低」
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeSetting("generationReasoningEffort", "none")}
+                      className="rounded-xl border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-body hover:border-accent/50"
+                    >
+                      设为「无」
+                    </button>
+                    <JumpLink onClick={() => onNavigate("summary")}>前往总结与生成</JumpLink>
+                  </div>
+                ) : advisory.id === "generation_reasoning_effort" ? (
+                  <JumpLink onClick={() => onNavigate("summary")}>前往总结与生成</JumpLink>
                 ) : null}
               </div>
             </div>

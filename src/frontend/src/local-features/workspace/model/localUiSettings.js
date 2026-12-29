@@ -38,7 +38,7 @@ export const defaultLocalUiSettings = {
   windowTokens: 1000000,
   answerDetailLevel: "medium",
   reasoningEffort: "none",
-  generationReasoningEffort: "follow",
+  generationReasoningEffort: "none",
   talkCustomPrompt: "",
   videoGenerationConcurrency: 1,
   chapterVisualMode: "screenshots",

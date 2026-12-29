@@ -954,7 +954,7 @@ def test_update_workspace_settings_route_only_forwards_rag_embedding_dimensions_
             window_tokens=16000,
             answer_detail_level="medium",
             reasoning_effort="low",
-            generation_reasoning_effort="follow",
+            generation_reasoning_effort="none",
             talk_custom_prompt="",
             video_generation_concurrency=1,
             chapter_visual_mode="off",

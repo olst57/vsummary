@@ -247,7 +247,7 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
     expect(rerankRow.className).not.toContain("2xl:flex-row");
   });
 
-  it("exposes study_plan and generationReasoningEffort in SummaryTab and keyless local providers in LlmSection", () => {
+  it("exposes study_plan and independent generationReasoningEffort in SummaryTab, chat reasoningEffort and webSearch in ChatTab, and keyless local providers in LlmSection", () => {
     renderPanel({ initialTab: "summary" });
     const studyPlanBtn = screen.getByRole("button", { name: "学习计划" });
     expect(studyPlanBtn).toBeInTheDocument();
@@ -257,12 +257,27 @@ describe("Control Center cloud RAG, option coverage, and runtime status UI", () 
     const genEffortGroup = screen.getByRole("group", { name: "内容生成思考强度" });
     expect(genEffortGroup.className).toContain("flex");
     expect(genEffortGroup.className).not.toContain("grid-cols-4");
-    expect(within(genEffortGroup).getAllByRole("button")).toHaveLength(5);
-    expect(within(genEffortGroup).getByRole("button", { name: "跟随全局" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(within(genEffortGroup).getByRole("button", { name: "无" }));
+    expect(within(genEffortGroup).getAllByRole("button")).toHaveLength(4);
+    expect(within(genEffortGroup).queryByRole("button", { name: "跟随全局" })).toBeNull();
     expect(within(genEffortGroup).getByRole("button", { name: "无" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(genEffortGroup).getByRole("button", { name: "低" }));
+    expect(within(genEffortGroup).getByRole("button", { name: "低" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: "对话" }));
+    const chatEffortGroup = screen.getByRole("group", { name: "对话思考强度" });
+    expect(within(chatEffortGroup).getAllByRole("button")).toHaveLength(4);
+    expect(within(chatEffortGroup).getByRole("button", { name: "无" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(chatEffortGroup).getByRole("button", { name: "中" }));
+    expect(within(chatEffortGroup).getByRole("button", { name: "中" })).toHaveAttribute("aria-pressed", "true");
+    const webSearchToggle = screen.getByRole("button", { name: "联网搜索" });
+    expect(webSearchToggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(webSearchToggle);
+    expect(webSearchToggle).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(screen.getByRole("tab", { name: "模型与服务" }));
+    expect(screen.queryByRole("group", { name: "思考强度" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "对话思考强度" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "联网搜索" })).toBeNull();
     const providerTrigger = screen.getByRole("button", { name: "模型协议" });
     fireEvent.click(providerTrigger);
     expect(screen.getByRole("option", { name: /hosted_vllm/ })).toBeInTheDocument();

@@ -49,7 +49,7 @@ mode = true
 window_tokens = 1000000
 # Agent 回复长度偏好。"short" 简短回答，"medium" 默认适中，"long" 适合学习复习时充分展开。
 answer_detail_level = "medium"
-# 推理模型思考强度。"none" 不传思考强度，"low" 更快，"medium" 平衡，"high" 更充分但更慢。
+# Agent 对话思考强度（仅控制 AI 助手对话，不影响视频总结与内容生成）。"none" 不传思考强度，"low" 更快，"medium" 平衡，"high" 更充分但更慢。
 reasoning_effort = "high"
 # Video Talk / Series Talk 的用户自定义回答要求。只影响对话回答，不影响视频摘要、知识卡片或导图生成。
 talk_custom_prompt = ""
@@ -113,6 +113,8 @@ note_image_min_gap_seconds = 5.0
 auto_generate_artifacts = []
 # 默认 AI 概括风格模板："general" / "minimal" / "detailed" / "tutorial" / "academic" / "life_journal" / "task_oriented" / "meeting_minutes"。
 ai_summary_template = "general"
+# 内容生成思考强度（控制视频整理、AI 概括、导图、知识卡片、系列摘要与学习计划，与对话思考强度独立）。"none" / "low" / "medium" / "high"。
+reasoning_effort = "none"
 
 # 联网搜索设置。
 [web_search]

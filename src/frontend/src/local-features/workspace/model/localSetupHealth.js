@@ -239,23 +239,37 @@ export function evaluateLocalSetupHealth({
 
   const requiredItems = [llmItem, asrItem, ragItem];
 
-  const isHighReasoning = ui.reasoningEffort === "high";
+  const isHighChatReasoning = ui.reasoningEffort === "high";
+  const isHighGenerationReasoning = ui.generationReasoningEffort === "high";
   const reasoningLabelMap = { none: "无", low: "低", medium: "中", high: "高" };
-  const reasoningLabel = reasoningLabelMap[ui.reasoningEffort] ?? "无";
+  const chatReasoningLabel = reasoningLabelMap[ui.reasoningEffort] ?? "无";
+  const generationReasoningLabel = reasoningLabelMap[ui.generationReasoningEffort] ?? "无";
   const advisories = [
     {
       id: "reasoning_effort",
       required: false,
-      tab: "providers",
-      section: "llm",
-      title: "模型思考强度",
-      status: isHighReasoning ? "warning" : "ready",
-      summary: isHighReasoning
-        ? "当前为「高」，会显著拖慢 AI 概括和思维导图生成速度"
-        : `当前为「${reasoningLabel}」（响应速度正常）`,
-      description: isHighReasoning
-        ? "高思考深度会消耗大量推理 token，容易拉长等待时间或触发输出上限截断；日常总结建议设为「低」或「无」。"
-        : "保持「无」或「低」可在质量与生成速度之间获得最佳平衡。",
+      tab: "chat",
+      title: "对话思考强度",
+      status: isHighChatReasoning ? "warning" : "ready",
+      summary: isHighChatReasoning
+        ? "当前为「高」，会显著拖慢 AI 助手对话首字与回复速度"
+        : `当前为「${chatReasoningLabel}」（响应速度正常）`,
+      description: isHighChatReasoning
+        ? "高思考深度会消耗大量推理 token，容易拉长对话等待时间；日常问答建议设为「低」或「无」。"
+        : "保持「无」或「低」可在回答质量与对话响应速度之间获得最佳平衡。",
+    },
+    {
+      id: "generation_reasoning_effort",
+      required: false,
+      tab: "summary",
+      title: "内容生成思考强度",
+      status: isHighGenerationReasoning ? "warning" : "ready",
+      summary: isHighGenerationReasoning
+        ? "当前为「高」，会显著拖慢 AI 概括、导图与知识卡片生成速度"
+        : `当前为「${generationReasoningLabel}」（生成速度正常）`,
+      description: isHighGenerationReasoning
+        ? "高思考深度会消耗大量推理 token，容易拉长批量整理等待时间或触发输出截断；日常总结建议设为「无」或「低」。"
+        : "保持「无」或「低」可在总结质量、生成速度与 token 消耗之间获得最佳平衡。",
     },
   ];
 

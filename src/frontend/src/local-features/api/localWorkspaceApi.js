@@ -172,7 +172,7 @@ async function updateWorkspaceSettings(
       window_tokens: settings.windowTokens,
       answer_detail_level: settings.answerDetailLevel,
       reasoning_effort: settings.reasoningEffort,
-      generation_reasoning_effort: settings.generationReasoningEffort ?? "follow",
+      generation_reasoning_effort: settings.generationReasoningEffort ?? "none",
       talk_custom_prompt: settings.talkCustomPrompt,
       video_generation_concurrency: settings.videoGenerationConcurrency,
       chapter_visual_mode: settings.chapterVisualMode,
@@ -466,7 +466,12 @@ function toWorkspaceSettings(payload) {
     windowTokens: payload.window_tokens,
     answerDetailLevel: payload.answer_detail_level,
     reasoningEffort: payload.reasoning_effort,
-    generationReasoningEffort: payload.generation_reasoning_effort ?? "follow",
+    generationReasoningEffort:
+      payload.generation_reasoning_effort === "low"
+      || payload.generation_reasoning_effort === "medium"
+      || payload.generation_reasoning_effort === "high"
+        ? payload.generation_reasoning_effort
+        : "none",
     talkCustomPrompt: payload.talk_custom_prompt,
     videoGenerationConcurrency: payload.video_generation_concurrency,
     chapterVisualMode: payload.chapter_visual_mode,

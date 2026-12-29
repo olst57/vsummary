@@ -97,7 +97,7 @@ def test_faster_whisper_transcriber_is_reused_across_unrelated_settings_changes(
     runtime_module._clear_transcriber_cache()
 
 
-def test_generation_reasoning_effort_inherits_or_overrides_agent_context(tmp_path: Path) -> None:
+def test_generation_reasoning_effort_is_independent_of_agent_context(tmp_path: Path) -> None:
     from backend.video_summary.infrastructure.config.settings import (
         replace_generation_reasoning_effort,
         save_settings,
@@ -112,31 +112,36 @@ def test_generation_reasoning_effort_inherits_or_overrides_agent_context(tmp_pat
         agent_context=replace(base.agent_context, reasoning_effort="high"),
     )
 
-    # 未配置 generation.reasoning_effort 时继承 agent_context.reasoning_effort
-    assert base.generation.reasoning_effort is None
-    inherited_gateway = build_litellm_completion_gateway(base)
-    assert inherited_gateway._reasoning_effort == "high"
+    # 内容生成思考强度默认独立为 "none"，不再继承 agent_context.reasoning_effort
+    assert base.generation.reasoning_effort == "none"
+    default_gateway = build_litellm_completion_gateway(base)
+    assert default_gateway._reasoning_effort == "none"
 
-    # 显式配置 generation.reasoning_effort = "none" 时覆盖生成管线，且不影响 agent_context
-    overridden = replace_generation_reasoning_effort(base, "none")
-    assert overridden.generation.reasoning_effort == "none"
-    assert overridden.agent_context.reasoning_effort == "high"
-    save_settings(config_path, overridden)
+    # 独立配置 generation.reasoning_effort = "medium" 时仅影响生成管线，不影响 agent_context
+    updated = replace_generation_reasoning_effort(base, "medium")
+    assert updated.generation.reasoning_effort == "medium"
+    assert updated.agent_context.reasoning_effort == "high"
+    save_settings(config_path, updated)
     reloaded = load_settings(config_path, tmp_path)
-    assert reloaded.generation.reasoning_effort == "none"
+    assert reloaded.generation.reasoning_effort == "medium"
     assert reloaded.agent_context.reasoning_effort == "high"
 
     reloaded_with_key = replace(reloaded, openai=base.openai)
-    overridden_gateway = build_litellm_completion_gateway(reloaded_with_key)
-    assert overridden_gateway._reasoning_effort == "none"
+    updated_gateway = build_litellm_completion_gateway(reloaded_with_key)
+    assert updated_gateway._reasoning_effort == "medium"
 
-    # 切回 "follow" 后清除独立覆盖，落盘不再写入 [generation].reasoning_effort
-    following = replace_generation_reasoning_effort(overridden, "follow")
-    assert following.generation.reasoning_effort is None
-    save_settings(config_path, following)
+    # 旧版值 "follow" 与缺省项均向后兼容归一为 "none" 并显式落盘
+    legacy_follow = replace_generation_reasoning_effort(updated, "follow")
+    assert legacy_follow.generation.reasoning_effort == "none"
+    save_settings(config_path, legacy_follow)
     rendered = config_path.read_text(encoding="utf-8")
     generation_section = rendered.split("[generation]", 1)[1].split("[web_search]", 1)[0]
-    assert "reasoning_effort" not in generation_section
+    assert 'reasoning_effort = "none"' in generation_section
+
+    # 旧版 settings.toml 缺少 [generation].reasoning_effort 时也默认 "none"
+    without_gen_effort = rendered.replace('reasoning_effort = "none"\n', "")
+    config_path.write_text(without_gen_effort, encoding="utf-8")
+    assert load_settings(config_path, tmp_path).generation.reasoning_effort == "none"
 
 
 def test_connection_probe_uses_explicit_none_reasoning_effort(
@@ -191,7 +196,7 @@ def test_settings_service_persists_and_validates_generation_reasoning_effort(tmp
         faster_whisper_model_manager=_StubAsrManager(),  # type: ignore[arg-type]
     )
     initial = service.get_workspace_settings()
-    assert initial.generation_reasoning_effort == "follow"
+    assert initial.generation_reasoning_effort == "none"
 
     common = dict(
         theme=initial.theme,
@@ -209,18 +214,18 @@ def test_settings_service_persists_and_validates_generation_reasoning_effort(tmp
         video_generation_concurrency=initial.video_generation_concurrency,
         web_search_enabled=initial.web_search_enabled,
     )
-    updated = service.update_workspace_settings(**common, generation_reasoning_effort="none")
+    updated = service.update_workspace_settings(**common, generation_reasoning_effort="medium")
     assert updated.reasoning_effort == "high"
-    assert updated.generation_reasoning_effort == "none"
-    assert service.get_workspace_settings().generation_reasoning_effort == "none"
+    assert updated.generation_reasoning_effort == "medium"
+    assert service.get_workspace_settings().generation_reasoning_effort == "medium"
 
     # 旧客户端省略该字段（None）时保持已保存值不丢失
     preserved = service.update_workspace_settings(**common, generation_reasoning_effort=None)
-    assert preserved.generation_reasoning_effort == "none"
+    assert preserved.generation_reasoning_effort == "medium"
 
-    # 切回 follow 后恢复继承全局
-    followed = service.update_workspace_settings(**common, generation_reasoning_effort="follow")
-    assert followed.generation_reasoning_effort == "follow"
+    # 旧客户端提交 "follow" 兼容归一为 "none"
+    legacy_follow = service.update_workspace_settings(**common, generation_reasoning_effort="follow")
+    assert legacy_follow.generation_reasoning_effort == "none"
 
     with pytest.raises(SettingsValidationError, match="generation_reasoning_effort"):
         service.update_workspace_settings(**common, generation_reasoning_effort="minimal")

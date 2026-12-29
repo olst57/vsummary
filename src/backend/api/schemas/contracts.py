@@ -205,7 +205,7 @@ class WorkspaceSettingsResponse(BaseModel):
     chaoxing_init_course_delay_seconds: float = 0.3
     output_language: Literal["auto", "zh", "en"] = "auto"
     ai_summary_template: AiNoteTemplate = "general"
-    generation_reasoning_effort: Literal["follow", "none", "low", "medium", "high"] = "follow"
+    generation_reasoning_effort: Literal["none", "low", "medium", "high"] = "none"
     runtime_capabilities: RuntimeCapabilitiesResponse
 
 

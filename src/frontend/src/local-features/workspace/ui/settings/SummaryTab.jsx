@@ -12,9 +12,9 @@ import {
   AUTO_GENERATE_OPTIONS,
   buildVisualInputOptions,
   CHAPTER_VISUAL_OPTIONS,
-  GENERATION_REASONING_EFFORT_OPTIONS,
   NOTE_VISUAL_OPTIONS,
   OUTPUT_LANGUAGE_OPTIONS,
+  REASONING_EFFORT_OPTIONS,
 } from "./settingsConfig";
 import { SectionLabel } from "./settingsUi";
 
@@ -53,13 +53,13 @@ export function SummaryTab({ ui, onChangeSetting }) {
 
       <WorkspaceSettingRow
         title="内容生成思考强度"
-        description="独立控制视频总结、AI 概括、导图、知识卡片与学习计划的思考深度。默认跟随全局思考强度；设为「无」可大幅提速并降低 token 消耗。"
+        description="独立控制视频整理、AI 概括、导图、知识卡片、系列摘要与学习计划的思考深度（与对话思考强度互不影响；设为「无」可大幅提速并降低 token 消耗）。"
         contentClassName="2xl:w-[340px] 2xl:flex-none"
       >
         <WorkspaceSegmentedControl
           value={ui.generationReasoningEffort}
           ariaLabel="内容生成思考强度"
-          options={GENERATION_REASONING_EFFORT_OPTIONS}
+          options={REASONING_EFFORT_OPTIONS}
           onChange={(nextValue) => onChangeSetting("generationReasoningEffort", nextValue)}
         />
       </WorkspaceSettingRow>

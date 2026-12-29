@@ -51,11 +51,11 @@ export const TAB_PAGE_META = {
   },
   chat: {
     title: "对话",
-    subtitle: "控制问答风格、上下文窗口与检索召回深度。",
+    subtitle: "控制问答风格、思考强度、联网搜索、上下文窗口与检索召回深度。",
   },
   providers: {
     title: "模型与服务",
-    subtitle: "集中配置大模型、语音转写与知识检索的接口、凭证与推理模式。",
+    subtitle: "集中配置大模型、语音转写与知识检索的接口与凭证。",
   },
   runtime: {
     title: "本地环境与模型",
@@ -137,8 +137,14 @@ export function targetForHealthItem(item, { ui, runtimeCapabilities } = {}) {
       ? { tab: "providers", section: VALID_PROVIDER_SECTIONS.has(item.section) ? item.section : "llm" }
       : { tab: item.tab };
   }
-  if (item.id === "llm" || item.id === "reasoning_effort") {
+  if (item.id === "llm") {
     return { tab: "providers", section: "llm" };
+  }
+  if (item.id === "reasoning_effort") {
+    return { tab: "chat" };
+  }
+  if (item.id === "generation_reasoning_effort") {
+    return { tab: "summary" };
   }
   if (item.id === "asr") {
     const provider = item.provider ?? ui?.asrProvider;
@@ -218,14 +224,6 @@ export const ANSWER_DETAIL_OPTIONS = [
 ];
 
 export const REASONING_EFFORT_OPTIONS = [
-  { id: "none", label: "无" },
-  { id: "low", label: "低" },
-  { id: "medium", label: "中" },
-  { id: "high", label: "高" },
-];
-
-export const GENERATION_REASONING_EFFORT_OPTIONS = [
-  { id: "follow", label: "跟随全局" },
   { id: "none", label: "无" },
   { id: "low", label: "低" },
   { id: "medium", label: "中" },
