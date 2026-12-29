@@ -394,6 +394,9 @@ class LiteLLMCompletionGateway:
         usage = _extract_usage(response)
         finish_reason = _extract_finish_reason(response)
         content = _extract_completion_content(response)
+        prompt_tokens = usage.get("prompt_tokens")
+        cached_tokens = usage.get("cached_tokens")
+        cache_hit_rate = _compute_cache_hit_rate(prompt_tokens, cached_tokens)
         completion_tokens = usage.get("completion_tokens")
         reasoning_tokens = usage.get("reasoning_tokens")
         visible_tokens = (
@@ -403,7 +406,9 @@ class LiteLLMCompletionGateway:
         )
         log_llm_event("llm_call_completed", call_id=call_id, model=self._model,
             elapsed_seconds=round(perf_counter() - started, 3),
-            prompt_tokens=usage.get("prompt_tokens"),
+            prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
+            cache_hit_rate=cache_hit_rate,
             completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens,
             visible_tokens=visible_tokens,
@@ -574,6 +579,9 @@ class LiteLLMCompletionGateway:
         usage = _extract_usage(response)
         finish_reason = _extract_finish_reason(response)
         content = _extract_completion_content(response)
+        prompt_tokens = usage.get("prompt_tokens")
+        cached_tokens = usage.get("cached_tokens")
+        cache_hit_rate = _compute_cache_hit_rate(prompt_tokens, cached_tokens)
         completion_tokens = usage.get("completion_tokens")
         reasoning_tokens = usage.get("reasoning_tokens")
         visible_tokens = (
@@ -583,7 +591,9 @@ class LiteLLMCompletionGateway:
         )
         log_llm_event("llm_call_completed", call_id=call_id, model=self._model,
             elapsed_seconds=round(perf_counter() - started, 3),
-            prompt_tokens=usage.get("prompt_tokens"),
+            prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
+            cache_hit_rate=cache_hit_rate,
             completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens,
             visible_tokens=visible_tokens,
@@ -744,6 +754,15 @@ class LiteLLMCompletionGateway:
         """
         wire_reasoning_effort = self._resolve_wire_reasoning_effort(self._reasoning_effort)
         dumped_messages = _dump_messages(messages)
+        call_id = new_ulid()
+        started = perf_counter()
+        log_llm_event(
+            "llm_stream_started",
+            call_id=call_id,
+            model=self._model,
+            reasoning_effort=wire_reasoning_effort,
+            structured=response_format is not None,
+        )
         yielded_any = False
         try:
             try:
@@ -803,6 +822,29 @@ class LiteLLMCompletionGateway:
                     yield ChatCompletionStreamChunk(delta=delta)
             if in_think_block:
                 yield ChatCompletionStreamChunk(delta="</think>")
+            prompt_tokens = final_usage.get("prompt_tokens")
+            cached_tokens = final_usage.get("cached_tokens")
+            cache_hit_rate = _compute_cache_hit_rate(prompt_tokens, cached_tokens)
+            completion_tokens = final_usage.get("completion_tokens")
+            reasoning_tokens = final_usage.get("reasoning_tokens")
+            visible_tokens = (
+                max(0, completion_tokens - reasoning_tokens)
+                if isinstance(completion_tokens, int) and isinstance(reasoning_tokens, int)
+                else None
+            )
+            log_llm_event(
+                "llm_stream_completed",
+                call_id=call_id,
+                model=self._model,
+                reasoning_effort=wire_reasoning_effort,
+                elapsed_seconds=round(perf_counter() - started, 3),
+                prompt_tokens=prompt_tokens,
+                cached_tokens=cached_tokens,
+                cache_hit_rate=cache_hit_rate,
+                completion_tokens=completion_tokens,
+                reasoning_tokens=reasoning_tokens,
+                visible_tokens=visible_tokens,
+            )
             if final_usage:
                 self._record_usage(final_usage)
                 yield ChatCompletionStreamChunk(usage=final_usage)
@@ -2018,12 +2060,44 @@ def _extract_stream_deltas(chunk: Any) -> tuple[str, str]:
     return reasoning_delta, _extract_stream_delta(chunk)
 
 
+def _is_non_negative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _compute_cache_hit_rate(prompt_tokens: int | None, cached_tokens: int | None) -> float | None:
+    if not _is_non_negative_int(prompt_tokens) or prompt_tokens == 0:
+        return None
+    if not _is_non_negative_int(cached_tokens):
+        return None
+    return round(min(cached_tokens, prompt_tokens) / prompt_tokens, 4)
+
+
+def _extract_cached_tokens(usage: Any) -> int | None:
+    """兼容主流厂商/中转站的 prompt cache 命中 token 字段。
+
+    优先顺序：
+    1. `prompt_tokens_details.cached_tokens`（OpenAI / Gemini / LiteLLM 标准）
+    2. `prompt_cache_hit_tokens`（DeepSeek / SiliconFlow 等兼容实现）
+    3. `cache_read_input_tokens`（Anthropic / Claude）
+    """
+    prompt_details = _lookup(usage, "prompt_tokens_details")
+    candidates = (
+        _lookup(prompt_details, "cached_tokens") if prompt_details is not None else None,
+        _lookup(usage, "prompt_cache_hit_tokens"),
+        _lookup(usage, "cache_read_input_tokens"),
+    )
+    for value in candidates:
+        if _is_non_negative_int(value):
+            return value
+    return None
+
+
 def _extract_usage(chunk: Any) -> dict[str, int]:
     """从响应或流式 chunk 中提取 token 用量信息。
 
-    提取 ``prompt_tokens``、``completion_tokens``、``total_tokens``，
-    并在上游返回 ``completion_tokens_details.reasoning_tokens``（或顶层
-    ``reasoning_tokens``）时一并提取，供诊断日志拆分思考与正文开销。
+    提取 ``prompt_tokens``、``completion_tokens``、``total_tokens``、
+    ``cached_tokens``（兼容三大厂商字段）与 ``reasoning_tokens``，供诊断日志
+    拆分缓存命中率与思考开销。
 
     Args:
         chunk: litellm 完成响应或流式数据块。
@@ -2039,6 +2113,9 @@ def _extract_usage(chunk: Any) -> dict[str, int]:
         value = _lookup(usage, key)
         if isinstance(value, int) and not isinstance(value, bool):
             normalized[key] = value
+    cached_tokens = _extract_cached_tokens(usage)
+    if cached_tokens is not None:
+        normalized["cached_tokens"] = cached_tokens
     details = _lookup(usage, "completion_tokens_details")
     reasoning_tokens = _lookup(details, "reasoning_tokens") if details is not None else None
     if not (isinstance(reasoning_tokens, int) and not isinstance(reasoning_tokens, bool)):

@@ -8,7 +8,6 @@ video scope 应该执行哪些工具调用；规划结果会被 `ActionDispatche
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Literal
 
@@ -22,6 +21,11 @@ from backend.agent.schemas.tool_calls import (
     VideoSeekCall,
 )
 from backend.agent_graph.prompts import VIDEO_ACTION_PLANNER_SYSTEM_PROMPT
+from backend.agent_graph.prompts.prefix_layout import (
+    format_history_lines,
+    split_static_and_dynamic_evidence,
+    stable_json_dumps,
+)
 from backend.video_summary.tools.catalog import get_tool_definition
 
 
@@ -392,6 +396,17 @@ def _build_messages(
     Returns:
         包含 1 条 system 提示词与 1 条 JSON 化 user 上下文的 `AgentChatMessage` 列表。
     """
+    static_evidence, dynamic_evidence = split_static_and_dynamic_evidence(retrieval_results)
+    sections = [
+        f"allowed_tool_schemas:\n{stable_json_dumps(_build_tool_schema_specs())}",
+    ]
+    if static_evidence:
+        sections.append(f"evidence:\n{stable_json_dumps(_render_evidence(static_evidence))}")
+    sections.append(f"memory_messages:\n{format_history_lines(memory_messages)}")
+    if dynamic_evidence:
+        dynamic_label = "dynamic_evidence" if static_evidence else "evidence"
+        sections.append(f"{dynamic_label}:\n{stable_json_dumps(_render_evidence(dynamic_evidence))}")
+    sections.append(f"user_message:\n{user_message}")
     return [
         AgentChatMessage(
             role="system",
@@ -399,12 +414,7 @@ def _build_messages(
         ),
         AgentChatMessage(
             role="user",
-            content=(
-                f"user_message:\n{user_message}\n\n"
-                f"memory_messages:\n{json.dumps(memory_messages, ensure_ascii=False, indent=2)}\n\n"
-                f"allowed_tool_schemas:\n{json.dumps(_build_tool_schema_specs(), ensure_ascii=False, indent=2)}\n\n"
-                f"evidence:\n{json.dumps(_render_evidence(retrieval_results), ensure_ascii=False, indent=2)}"
-            ),
+            content="\n\n".join(sections),
         ),
     ]
 

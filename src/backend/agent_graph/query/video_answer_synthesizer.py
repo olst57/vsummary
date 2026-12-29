@@ -8,8 +8,6 @@ evidence（概况/完整字幕/字幕检索片段 + 可选联网证据）、历�
 
 from __future__ import annotations
 
-import json
-
 from pydantic import BaseModel
 
 from backend.agent.schemas.messages import AgentChatMessage
@@ -19,6 +17,11 @@ from backend.agent_graph.prompts import (
     VIDEO_ANSWER_SYNTHESIZER_SYSTEM_PROMPT,
     build_answer_detail_level_prompt,
     build_talk_custom_prompt,
+)
+from backend.agent_graph.prompts.prefix_layout import (
+    build_prefix_cached_chat_messages,
+    split_static_and_dynamic_evidence,
+    stable_json_dumps,
 )
 
 
@@ -162,29 +165,38 @@ class AnswerSynthesisProgram:
         Returns:
             `[system_message, user_message]` 形式的 LLM 消息列表。
         """
-        return [
-            AgentChatMessage(
-                role="system",
-                content=(
-                    VIDEO_ANSWER_SYNTHESIZER_SYSTEM_PROMPT
-                    + "\n"
-                    + build_answer_detail_level_prompt(self._answer_detail_level)
-                    + build_answer_language_rule(self._output_language)
-                    + build_talk_custom_prompt(self._talk_custom_prompt)
-                    + (_STREAMING_CITED_ANSWER_PROMPT if text_only else "")
-                ),
-            ),
-            AgentChatMessage(
-                role="user",
-                content=(
-                    f"user_message:\n{user_message}\n\n"
-                    f"answer_detail_level:\n{self._answer_detail_level}\n\n"
-                    f"memory_messages:\n{json.dumps(memory_messages, ensure_ascii=False, indent=2)}\n\n"
-                    f"evidence_items:\n{json.dumps(evidence_items, ensure_ascii=False, indent=2)}\n\n"
-                    f"meta_state:\n{json.dumps(meta_state, ensure_ascii=False, indent=2)}"
-                ),
-            ),
-        ]
+        system_content = (
+            VIDEO_ANSWER_SYNTHESIZER_SYSTEM_PROMPT
+            + "\n"
+            + build_answer_detail_level_prompt(self._answer_detail_level)
+            + build_answer_language_rule(self._output_language)
+            + build_talk_custom_prompt(self._talk_custom_prompt)
+            + (_STREAMING_CITED_ANSWER_PROMPT if text_only else "")
+        )
+        static_evidence, dynamic_evidence = split_static_and_dynamic_evidence(evidence_items)
+        static_sections: list[str] = []
+        if static_evidence:
+            static_sections.append(f"answer_detail_level:\n{self._answer_detail_level}")
+            static_sections.append(f"evidence_items:\n{stable_json_dumps(static_evidence)}")
+        static_context_content = "\n\n".join(static_sections)
+
+        dynamic_sections: list[str] = []
+        if not static_evidence:
+            dynamic_sections.append(f"answer_detail_level:\n{self._answer_detail_level}")
+        if dynamic_evidence:
+            dynamic_label = "dynamic_evidence_items" if static_evidence else "evidence_items"
+            dynamic_sections.append(f"{dynamic_label}:\n{stable_json_dumps(dynamic_evidence)}")
+        if meta_state:
+            dynamic_sections.append(f"meta_state:\n{stable_json_dumps(meta_state)}")
+        dynamic_sections.append(f"user_message:\n{user_message}")
+        dynamic_user_content = "\n\n".join(dynamic_sections)
+
+        return build_prefix_cached_chat_messages(
+            system_content=system_content,
+            static_context_content=static_context_content,
+            memory_messages=memory_messages,
+            dynamic_user_content=dynamic_user_content,
+        )
 
 
 # 追加到流式输出 system prompt 末尾的约束片段。

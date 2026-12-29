@@ -8,10 +8,13 @@ filters），供下游 `retrieve_evidence` 节点复用。本模块不直接执�
 
 from __future__ import annotations
 
-import json
-
 from backend.agent.schemas.messages import AgentChatMessage
 from backend.agent_graph.prompts import SERIES_QUERY_PROCESSOR_SYSTEM_PROMPT
+from backend.agent_graph.prompts.prefix_layout import (
+    format_history_lines,
+    sanitize_static_series_catalog,
+    stable_json_dumps,
+)
 from backend.agent_graph.query.models import SeriesQueryUnderstanding
 
 
@@ -106,11 +109,8 @@ class SeriesQueryProcessor:
         Returns:
             `[system_message, user_message]` 形式的 LLM 消息列表。
         """
-        memory_block = "\n".join(
-            f"{str(item.get('role', '')).strip()}: {str(item.get('content', '')).strip()}"
-            for item in memory_messages
-            if isinstance(item, dict) and str(item.get("content", "")).strip()
-        ).strip() or "(none)"
+        memory_block = format_history_lines(memory_messages)
+        static_catalog = sanitize_static_series_catalog(series_catalog)
         return [
             AgentChatMessage(
                 role="system",
@@ -121,8 +121,8 @@ class SeriesQueryProcessor:
                 content=(
                     f"series_id: {series_id}\n"
                     f"series_title: {series_title}\n\n"
+                    f"series_catalog:\n{stable_json_dumps(static_catalog)}\n\n"
                     f"memory_messages:\n{memory_block}\n\n"
-                    f"series_catalog:\n{json.dumps(series_catalog, ensure_ascii=False, indent=2)}\n\n"
                     f"user_message:\n{user_message}"
                 ),
             ),

@@ -8,8 +8,6 @@ LLM，得到符合 `SeriesAnswerPayload` schema 的回答，同时为流式输�
 
 from __future__ import annotations
 
-import json
-
 from backend.agent.schemas.messages import AgentChatMessage
 from backend.shared.llm.output_language import build_answer_language_rule
 from backend.agent_graph.evidence.transcript_anchors import number_evidence_items_for_citations
@@ -17,6 +15,12 @@ from backend.agent_graph.prompts import (
     SERIES_ANSWER_SYNTHESIZER_SYSTEM_PROMPT,
     build_answer_detail_level_prompt,
     build_talk_custom_prompt,
+)
+from backend.agent_graph.prompts.prefix_layout import (
+    build_prefix_cached_chat_messages,
+    sanitize_static_series_catalog,
+    split_static_and_dynamic_evidence,
+    stable_json_dumps,
 )
 from backend.agent_graph.query.models import RetrievalHit, SeriesAnswerPayload, SeriesQueryUnderstanding
 
@@ -184,33 +188,42 @@ class SeriesAnswerSynthesizer:
         if not isinstance(catalog_videos, list):
             raise ValueError("series_catalog.videos 必须是数组。")
         prompt_catalog = {
-            **series_catalog,
+            **sanitize_static_series_catalog(series_catalog),
             "video_count": len(catalog_videos),
         }
-        return [
-            AgentChatMessage(
-                role="system",
-                content=(
-                    SERIES_ANSWER_SYNTHESIZER_SYSTEM_PROMPT
-                    + "\n"
-                    + build_answer_detail_level_prompt(self._answer_detail_level)
-                    + build_answer_language_rule(self._output_language)
-                    + build_talk_custom_prompt(self._talk_custom_prompt)
-                    + (_STREAMING_CITED_ANSWER_PROMPT if text_only else "")
-                ),
-            ),
-            AgentChatMessage(
-                role="user",
-                content=(
-                    f"user_message:\n{user_message}\n\n"
-                    f"answer_detail_level:\n{self._answer_detail_level}\n\n"
-                    f"query_understanding:\n{json.dumps(query_understanding.model_dump(mode='json'), ensure_ascii=False, indent=2)}\n\n"
-                    f"memory_messages:\n{json.dumps(memory_messages, ensure_ascii=False, indent=2)}\n\n"
-                    f"series_catalog:\n{json.dumps(prompt_catalog, ensure_ascii=False, indent=2)}\n\n"
-                    f"evidence_items:\n{json.dumps(evidence_items, ensure_ascii=False, indent=2)}"
-                ),
-            ),
+        system_content = (
+            SERIES_ANSWER_SYNTHESIZER_SYSTEM_PROMPT
+            + "\n"
+            + build_answer_detail_level_prompt(self._answer_detail_level)
+            + build_answer_language_rule(self._output_language)
+            + build_talk_custom_prompt(self._talk_custom_prompt)
+            + (_STREAMING_CITED_ANSWER_PROMPT if text_only else "")
+        )
+        static_evidence, dynamic_evidence = split_static_and_dynamic_evidence(evidence_items)
+        static_sections = [
+            f"answer_detail_level:\n{self._answer_detail_level}",
+            f"series_catalog:\n{stable_json_dumps(prompt_catalog)}",
         ]
+        if static_evidence:
+            static_sections.append(f"evidence_items:\n{stable_json_dumps(static_evidence)}")
+        static_context_content = "\n\n".join(static_sections)
+
+        dynamic_sections: list[str] = []
+        if dynamic_evidence:
+            dynamic_label = "dynamic_evidence_items" if static_evidence else "evidence_items"
+            dynamic_sections.append(f"{dynamic_label}:\n{stable_json_dumps(dynamic_evidence)}")
+        dynamic_sections.append(
+            f"query_understanding:\n{stable_json_dumps(query_understanding.model_dump(mode='json'))}"
+        )
+        dynamic_sections.append(f"user_message:\n{user_message}")
+        dynamic_user_content = "\n\n".join(dynamic_sections)
+
+        return build_prefix_cached_chat_messages(
+            system_content=system_content,
+            static_context_content=static_context_content,
+            memory_messages=memory_messages,
+            dynamic_user_content=dynamic_user_content,
+        )
 
 
 def _normalize_evidence_items(
