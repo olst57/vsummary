@@ -101,6 +101,7 @@ export function WorkspacePreviewView({
           <source src={previewSource} />
           {previewSubtitleSource ? (
             <track
+              key={previewSubtitleSource}
               ref={subtitleTrackRef}
               kind="subtitles"
               src={previewSubtitleSource}
@@ -111,7 +112,7 @@ export function WorkspacePreviewView({
         </video>
         {showSubtitleOverlay ? (
           <WorkspaceSubtitleDisplay
-            key={`subtitle-overlay:${previewSource}`}
+            key={`subtitle-overlay:${previewSource}:${previewSubtitleSource ?? ""}`}
             videoRef={previewVideoRef}
             subtitleTrackRef={subtitleTrackRef}
             subtitleSource={previewSubtitleSource}

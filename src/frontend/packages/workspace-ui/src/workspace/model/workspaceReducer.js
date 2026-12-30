@@ -491,6 +491,7 @@ export function workspaceReducer(state, action) {
         selectedVideoId: null,
         selectedContextType: "series",
         summary: null,
+        summaryLoadError: "",
         mindmap: null,
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
@@ -538,6 +539,7 @@ export function workspaceReducer(state, action) {
         aiSummaryGenerationProgress: null,
         aiSummarySelectedTemplate: null,
         summary: null,
+        summaryLoadError: "",
         mindmap: null,
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
@@ -615,6 +617,7 @@ export function workspaceReducer(state, action) {
         aiSummaryGenerationProgress: null,
         aiSummarySelectedTemplate: null,
         summary: null,
+        summaryLoadError: "",
         mindmap: null,
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
@@ -706,6 +709,7 @@ export function workspaceReducer(state, action) {
         aiSummaryGenerationProgress: null,
         aiSummarySelectedTemplate: null,
         summary: null,
+        summaryLoadError: "",
         mindmap: null,
         mindmapLoadError: "",
         seriesMindmapLoadError: "",
@@ -777,6 +781,9 @@ export function workspaceReducer(state, action) {
         toolsLoading: isCurrentVideo ? false : state.toolsLoading,
         summary: isCurrentVideo && action.summary !== undefined ? action.summary : state.summary,
         summaryLoading: isCurrentVideo ? false : state.summaryLoading,
+        summaryLoadError: isCurrentVideo && action.summary !== undefined
+          ? (action.summary === null && action.tools?.overview?.generated ? (action.summaryError || "逐字稿与概括加载失败") : "")
+          : state.summaryLoadError,
         aiSummary: isCurrentVideo && action.aiSummary !== undefined ? action.aiSummary : state.aiSummary,
         aiSummaryLoading: isCurrentVideo ? false : state.aiSummaryLoading,
         generatingAiSummary: isCurrentVideo ? false : state.generatingAiSummary,
@@ -854,6 +861,7 @@ export function workspaceReducer(state, action) {
       return {
         ...state,
         summaryLoading: true,
+        summaryLoadError: "",
         error: "",
       };
     case "summary_loaded":
@@ -864,11 +872,28 @@ export function workspaceReducer(state, action) {
         ...state,
         error: "",
       });
+    case "summary_load_failed":
+      if (!matchesLoadScope(state, action)) {
+        return state;
+      }
+      return {
+        ...state,
+        summaryLoading: false,
+        summaryLoadError: action.message || "逐字稿与概括加载失败",
+        error: action.message || "逐字稿与概括加载失败",
+      };
+    case "summary_reload_requested":
+      return {
+        ...state,
+        summaryLoadError: "",
+        summaryReloadNonce: (state.summaryReloadNonce ?? 0) + 1,
+      };
     case "summary_cleared":
       return {
         ...state,
         summary: null,
         summaryLoading: false,
+        summaryLoadError: "",
         selectedChapterId: null,
       };
     case "mindmap_loading_started":
@@ -1592,14 +1617,24 @@ export function workspaceReducer(state, action) {
         if (isStaleSeriesRunAction(state, action)) {
           return state;
         }
+        const actionVideoKey = action.mode === "video" ? buildVideoKey(action.seriesId, action.videoId) : null;
+        const matchesGeneratingVideo =
+          action.mode === "video" &&
+          state.generatingVideoKey != null &&
+          ((actionVideoKey != null && state.generatingVideoKey === actionVideoKey) ||
+            (action.taskKey != null && state.generatingVideoKey === action.taskKey));
+        const matchesGeneratingSeries =
+          action.mode === "series" &&
+          action.seriesId != null &&
+          state.generatingSeriesId === action.seriesId;
         const nextState = {
           ...state,
           generatingVideoKey:
-            isCurrentSelection && isTerminal && action.mode === "video"
+            isTerminal && matchesGeneratingVideo
               ? null
               : state.generatingVideoKey,
           generatingSeriesId:
-            isCurrentSelection && isTerminal && action.mode === "series"
+            isTerminal && matchesGeneratingSeries
               ? null
               : state.generatingSeriesId,
           generationMode:
@@ -1664,14 +1699,24 @@ export function workspaceReducer(state, action) {
         if (isStaleSeriesRunAction(state, action)) {
           return state;
         }
+        const actionVideoKey = action.mode === "video" ? buildVideoKey(action.seriesId, action.videoId) : null;
+        const matchesGeneratingVideo =
+          action.mode === "video" &&
+          state.generatingVideoKey != null &&
+          ((actionVideoKey != null && state.generatingVideoKey === actionVideoKey) ||
+            (action.taskKey != null && state.generatingVideoKey === action.taskKey));
+        const matchesGeneratingSeries =
+          action.mode === "series" &&
+          action.seriesId != null &&
+          state.generatingSeriesId === action.seriesId;
         return {
           ...state,
           generatingVideoKey:
-            isTerminal && isCurrentSelection && action.mode === "video"
+            isTerminal && matchesGeneratingVideo
               ? null
               : state.generatingVideoKey,
           generatingSeriesId:
-            isTerminal && isCurrentSelection && action.mode === "series"
+            isTerminal && matchesGeneratingSeries
               ? null
               : state.generatingSeriesId,
           generationMode:

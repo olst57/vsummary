@@ -26,6 +26,9 @@ export function WorkspaceOverviewContent({
   const [pendingCitationScroll, setPendingCitationScroll] = useState(null);
   const handledCitationRequest = useRef(null);
   const transcriptListRefs = useRef(new Map());
+  const contentRootRef = useRef(null);
+  const prevFollowOverviewPlaybackRef = useRef(false);
+  const lastOuterScrollKeyRef = useRef(null);
   const canSeek = typeof onSeek === "function";
   const SectionHeading = `h${sectionHeadingLevel}`;
   const ChapterHeading = `h${Math.min(sectionHeadingLevel + 1, 6)}`;
@@ -106,16 +109,17 @@ export function WorkspaceOverviewContent({
 
     const frameId = window.requestAnimationFrame(() => {
       const { target } = pendingCitationScroll;
+      const behavior = getScrollBehavior();
       const transcriptDetails = document.getElementById(transcriptElementId(contentScopeId, target.chapterId));
-      transcriptDetails?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      transcriptDetails?.scrollIntoView?.({ behavior, block: "center" });
       const transcriptList = transcriptListRefs.current.get(target.chapterId);
       if (Number.isInteger(target.segmentIndex) && transcriptList) {
-        transcriptList.scrollToIndex(target.segmentIndex);
+        transcriptList.scrollToIndex(target.segmentIndex, { behavior });
         setPendingCitationScroll((current) => current?.requestId === pendingCitationScroll.requestId ? null : current);
         return;
       }
       document.getElementById(transcriptSegmentElementId(contentScopeId, target.chapterId, target.segmentIndex))?.scrollIntoView?.({
-        behavior: "smooth",
+        behavior,
         block: "center",
       });
       setPendingCitationScroll((current) => current?.requestId === pendingCitationScroll.requestId ? null : current);
@@ -124,23 +128,66 @@ export function WorkspaceOverviewContent({
   }, [contentScopeId, expandedTranscriptChapters, pendingCitationScroll]);
 
   useEffect(() => {
+    if (!followOverviewPlayback || !summary || typeof onFollowOverviewPlaybackChange !== "function") {
+      return undefined;
+    }
+    const anchor = contentRootRef.current
+      ?? (summary.chapters?.[0] ? document.getElementById(chapterElementId(contentScopeId, summary.chapters[0].id)) : null);
+    const scrollContainer = findContentScrollContainer(anchor);
+    if (!scrollContainer) {
+      return undefined;
+    }
+    const pauseFollow = () => {
+      onFollowOverviewPlaybackChange(false);
+    };
+    scrollContainer.addEventListener("wheel", pauseFollow, { passive: true });
+    scrollContainer.addEventListener("touchmove", pauseFollow, { passive: true });
+    return () => {
+      scrollContainer.removeEventListener("wheel", pauseFollow);
+      scrollContainer.removeEventListener("touchmove", pauseFollow);
+    };
+  }, [contentScopeId, followOverviewPlayback, onFollowOverviewPlaybackChange, summary]);
+
+  useEffect(() => {
+    const wasFollowing = prevFollowOverviewPlaybackRef.current;
+    prevFollowOverviewPlaybackRef.current = followOverviewPlayback;
     if (!followOverviewPlayback || !playbackChapterId) {
+      if (!followOverviewPlayback) {
+        lastOuterScrollKeyRef.current = null;
+      }
       return undefined;
     }
     setSelectedOutlineChapterId(playbackChapterId);
+    const outerScrollKey = `${contentScopeId ?? ""}:${playbackChapterId}`;
+    const shouldScrollOuter = !wasFollowing || lastOuterScrollKeyRef.current !== outerScrollKey;
+    if (!shouldScrollOuter) {
+      return undefined;
+    }
+    lastOuterScrollKeyRef.current = outerScrollKey;
     const frameId = window.requestAnimationFrame(() => {
       const transcriptList = transcriptListRefs.current.get(playbackChapterId);
       const elementId = transcriptList
         ? transcriptElementId(contentScopeId, playbackChapterId)
         : chapterElementId(contentScopeId, playbackChapterId);
       document.getElementById(elementId)?.scrollIntoView?.({
-        behavior: "smooth",
+        behavior: getScrollBehavior(),
         block: "center",
       });
-      if (Number.isInteger(playbackSegmentIndex)) transcriptList?.scrollToIndex(playbackSegmentIndex);
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [contentScopeId, followOverviewPlayback, playbackChapterId, playbackSegmentIndex]);
+  }, [contentScopeId, followOverviewPlayback, playbackChapterId]);
+
+  useEffect(() => {
+    if (!followOverviewPlayback || !playbackChapterId || !Number.isInteger(playbackSegmentIndex)) {
+      return undefined;
+    }
+    const frameId = window.requestAnimationFrame(() => {
+      transcriptListRefs.current.get(playbackChapterId)?.scrollToIndex(playbackSegmentIndex, {
+        behavior: getScrollBehavior(),
+      });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [followOverviewPlayback, playbackChapterId, playbackSegmentIndex]);
 
   if (!summary) {
     return null;
@@ -149,7 +196,10 @@ export function WorkspaceOverviewContent({
   function selectOutlineChapter(chapterId) {
     onFollowOverviewPlaybackChange?.(false);
     setSelectedOutlineChapterId(chapterId);
-    document.getElementById(chapterElementId(contentScopeId, chapterId))?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    document.getElementById(chapterElementId(contentScopeId, chapterId))?.scrollIntoView?.({
+      behavior: getScrollBehavior(),
+      block: "start",
+    });
   }
 
   function toggleTranscript(chapterId) {
@@ -170,40 +220,40 @@ export function WorkspaceOverviewContent({
       activeItemId={outlineActiveChapterId}
       onSelect={selectOutlineChapter}
     >
-      <div className="flex flex-col gap-4">
-      <article className="workspace-accent-panel rounded-2xl border p-5 text-strong">
+      <div ref={contentRootRef} className="flex min-w-0 flex-col gap-4">
+      <article className="workspace-accent-panel min-w-0 rounded-2xl border p-5 text-strong">
         <p className="mb-2 text-xs font-semibold text-subtle">
           核心问题
         </p>
-        <p className="text-base font-medium leading-relaxed">
+        <p className="break-words text-base font-medium leading-relaxed">
           {summary.core_problem ?? "无核心问题描述。"}
         </p>
       </article>
 
       {summary.generationWarnings?.length ? (
-        <div role="alert" className="flex items-start gap-3 border-l-4 border-warning-border bg-warning-subtle px-4 py-3 text-sm text-body">
+        <div role="alert" className="flex min-w-0 items-start gap-3 border-l-4 border-warning-border bg-warning-subtle px-4 py-3 text-sm text-body">
           <AlertTriangle size={18} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-          <div className="space-y-1">
-            {summary.generationWarnings.map((warning) => <p key={warning}>{warning}</p>)}
+          <div className="min-w-0 flex-1 space-y-1">
+            {summary.generationWarnings.map((warning) => <p key={warning} className="break-words">{warning}</p>)}
           </div>
         </div>
       ) : null}
 
       {ui.showTakeaways && summary.key_takeaways.length ? (
-        <article className="workspace-muted-panel rounded-2xl border p-6">
+        <article className="workspace-muted-panel min-w-0 rounded-2xl border p-6">
           <p className="mb-3 text-xs font-semibold text-subtle">关键收获</p>
-          <div className="flex flex-col gap-3">
+          <div className="flex min-w-0 flex-col gap-3">
             {summary.key_takeaways.map((takeaway) => (
-              <div key={takeaway} className="flex items-start gap-3">
+              <div key={takeaway} className="flex min-w-0 items-start gap-3">
                 <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"></span>
-                <p className="text-sm leading-relaxed text-body">{takeaway}</p>
+                <p className="min-w-0 flex-1 break-words text-sm leading-relaxed text-body">{takeaway}</p>
               </div>
             ))}
           </div>
         </article>
       ) : null}
 
-      <div className="mt-2 flex flex-col gap-4">
+      <div className="mt-2 flex min-w-0 flex-col gap-4">
         <SectionHeading className="mb-2 text-xl font-bold text-strong">章节纪要</SectionHeading>
         {(summary.chapters ?? []).map((chapter, index) => (
           <article
@@ -211,7 +261,7 @@ export function WorkspaceOverviewContent({
             id={chapterElementId(contentScopeId, chapter.id)}
             data-outline-chapter-id={chapter.id}
             aria-current={chapter.id === activeChapterId && !expandedTranscriptChapters.has(chapter.id) ? "time" : undefined}
-            className={`workspace-elevated-panel flex scroll-mt-[calc(var(--content-sticky-top,0px)+4rem)] @[860px]:scroll-mt-[calc(var(--content-sticky-top,0px)+1rem)] flex-col gap-4 rounded-2xl border p-5 transition-[transform,border-color,background-color,box-shadow] duration-200 ${
+            className={`workspace-elevated-panel flex min-w-0 scroll-mt-[calc(var(--content-sticky-top,0px)+4rem)] @[860px]:scroll-mt-[calc(var(--content-sticky-top,0px)+1rem)] flex-col gap-4 rounded-2xl border p-5 transition-[transform,border-color,background-color,box-shadow] duration-200 ${
               chapter.id === activeChapterId && !expandedTranscriptChapters.has(chapter.id)
                   ? "border-accent shadow-md ring-2 ring-accent/10"
                 : "border-line/70 hover:border-line-strong hover:bg-surface hover:-translate-y-0.5 hover:shadow-[0_8px_20px_rgba(15,23,42,0.05)] dark:hover:shadow-[0_8px_20px_rgba(0,0,0,0.2)]"
@@ -225,20 +275,20 @@ export function WorkspaceOverviewContent({
                 endSeconds: chapter.end_seconds,
                 chapterTitle: chapter.title,
               })}
-              className={`flex w-full items-start justify-between gap-3 rounded-2xl px-2 py-2 text-left transition-colors ${
+              className={`flex w-full min-w-0 items-start justify-between gap-3 rounded-2xl px-2 py-2 text-left transition-colors ${
                 canSeek ? "hover:bg-soft/60" : "cursor-default"
               }`}
             >
-              <div>
+              <div className="min-w-0 flex-1">
                 <p className="mb-1.5 text-xs font-medium text-faint">第 {index + 1} 章</p>
-                <ChapterHeading className="text-lg font-bold leading-tight text-strong">{chapter.title}</ChapterHeading>
+                <ChapterHeading className="break-words text-lg font-bold leading-tight text-strong">{chapter.title}</ChapterHeading>
               </div>
               <span className="shrink-0 rounded-lg bg-soft px-2 py-1 text-xs font-mono font-bold text-subtle">
                 {formatRange(chapter.start_seconds, chapter.end_seconds)}
               </span>
             </button>
 
-            <p className="text-sm leading-relaxed text-subtle">{chapter.summary}</p>
+            <p className="min-w-0 break-words text-sm leading-relaxed text-subtle">{chapter.summary}</p>
 
             {chapter.image_url ? (
               <button
@@ -265,11 +315,11 @@ export function WorkspaceOverviewContent({
               </button>
             ) : null}
 
-            <div className="mt-2 flex flex-col gap-2.5">
+            <div className="mt-2 flex min-w-0 flex-col gap-2.5">
               {chapter.key_points.map((point) => (
-                <div key={point} className="flex items-start gap-3">
+                <div key={point} className="flex min-w-0 items-start gap-3">
                   <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"></span>
-                  <p className="text-sm leading-relaxed text-body">{point}</p>
+                  <p className="min-w-0 flex-1 break-words text-sm leading-relaxed text-body">{point}</p>
                 </div>
               ))}
             </div>
@@ -351,7 +401,7 @@ function WorkspaceTranscriptList({
     estimateSize: () => 84,
     overscan: 8,
     initialRect: { width: 0, height: 480 },
-    getItemKey: (index) => `${segments[index].start_seconds}-${segments[index].end_seconds}`,
+    getItemKey: (index) => `${index}-${segments[index].start_seconds}-${segments[index].end_seconds}`,
   });
   const virtualRows = virtualizer.getVirtualItems();
   const visibleRows = virtualRows.length > 0
@@ -365,8 +415,11 @@ function WorkspaceTranscriptList({
 
   useEffect(() => {
     onRegister(chapterId, {
-      scrollToIndex(index) {
-        virtualizer.scrollToIndex(index, { align: "center" });
+      scrollToIndex(index, options) {
+        virtualizer.scrollToIndex(index, {
+          align: "center",
+          behavior: options?.behavior ?? getScrollBehavior(),
+        });
       },
     });
     return () => onRegister(chapterId, null);
@@ -397,14 +450,14 @@ function WorkspaceTranscriptList({
                     endSeconds: segment.end_seconds,
                     chapterTitle,
                   })}
-                  className={`block w-full scroll-mt-6 rounded-2xl bg-surface/90 px-3 py-3 text-left transition-colors ${
+                  className={`block w-full min-w-0 scroll-mt-6 rounded-2xl bg-surface/90 px-3 py-3 text-left transition-colors ${
                     isHighlighted ? "border-2 border-accent bg-accent/5 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.2)] dark:bg-accent/10" : ""
                   } ${canSeek ? "hover:bg-accent/5 dark:hover:bg-accent/10" : "cursor-default"}`}
                 >
                   <p className="font-mono text-xs text-faint">
                     {formatTimestamp(segment.start_seconds)} - {formatTimestamp(segment.end_seconds)}
                   </p>
-                  <p className="mt-2 text-sm leading-relaxed text-body">{segment.text}</p>
+                  <p className="mt-2 break-words text-sm leading-relaxed text-body">{segment.text}</p>
                 </button>
               </div>
             );
@@ -439,25 +492,105 @@ function transcriptSegmentElementId(contentScopeId, chapterId, segmentIndex) {
   return `overview-transcript-segment-${contentScopeId ? `${contentScopeId}-` : ""}${chapterId}-${segmentIndex}`;
 }
 
-function findPlaybackTarget(summary, playbackTime) {
+const ZERO_DURATION_SEGMENT_EPSILON = 0.05;
+
+function getScrollBehavior() {
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+    return "auto";
+  }
+  return "smooth";
+}
+
+function findPrecedingSegmentIndex(chapter, playbackTime) {
+  const segments = Array.isArray(chapter?.transcript_segments) ? chapter.transcript_segments : [];
+  let bestIndex = null;
+  let bestStart = -Infinity;
+  segments.forEach((segment, segmentIndex) => {
+    const start = segment?.start_seconds;
+    const end = segment?.end_seconds;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+      return;
+    }
+    if (start <= playbackTime && start >= bestStart) {
+      bestStart = start;
+      bestIndex = segmentIndex;
+    }
+  });
+  return bestIndex;
+}
+
+function findLastValidSegmentIndex(chapter) {
+  const segments = Array.isArray(chapter?.transcript_segments) ? chapter.transcript_segments : [];
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const segment = segments[index];
+    if (
+      Number.isFinite(segment?.start_seconds)
+      && Number.isFinite(segment?.end_seconds)
+      && segment.end_seconds >= segment.start_seconds
+    ) {
+      return index;
+    }
+  }
+  return null;
+}
+
+export function findPlaybackTarget(summary, playbackTime) {
   if (!summary || !Number.isFinite(playbackTime)) {
     return null;
   }
   const chapters = Array.isArray(summary.chapters) ? summary.chapters : [];
+  if (!chapters.length) {
+    return null;
+  }
   let matchingSegment = null;
   let latestStart = -Infinity;
   for (const chapter of chapters) {
     // ASR segment timestamps determine the spoken position, independently of AI chapter boundaries.
-    (chapter.transcript_segments ?? []).forEach((segment, segmentIndex) => {
-      if (playbackTime >= segment.start_seconds && playbackTime < segment.end_seconds && segment.start_seconds > latestStart) {
-        latestStart = segment.start_seconds;
+    const segments = Array.isArray(chapter?.transcript_segments) ? chapter.transcript_segments : [];
+    segments.forEach((segment, segmentIndex) => {
+      const start = segment?.start_seconds;
+      const end = segment?.end_seconds;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+        return;
+      }
+      const effectiveEnd = end > start ? end : start + ZERO_DURATION_SEGMENT_EPSILON;
+      if (playbackTime >= start && playbackTime < effectiveEnd && start > latestStart) {
+        latestStart = start;
         matchingSegment = { chapterId: chapter.id, segmentIndex };
       }
     });
   }
   if (matchingSegment) return matchingSegment;
-  const chapter = chapters.find((item) => playbackTime >= item.start_seconds && playbackTime < item.end_seconds);
-  return chapter ? { chapterId: chapter.id, segmentIndex: null } : null;
+
+  const validChapters = chapters.filter(
+    (item) =>
+      Number.isFinite(item?.start_seconds)
+      && Number.isFinite(item?.end_seconds)
+      && item.end_seconds >= item.start_seconds,
+  );
+  if (!validChapters.length) {
+    return null;
+  }
+
+  const chapter = validChapters.find((item) => {
+    const effectiveEnd = item.end_seconds > item.start_seconds
+      ? item.end_seconds
+      : item.start_seconds + ZERO_DURATION_SEGMENT_EPSILON;
+    return playbackTime >= item.start_seconds && playbackTime < effectiveEnd;
+  });
+  if (chapter) {
+    return { chapterId: chapter.id, segmentIndex: findPrecedingSegmentIndex(chapter, playbackTime) };
+  }
+
+  const firstChapter = validChapters[0];
+  const lastChapter = validChapters[validChapters.length - 1];
+  if (playbackTime >= firstChapter.start_seconds && playbackTime >= lastChapter.end_seconds) {
+    return {
+      chapterId: lastChapter.id,
+      segmentIndex: findLastValidSegmentIndex(lastChapter),
+    };
+  }
+  return null;
 }
 
 const MIN_SCALE = 0.25;

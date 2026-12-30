@@ -177,6 +177,10 @@ export function useWorkspaceController() {
     dispatch({ type: "error_cleared" });
   }
 
+  function onRetryLoadSummary() {
+    dispatch({ type: "summary_reload_requested" });
+  }
+
   function onRetryLoadMindmap() {
     dispatch({ type: "mindmap_reload_requested" });
   }
@@ -271,6 +275,7 @@ export function useWorkspaceController() {
     modelDownloadError: state.modelDownloadError,
     tools,
     summary,
+    summaryLoadError: state.summaryLoadError,
     mindmap,
     mindmapLoadError: state.mindmapLoadError,
     seriesMindmap,
@@ -334,6 +339,7 @@ export function useWorkspaceController() {
     onRestoreAutomaticTranscript: contentActions.onRestoreAutomaticTranscript,
     onGenerateMindmap: contentActions.onGenerateMindmap,
     onGenerateSeriesMindmap: contentActions.onGenerateSeriesMindmap,
+    onRetryLoadSummary,
     onRetryLoadMindmap,
     onRetryLoadSeriesMindmap,
     onGenerateSeries: contentActions.onGenerateSeries,

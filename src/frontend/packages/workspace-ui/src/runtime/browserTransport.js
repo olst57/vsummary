@@ -31,6 +31,7 @@ export function createBrowserTransport({ baseUrl = '', headers = () => ({}), res
     const controller = new AbortController();
     const listeners = new Map();
     let terminalErrorReported = false;
+    let lastEventId = null;
     const reportError = (error, fatal = false) => {
       if (terminalErrorReported || controller.signal.aborted || scope.signal.aborted) return;
       if (fatal) terminalErrorReported = true;
@@ -46,7 +47,13 @@ export function createBrowserTransport({ baseUrl = '', headers = () => ({}), res
       close() { connection.readyState = 2; controller.abort(); },
     };
     fetchEventSource(address(path), {
-      fetch: (_url, options) => request(path, options),
+      fetch: (_url, options = {}) => {
+        const requestHeaders = new Headers(options.headers);
+        if (lastEventId) {
+          requestHeaders.set('Last-Event-ID', lastEventId);
+        }
+        return request(path, { ...options, headers: requestHeaders });
+      },
       signal: AbortSignal.any([scope.signal, controller.signal]),
       openWhenHidden: true,
       async onopen(response) {
@@ -57,6 +64,9 @@ export function createBrowserTransport({ baseUrl = '', headers = () => ({}), res
         connection.readyState = 1;
       },
       onmessage(message) {
+        if (message.id != null && String(message.id).trim()) {
+          lastEventId = String(message.id);
+        }
         for (const callback of listeners.get(message.event || 'message') ?? []) {
           callback({ data: message.data, lastEventId: message.id });
         }

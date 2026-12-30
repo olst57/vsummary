@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { LoaderCircle, Pencil } from "lucide-react";
+import { useRef, useState } from "react";
+import { LoaderCircle, Pencil, RefreshCw, RotateCcw, Upload } from "lucide-react";
 
 import { WorkspaceStateBlock } from "../shared/WorkspaceStateBlock";
 import { WorkspaceContentEditorModal } from "./WorkspaceContentEditorModal";
@@ -9,6 +9,7 @@ export function WorkspaceOverviewView({
   ui,
   tools,
   summary,
+  summaryLoadError = "",
   playbackTime,
   followOverviewPlayback,
   onFollowOverviewPlaybackChange,
@@ -17,6 +18,7 @@ export function WorkspaceOverviewView({
   citationFocus,
   summaryLoading,
   canEdit = true,
+  canRegenerate = true,
   isGeneratingSelectedVideo,
   onSeek,
   onLoadTranscriptMarkdown,
@@ -24,10 +26,77 @@ export function WorkspaceOverviewView({
   onUpdateSummary,
   onUpdateTranscript,
   onOpenAiSummary,
+  onRetryLoadSummary = null,
+  onUploadSrt = null,
+  onRestoreAutomaticTranscript = null,
 }) {
   const [editorOpen, setEditorOpen] = useState(false);
+  const srtInputRef = useRef(null);
   const hasSummary = Boolean(summary);
   const overviewTitle = summary?.title ?? selectedVideo?.title ?? "逐字稿";
+  const isSourceMissing = selectedVideo?.status === "source_missing";
+  const isLinkedWithoutLocalMedia =
+    selectedVideo?.isLinked === true
+    || selectedVideo?.status === "linked"
+    || selectedVideo?.sourceKind === "linked";
+  const canUploadSrt = canEdit && typeof onUploadSrt === "function" && !isSourceMissing;
+  const hasManualTranscript = Boolean(summary?.has_manual_transcript || selectedVideo?.hasManualTranscript);
+  const canShowRestoreAutoTranscript =
+    canRegenerate
+    && typeof onRestoreAutomaticTranscript === "function"
+    && hasManualTranscript;
+  const restoreAutoTranscriptDisabled = Boolean(
+    isGeneratingSelectedVideo || isSourceMissing || isLinkedWithoutLocalMedia,
+  );
+
+  function handleSrtFileChange(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || typeof onUploadSrt !== "function") {
+      return;
+    }
+    onUploadSrt(file);
+  }
+
+  function renderUploadSrtControl() {
+    return (
+      <>
+        <input
+          ref={srtInputRef}
+          type="file"
+          accept=".srt"
+          tabIndex={-1}
+          aria-label="选择 SRT 字幕文件"
+          className="hidden"
+          disabled={Boolean(isGeneratingSelectedVideo)}
+          onChange={handleSrtFileChange}
+        />
+        <button
+          type="button"
+          onClick={() => srtInputRef.current?.click()}
+          disabled={Boolean(isGeneratingSelectedVideo)}
+          className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-semibold text-body shadow-sm transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Upload size={16} />
+          上传 SRT
+        </button>
+      </>
+    );
+  }
+
+  function renderRestoreAutoTranscriptButton() {
+    return (
+      <button
+        type="button"
+        onClick={() => onRestoreAutomaticTranscript?.()}
+        disabled={restoreAutoTranscriptDisabled}
+        className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-semibold text-body shadow-sm transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <RotateCcw size={16} />
+        恢复自动转写
+      </button>
+    );
+  }
 
   if (!selectedVideo) {
     return (
@@ -39,7 +108,7 @@ export function WorkspaceOverviewView({
     );
   }
 
-  if (!tools?.overview.generated) {
+  if (!tools?.overview?.generated) {
     return (
       <WorkspaceStateBlock
         title={overviewTitle}
@@ -47,6 +116,12 @@ export function WorkspaceOverviewView({
         actionLabel="前往 AI 概括"
         onAction={onOpenAiSummary}
       >
+        {canUploadSrt || canShowRestoreAutoTranscript ? (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canUploadSrt ? renderUploadSrtControl() : null}
+            {canShowRestoreAutoTranscript ? renderRestoreAutoTranscriptButton() : null}
+          </div>
+        ) : null}
         {isGeneratingSelectedVideo ? (
           <div className="motion-fade-up mt-6 w-full max-w-xl">
             <div className="motion-busy-button inline-flex items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-sm text-subtle shadow-sm">
@@ -77,8 +152,43 @@ export function WorkspaceOverviewView({
   }
 
   if (!hasSummary) {
-    return null;
+    if (summaryLoadError) {
+      return (
+        <WorkspaceStateBlock
+          title={isGeneratingSelectedVideo ? "正在重新生成逐字稿" : "逐字稿加载失败"}
+          description={
+            isGeneratingSelectedVideo
+              ? "正在重新整理逐字稿，完成后将自动展示。"
+              : summaryLoadError
+          }
+        >
+          {typeof onRetryLoadSummary === "function" ? (
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={onRetryLoadSummary}
+                disabled={Boolean(isGeneratingSelectedVideo)}
+                className="inline-flex items-center gap-2 rounded-2xl border border-line bg-surface px-4 py-3 text-sm font-semibold text-strong transition-colors hover:bg-soft disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw size={15} strokeWidth={2} />
+                重试加载
+              </button>
+            </div>
+          ) : null}
+        </WorkspaceStateBlock>
+      );
+    }
+
+    return (
+      <WorkspaceStateBlock
+        title={overviewTitle}
+        description="正在读取已生成的整理逐字稿。"
+        loading
+      />
+    );
   }
+
+  const showHeaderActions = canEdit || canUploadSrt || canShowRestoreAutoTranscript;
 
   return (
     <div className="flex w-full flex-col gap-8 pb-32">
@@ -88,9 +198,22 @@ export function WorkspaceOverviewView({
           正在整理逐字稿，当前仍显示上一次结果。
         </div>
       ) : null}
-      {canEdit ? <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" onClick={() => setEditorOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-semibold text-body shadow-sm transition-colors hover:bg-soft"><Pencil size={16} />编辑内容</button>
-      </div> : null}
+      {showHeaderActions ? (
+        <div className="flex flex-wrap justify-end gap-2">
+          {canUploadSrt ? renderUploadSrtControl() : null}
+          {canShowRestoreAutoTranscript ? renderRestoreAutoTranscriptButton() : null}
+          {canEdit ? (
+            <button
+              type="button"
+              onClick={() => setEditorOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-semibold text-body shadow-sm transition-colors hover:bg-soft"
+            >
+              <Pencil size={16} />
+              编辑内容
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <WorkspaceOverviewContent
         key={selectedVideo.id}
         ui={ui}

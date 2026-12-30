@@ -89,6 +89,7 @@ export function WorkspaceReadingPane({
   tools,
   chat,
   summary,
+  summaryLoadError = "",
   aiSummary,
   playerRef,
   playbackTime,
@@ -130,6 +131,7 @@ export function WorkspaceReadingPane({
   seriesMindmapLoadError = "",
   generatingSeriesMindmap,
   onGenerateSeriesMindmap,
+  onRetryLoadSummary = null,
   onRetryLoadMindmap = null,
   onRetryLoadSeriesMindmap = null,
   onSelectVideo,
@@ -177,7 +179,9 @@ export function WorkspaceReadingPane({
   const seriesVideos = activeSeries?.videos ?? [];
   const seriesIdForExports = toolId === "series-overview" ? (activeSeries?.id ?? null) : null;
   const seriesVideosExportSignature = seriesIdForExports
-    ? seriesVideos.map((video) => `${video?.id ?? ""}:${video?.processed ? 1 : 0}`).join(",")
+    ? seriesVideos
+      .map((video) => `${video?.id ?? ""}:${video?.processed ? 1 : 0}:${video?.hasTranscript ? 1 : 0}`)
+      .join(",")
     : "";
   const [seriesExportAvailabilityState, setSeriesExportAvailabilityState] = useState({
     seriesId: null,
@@ -217,7 +221,8 @@ export function WorkspaceReadingPane({
   const currentToolMeta = resolveToolMeta(toolId);
   const rawPreviewSource = tools?.preview?.previewUrl ?? previewUrl;
   const previewSource = rawPreviewSource ? api.resourceUrl(rawPreviewSource) : undefined;
-  const previewSubtitleSource = tools?.preview?.subtitleUrl ?? null;
+  const rawPreviewSubtitleSource = tools?.preview?.subtitleUrl ?? null;
+  const previewSubtitleSource = rawPreviewSubtitleSource ? api.resourceUrl(rawPreviewSubtitleSource) : null;
   const toolHeaderBadge = resolveSeriesOverviewBadge(toolId, seriesVideos);
   const sourceMissing = selectedVideo?.status === "source_missing";
   const toolBarActive = showPanelToolBar && toolId !== "preview" && Boolean(activeSeries);
@@ -413,6 +418,7 @@ export function WorkspaceReadingPane({
                       ui={ui}
                       tools={tools}
                       summary={summary}
+                      summaryLoadError={summaryLoadError}
                       playbackTime={playbackTime}
                       followOverviewPlayback={followOverviewPlayback}
                       onFollowOverviewPlaybackChange={onFollowOverviewPlaybackChange}
@@ -421,6 +427,7 @@ export function WorkspaceReadingPane({
                       citationFocus={citationFocus}
                       summaryLoading={summaryLoading}
                       canEdit={host.features?.contentEditing !== false}
+                      canRegenerate={host.features?.sourceRegeneration !== false}
                       isGeneratingSelectedVideo={isGeneratingSelectedVideo}
                       onSeek={onSeek}
                       onLoadTranscriptMarkdown={onLoadTranscriptMarkdown}
@@ -428,6 +435,7 @@ export function WorkspaceReadingPane({
                       onUpdateSummary={onUpdateSummary}
                       onUpdateTranscript={onUpdateTranscript}
                       onOpenAiSummary={() => onSelectTool("ai-summary")}
+                      onRetryLoadSummary={onRetryLoadSummary}
                       onUploadSrt={onUploadSrt}
                       onRestoreAutomaticTranscript={onRestoreAutomaticTranscript}
                     />

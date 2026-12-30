@@ -1203,6 +1203,8 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
       : [];
     const rawPreviewSource = tools?.preview?.previewUrl ?? previewUrl;
     const videoSource = rawPreviewSource ? api.resourceUrl(rawPreviewSource) : undefined;
+    const rawSubtitleSource = tools?.preview?.subtitleUrl ?? null;
+    const subtitleSource = rawSubtitleSource ? api.resourceUrl(rawSubtitleSource) : null;
     const seriesVideos = Array.isArray(activeSeries?.videos) ? activeSeries.videos : [];
     const activeVideoIndex = selectedVideo
       ? seriesVideos.findIndex((video) => video.id === selectedVideo.id)
@@ -1238,7 +1240,7 @@ export function WorkspacePage({ page, panels = {}, toolbarExtras = null, toolbar
             videoId={state.selectedVideoId}
             selectedVideo={selectedVideo}
             videoSource={videoSource}
-            subtitleSource={tools?.preview?.subtitleUrl ?? null}
+            subtitleSource={subtitleSource}
             playerSeekRequest={activeSeekRequest}
             preferenceStorage={state.preferenceStorage}
             resumeSeconds={resumeSeconds}

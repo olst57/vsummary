@@ -45,6 +45,7 @@ export function WorkspaceVideoScopePane({
       library={shell.library}
       chat={chat}
       summary={shell.summary}
+      summaryLoadError={shell.summaryLoadError}
       playerRef={playerRef}
       playbackTime={playbackTime}
       followOverviewPlayback={followOverviewPlayback}
@@ -123,6 +124,7 @@ export function WorkspaceVideoScopePane({
       }}
       onGenerateMindmap={actions.generateMindmap}
       onGenerateSeriesMindmap={actions.generateSeriesMindmap}
+      onRetryLoadSummary={actions.retryLoadSummary}
       onRetryLoadMindmap={actions.retryLoadMindmap}
       onRetryLoadSeriesMindmap={actions.retryLoadSeriesMindmap}
       onGenerateKnowledgeCards={actions.generateKnowledgeCards}

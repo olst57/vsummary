@@ -219,6 +219,7 @@ export function WorkspaceVideoPlayer({
         <source src={videoSource} />
         {subtitleSource ? (
           <track
+            key={subtitleSource}
             ref={subtitleTrackRef}
             kind="subtitles"
             src={subtitleSource}
@@ -229,7 +230,7 @@ export function WorkspaceVideoPlayer({
       </video>
       {showSubtitleOverlay ? (
         <WorkspaceSubtitleDisplay
-          key={`subtitle-overlay:${videoSource}`}
+          key={`subtitle-overlay:${videoSource}:${subtitleSource ?? ""}`}
           videoRef={videoRef}
           subtitleTrackRef={subtitleTrackRef}
           subtitleSource={subtitleSource}

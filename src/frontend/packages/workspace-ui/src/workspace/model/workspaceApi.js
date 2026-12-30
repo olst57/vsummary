@@ -663,24 +663,38 @@ function subscribeWorkspaceEvents(listener, onStatusChange = null) {
 }
 
 function subscribeDurableJobProgress(jobId, listener) {
+  const POLL_INTERVAL_MS = 2500;
+  const MAX_CONSECUTIVE_POLL_FAILURES = 3;
+  const isTerminalStatus = (status) =>
+    status === "completed" || status === "failed" || status === "cancelled";
+
   const eventSource = transport.subscribe(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   let terminal = false;
   let steps = [];
   let progress = null;
   let latestSnapshot = null;
+  let lastSequence = null;
+  let pollTimer = null;
+  let pollingFallbackActive = false;
   const notices = [];
   const seenNotices = new Set();
 
-  eventSource.addEventListener("progress", (event) => {
-    let payload;
-    try {
-      payload = JSON.parse(event.data);
-    } catch {
-      listener({ status: "failed", stage: "failed", progress: null, detail: null, error: "生成进度数据格式错误", notices: [...notices] });
-      terminal = true;
-      eventSource.close();
-      return;
+  const clearPollTimer = () => {
+    if (pollTimer != null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
     }
+  };
+
+  const emit = (snapshot) => {
+    try {
+      Promise.resolve(listener(snapshot)).catch(() => {});
+    } catch {
+      // Prevent listener errors from breaking SSE or polling cleanup.
+    }
+  };
+
+  const mergeAndBuildSnapshot = (payload, { preserveLastSequence = false } = {}) => {
     const snapshot = toDurableGenerationSnapshot(payload);
     (snapshot.notices ?? []).forEach((item) => {
       if (!seenNotices.has(item)) {
@@ -693,27 +707,111 @@ function subscribeDurableJobProgress(jobId, listener) {
     snapshot.steps = steps;
     snapshot.progress = progress;
     snapshot.notices = [...notices];
+    if (snapshot.sequence != null && (lastSequence == null || snapshot.sequence > lastSequence)) {
+      lastSequence = snapshot.sequence;
+    } else if (preserveLastSequence && snapshot.sequence == null && lastSequence != null) {
+      snapshot.sequence = lastSequence;
+    }
     latestSnapshot = snapshot;
-    listener(snapshot);
-    if (snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "cancelled") {
+    return snapshot;
+  };
+
+  const startPollingFallback = () => {
+    if (terminal || pollingFallbackActive) return;
+    pollingFallbackActive = true;
+    let consecutivePollFailures = 0;
+
+    const pollOnce = async () => {
+      if (terminal) return;
+      try {
+        const payload = await loadJob(jobId);
+        if (terminal) return;
+        consecutivePollFailures = 0;
+        const snapshot = mergeAndBuildSnapshot(payload, { preserveLastSequence: true });
+        if (isTerminalStatus(snapshot.status)) {
+          terminal = true;
+          clearPollTimer();
+          eventSource.close();
+          emit(snapshot);
+          return;
+        }
+        emit(snapshot);
+      } catch {
+        if (terminal) return;
+        consecutivePollFailures += 1;
+        if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+          terminal = true;
+          clearPollTimer();
+          eventSource.close();
+          emit({
+            ...latestSnapshot,
+            status: "failed",
+            stage: "failed",
+            progress,
+            steps,
+            detail: null,
+            error: "生成进度连接已关闭",
+            notices: [...notices],
+          });
+          return;
+        }
+      }
+      if (!terminal) {
+        pollTimer = setTimeout(() => {
+          void pollOnce();
+        }, POLL_INTERVAL_MS);
+      }
+    };
+
+    void pollOnce();
+  };
+
+  eventSource.addEventListener("progress", (event) => {
+    if (terminal) return;
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
       terminal = true;
+      clearPollTimer();
+      eventSource.close();
+      emit({ status: "failed", stage: "failed", progress: null, detail: null, error: "生成进度数据格式错误", notices: [...notices] });
+      return;
+    }
+    const incomingSequence = Number.isInteger(payload?.sequence) ? payload.sequence : null;
+    if (incomingSequence != null && lastSequence != null && incomingSequence <= lastSequence) {
+      return;
+    }
+    const snapshot = mergeAndBuildSnapshot(payload);
+    if (isTerminalStatus(snapshot.status)) {
+      terminal = true;
+      clearPollTimer();
       eventSource.close();
     }
+    emit(snapshot);
   });
 
   eventSource.onerror = () => {
     if (terminal) return;
     if (eventSource.readyState === transport.CLOSED) {
-      terminal = true;
-      listener({ status: "failed", stage: "failed", progress: null, detail: null, error: "生成进度连接已关闭", notices: [...notices] });
+      startPollingFallback();
       return;
     }
-    listener({ ...latestSnapshot, status: "running", stage: "reconnecting", progress, steps,
-      notices: [...notices], detail: "正在同步生成进度...", error: null });
+    emit({
+      ...latestSnapshot,
+      status: latestSnapshot?.status ?? "running",
+      stage: "reconnecting",
+      progress,
+      steps,
+      notices: [...notices],
+      detail: "正在同步生成进度...",
+      error: null,
+    });
   };
 
   return () => {
     terminal = true;
+    clearPollTimer();
     eventSource.close();
   };
 }

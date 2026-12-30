@@ -472,6 +472,8 @@ export function createInitialWorkspaceState({storage=window.localStorage,ui={},p
     modelDownloadError: null,
     toolsLoading: false,
     summaryLoading: false,
+    summaryLoadError: "",
+    summaryReloadNonce: 0,
     aiSummaryLoading: false,
     generatingAiSummary: false,
     aiSummaryGenerationProgress: null,
@@ -578,6 +580,7 @@ export function createLibraryHomeState(library, currentState) {
     toolFocusRequest: null,
     toolsLoading: false,
     summaryLoading: false,
+    summaryLoadError: "",
     mindmapLoading: false,
     mindmapLoadError: "",
     seriesMindmapLoadError: "",
@@ -605,6 +608,7 @@ export function createSummaryLoadedState(summary, currentState) {
     ...currentState,
     summary,
     summaryLoading: false,
+    summaryLoadError: "",
     selectedChapterId: summary?.chapters?.[0]?.id ?? null,
   };
 }

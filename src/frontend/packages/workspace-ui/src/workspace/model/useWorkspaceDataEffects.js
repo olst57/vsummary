@@ -35,9 +35,17 @@ async function refreshCompletedVideoContent({ seriesId, videoId, dispatch }) {
     loadWorkspaceLibrary(),
     loadVideoTools(seriesId, videoId),
   ]);
-  const [summary, aiSummary, mindmapResult, knowledgeCardsResult] = await Promise.all([
-    tools?.overview?.generated ? loadVideoSummary(seriesId, videoId) : Promise.resolve(null),
-    tools?.aiSummary?.generated ? loadVideoAiSummary(seriesId, videoId) : Promise.resolve(null),
+  const [summaryResult, aiSummaryResult, mindmapResult, knowledgeCardsResult] = await Promise.all([
+    tools?.overview?.generated
+      ? loadVideoSummary(seriesId, videoId)
+        .then((value) => ({ value, error: "" }))
+        .catch((error) => ({ value: null, error: error instanceof Error ? error.message : "逐字稿与概括加载失败" }))
+      : Promise.resolve({ value: null, error: "" }),
+    tools?.aiSummary?.generated
+      ? loadVideoAiSummary(seriesId, videoId)
+        .then((value) => ({ value, error: "" }))
+        .catch((error) => ({ value: null, error: error instanceof Error ? error.message : "AI 概括加载失败" }))
+      : Promise.resolve({ value: null, error: "" }),
     tools?.mindmap?.generated && typeof loadVideoMindmap === "function"
       ? loadVideoMindmap(seriesId, videoId)
         .then((value) => ({ value, error: "" }))
@@ -55,13 +63,30 @@ async function refreshCompletedVideoContent({ seriesId, videoId, dispatch }) {
     videoId,
     library,
     tools,
-    summary,
-    aiSummary,
+    summary: summaryResult.value,
+    summaryError: summaryResult.error,
+    aiSummary: aiSummaryResult.value,
     mindmap: mindmapResult.value,
     mindmapError: mindmapResult.error,
     knowledgeCards: knowledgeCardsResult.value,
     knowledgeCardsError: knowledgeCardsResult.error,
   });
+  if (summaryResult.error) {
+    dispatch({
+      type: "summary_load_failed",
+      seriesId,
+      videoId,
+      message: summaryResult.error,
+    });
+  }
+  if (aiSummaryResult.error) {
+    dispatch({
+      type: "load_failed",
+      seriesId,
+      videoId,
+      message: aiSummaryResult.error,
+    });
+  }
 }
 
 function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch }) {
@@ -107,7 +132,26 @@ function ensureVideoGenerationSubscription({ seriesId, videoId, jobId, dispatch 
       clearGenerationSubscription(taskKey);
     }
     if (snapshot.status === "completed") {
-      refreshCompletedVideoContent({ seriesId, videoId, dispatch }).catch(() => {});
+      refreshCompletedVideoContent({ seriesId, videoId, dispatch }).catch((error) => {
+        dispatch({
+          type: "generation_progress_updated",
+          taskKey,
+          mode: "video",
+          seriesId,
+          videoId,
+          jobId,
+          progress: snapshot.progress,
+          snapshot,
+          subscriptionActive: false,
+          contentRefreshed: false,
+        });
+        dispatch({
+          type: "summary_load_failed",
+          seriesId,
+          videoId,
+          message: error instanceof Error ? error.message : "逐字稿与概括加载失败",
+        });
+      });
     }
     if (snapshot.status === "failed" && snapshot.error) {
       dispatch({ type: "load_failed", seriesId, videoId, message: snapshot.error });
@@ -182,6 +226,8 @@ function useWorkspaceDataEffects(state, dispatch) {
   const selectedVideo = findVideoById(state.library, state.selectedSeriesId, state.selectedVideoId);
   const selectedVideoExists = Boolean(selectedVideo);
   const selectedVideoProcessed = selectedVideo?.processed === true;
+  const selectedVideoHasTranscript = selectedVideo?.hasTranscript === true;
+  const selectedVideoSourceMissing = selectedVideo?.status === "source_missing";
   // Stable keys derived from the library facts each effect actually reads. Effects
   // must rerun when those facts change, not on every unrelated library replacement
   // (download status, progress updates, list refreshes, ...).
@@ -635,6 +681,48 @@ function useWorkspaceDataEffects(state, dispatch) {
     activeSelectedVideoKnowledgeCardsJobId,
   ]);
 
+  const selectedSeriesTask = state.selectedSeriesId
+    ? state.generationTasksByKey?.[buildSeriesGenerationTaskKey(state.selectedSeriesId)] ?? null
+    : null;
+  const selectedVideoTask = state.selectedSeriesId && state.selectedVideoId
+    ? state.generationTasksByKey?.[buildVideoGenerationTaskKey(state.selectedSeriesId, state.selectedVideoId)] ?? null
+    : null;
+  const hasActiveSeriesBatchForSelectedSeries = Boolean(
+    state.selectedSeriesId && (
+      state.generatingSeriesId === state.selectedSeriesId
+      || (
+        state.seriesGenerationQueue?.seriesId === state.selectedSeriesId
+        && isGenerationSnapshotActive({ status: state.seriesGenerationQueue?.status })
+      )
+      || isGenerationSnapshotActive(selectedSeriesTask?.snapshot)
+      || state.workspaceActiveJobs?.some(
+        (job) =>
+          job.resource?.type === "series"
+          && job.resource?.id === state.selectedSeriesId
+          && job.operation !== "generate_series_mindmap",
+      )
+    ),
+  );
+  const hasPendingVideoJobContext = Boolean(
+    activeSelectedVideoJobId
+    || (isGenerationSnapshotActive(selectedVideoTask?.snapshot) && !selectedVideoTask?.jobId)
+    || (
+      state.selectedSeriesId
+      && state.selectedVideoId
+      && !selectedVideoTask?.jobId
+      && (
+        state.generatingVideoKey === `${state.selectedSeriesId}/${state.selectedVideoId}`
+        || state.generatingVideoKey === buildVideoGenerationTaskKey(state.selectedSeriesId, state.selectedVideoId)
+      )
+    ),
+  );
+  const waitForSelectedVideoJob = Boolean(
+    !selectedVideoProcessed
+    && !selectedVideoHasTranscript
+    && !selectedVideoSourceMissing
+    && (hasActiveSeriesBatchForSelectedSeries || hasPendingVideoJobContext),
+  );
+
   useEffect(() => {
     if (!state.backendReady) {
       return;
@@ -643,9 +731,10 @@ function useWorkspaceDataEffects(state, dispatch) {
       let cancelled = false;
       let retryId = null;
       const { selectedSeriesId: seriesId, selectedVideoId: videoId } = state;
-      // Right after an import the series batch has not created this video's job yet. An unprocessed
-      // video with no job is checked again for a minute, so its progress shows once the job exists.
-      const waitForJob = !selectedVideoProcessed;
+      // Right after an import or batch start, the series batch may not have created this video's job yet.
+      // Only poll for a job when the video is unprocessed (and not transcript-only or source_missing)
+      // AND there is an active series batch or known active job context.
+      const waitForJob = waitForSelectedVideoJob;
       const check = (attempt) => loadVideoGenerationStatus(seriesId, videoId)
         .then(({ snapshot, jobId }) => {
           if (cancelled) {
@@ -710,6 +799,7 @@ function useWorkspaceDataEffects(state, dispatch) {
     activeSelectedVideoJobId,
     selectedVideoExists,
     selectedVideoProcessed,
+    waitForSelectedVideoJob,
   ]);
 
   useEffect(() => {
@@ -891,10 +981,10 @@ function useWorkspaceDataEffects(state, dispatch) {
       .catch((error) => {
         if (!cancelled) {
           dispatch({
-            type: "load_failed",
+            type: "summary_load_failed",
             seriesId,
             videoId,
-            message: error instanceof Error ? error.message : "加载失败",
+            message: error instanceof Error ? error.message : "逐字稿与概括加载失败",
           });
         }
       });
@@ -902,7 +992,7 @@ function useWorkspaceDataEffects(state, dispatch) {
     return () => {
       cancelled = true;
     };
-  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.overview.generated, completedContentJobs]);
+  }, [dispatch, selectedVideoExists, selectedVideoProcessed, state.selectedSeriesId, state.selectedVideoId, state.selectedContextType, state.tools?.overview.generated, completedContentJobs, state.summaryReloadNonce]);
 
   useEffect(() => {
     if (

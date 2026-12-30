@@ -25,7 +25,7 @@ function buildRawWorkspaceToolExportActions({ activeSeries, notes, summary, seri
   if (toolId === "overview") {
     const overviewGenerated = tools?.overview?.generated === true;
     const screenshotsGenerated = Array.isArray(summary?.chapters) && summary.chapters.some((chapter) => chapter.image_url);
-    const hasTranscript = selectedVideo.hasTranscript === true;
+    const hasTranscript = selectedVideo.hasTranscript === true || tools?.hasTranscript === true;
     const needsSummary = hasTranscript ? "只获取了字幕，生成 AI 概括后才能导出" : "AI 概括生成后才能导出";
     return [
       { href: videoExportUrl(activeSeries.id, selectedVideo.id, "summary"), enabled: overviewGenerated, label: "概括导出", disabledReason: needsSummary },
@@ -83,8 +83,9 @@ function buildMindmapExportActions(baseUrl, enabled) {
 function buildSeriesExportActions(activeSeries, seriesExportAvailability = null) {
   if (!activeSeries) return [];
   const kinds = seriesExportAvailability?.kinds ?? null;
-  const hasProcessedVideo = Array.isArray(activeSeries.videos)
-    && activeSeries.videos.some((video) => video?.processed === true);
+  const videos = Array.isArray(activeSeries.videos) ? activeSeries.videos : [];
+  const hasProcessedVideo = videos.some((video) => video?.processed === true);
+  const hasTranscriptVideo = videos.some((video) => video?.processed === true || video?.hasTranscript === true);
   const availabilityLoading = seriesExportAvailability?.status === "loading";
   const resolveEnabled = (kind) => {
     if (kinds && typeof kinds[kind]?.available === "number") {
@@ -92,6 +93,9 @@ function buildSeriesExportActions(activeSeries, seriesExportAvailability = null)
     }
     if (availabilityLoading) {
       return false;
+    }
+    if (kind === "srt") {
+      return hasTranscriptVideo;
     }
     return hasProcessedVideo;
   };
@@ -113,6 +117,12 @@ function buildSeriesExportActions(activeSeries, seriesExportAvailability = null)
       enabled: resolveEnabled("mindmaps"),
       label: "导图导出",
       disabledReason: availabilityLoading ? "正在检查可导出内容..." : "当前系列暂无可导出的思维导图",
+    },
+    {
+      href: seriesExportUrl(activeSeries.id, "srt"),
+      enabled: resolveEnabled("srt"),
+      label: "SRT 字幕导出",
+      disabledReason: availabilityLoading ? "正在检查可导出内容..." : "当前系列暂无可导出的 SRT 字幕",
     },
   ];
 }
