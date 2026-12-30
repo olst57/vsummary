@@ -359,9 +359,14 @@ class GenerateVideoSummary:
 
             transcript = await asyncio.to_thread(stage_cache.load_transcript, "whisper", identity=transcriber_identity)
             if transcript is not None:
-                if progress_reporter is not None:
-                    progress_reporter.update("load_transcript", 75.0, "正在使用缓存的转写，无需重新识别讲话")
-            else:
+                try:
+                    _require_speech(transcript, video.duration_seconds)
+                except UserVisibleError:
+                    transcript = None
+                else:
+                    if progress_reporter is not None:
+                        progress_reporter.update("load_transcript", 75.0, "正在使用缓存的转写，无需重新识别讲话")
+            if transcript is None:
                 if progress_reporter is not None:
                     progress_reporter.update("extract_audio", 15.0, "正在读取视频中的声音")
                 try:
@@ -388,6 +393,7 @@ class GenerateVideoSummary:
                         else lambda ratio: _handle_transcribe_progress(progress_reporter, ratio),
                     )
                     _raise_if_cancelled(progress_reporter, cancellation)
+                    _require_speech(transcript, video.duration_seconds)
                     await asyncio.to_thread(
                         stage_cache.store_transcript,
                         "whisper",

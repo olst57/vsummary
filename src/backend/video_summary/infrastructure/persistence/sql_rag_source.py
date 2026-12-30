@@ -27,11 +27,32 @@ class SqlRagSourceRepository:
             if version is None:
                 return 0
             documents = _video_documents(session, video_id)
-            parameters = {"video": video_id, "kinds": tuple(documents)}
-            session.execute(text("""DELETE c FROM rag_chunks c JOIN rag_documents d ON d.id=c.document_id
-                WHERE d.video_id=:video AND d.source_type NOT IN :kinds""").bindparams(bindparam("kinds", expanding=True)), parameters)
-            session.execute(text("DELETE FROM rag_documents WHERE video_id=:video AND source_type NOT IN :kinds")
-                .bindparams(bindparam("kinds", expanding=True)), parameters)
+            if documents:
+                parameters = {"video": video_id, "kinds": tuple(documents)}
+                session.execute(
+                    text(
+                        """DELETE FROM rag_chunks
+                        WHERE document_id IN (
+                            SELECT id FROM rag_documents
+                            WHERE video_id=:video AND source_type NOT IN :kinds
+                        )"""
+                    ).bindparams(bindparam("kinds", expanding=True)),
+                    parameters,
+                )
+                session.execute(
+                    text("DELETE FROM rag_documents WHERE video_id=:video AND source_type NOT IN :kinds")
+                    .bindparams(bindparam("kinds", expanding=True)),
+                    parameters,
+                )
+            else:
+                session.execute(
+                    text(
+                        """DELETE FROM rag_chunks
+                        WHERE document_id IN (SELECT id FROM rag_documents WHERE video_id=:video)"""
+                    ),
+                    {"video": video_id},
+                )
+                session.execute(text("DELETE FROM rag_documents WHERE video_id=:video"), {"video": video_id})
             for source_type, chunks in documents.items():
                 existing = session.execute(text("SELECT id,content_hash,source_content_version FROM rag_documents WHERE video_id=:video AND source_type=:kind FOR UPDATE"), {"video": video_id, "kind": source_type}).mappings().first()
                 content_hash = _hash(json.dumps(chunks, ensure_ascii=False, sort_keys=True))
