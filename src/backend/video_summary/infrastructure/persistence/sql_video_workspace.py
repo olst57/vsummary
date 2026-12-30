@@ -76,6 +76,11 @@ from backend.video_summary.infrastructure.persistence.sql_video_workspace_helper
 LOGGER = logging.getLogger(__name__)
 
 _BROWSER_PREVIEW_KIND = "browser_preview"
+_MANUAL_TRANSCRIPT_SOURCE_TYPES = ("manual", "manual_srt", "manual_edited")
+
+
+def is_manual_transcript(source_type: str | None, raw_srt_artifact_id: str | None) -> bool:
+    return source_type in _MANUAL_TRANSCRIPT_SOURCE_TYPES or raw_srt_artifact_id is not None
 
 
 class SqlVideoWorkspace:
@@ -253,7 +258,8 @@ class SqlVideoWorkspace:
         with self._sessions.begin() as session:
             session.execute(text("""UPDATE videos v JOIN series s ON s.id=v.series_id
                 JOIN media_objects m ON m.video_id=v.id SET v.duration_ms=:duration
-                WHERE s.workspace_id=:workspace AND m.sha256=:sha AND m.state='ready'"""),
+                WHERE s.workspace_id=:workspace AND m.sha256=:sha AND m.state='ready'
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
                 {'duration': round(duration_seconds*1000), 'workspace': self._workspace_id, 'sha': sha256})
 
     def get_video_source(self, series_id: str, video_id: str) -> VideoSourceDTO | None:
@@ -324,7 +330,8 @@ class SqlVideoWorkspace:
         with self._sessions() as session:
             row = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace AND a.blob_key LIKE :suffix ESCAPE '!'
+                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND a.blob_key LIKE :suffix ESCAPE '!'
                 ORDER BY a.created_at DESC LIMIT 1"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id, "suffix": f"%/{escaped_filename}"}).mappings().first()
         if row is None:
             return None
@@ -341,7 +348,8 @@ class SqlVideoWorkspace:
         with self._sessions() as session:
             rows = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace ORDER BY a.blob_key"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id}).mappings().all()
+                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL ORDER BY a.blob_key"""), {"video": video_id, "kind": kind, "workspace": self._workspace_id}).mappings().all()
         return [self._blobs.materialize(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]), task_dir=self._cache_root / "artifacts" / video_id / kind, filename=Path(row["blob_key"]).name) for row in rows]
 
     def save_generated_artifact(self, *, video_id: str, kind: str, source_path: Path, media_type: str, content_version: int | None = None, session=None) -> str:
@@ -449,7 +457,8 @@ class SqlVideoWorkspace:
             keep = {marker.filename for content in contents for marker in parse_note_image_markers(content)}
             records = session.execute(text("""SELECT a.id,a.kind,a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND s.workspace_id=:workspace AND a.kind IN ('screenshot','note_frame')"""),
+                WHERE a.video_id=:video AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL
+                AND a.kind IN ('screenshot','note_frame')"""),
                 {"video": video_id, "workspace": self._workspace_id}).mappings()
             rows = [row for row in records if row["kind"] != "note_frame" or Path(row["blob_key"]).name not in keep]
             if rows:
@@ -460,7 +469,7 @@ class SqlVideoWorkspace:
     def get_video_summary(self, series_id: str, video_id: str) -> VideoSummaryDTO | None:
         with self._sessions() as session:
             row = session.execute(text("""SELECT su.title, su.payload,v.content_version FROM summaries su JOIN videos v ON v.id=su.video_id
-                JOIN series s ON s.id=v.series_id WHERE su.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+                JOIN series s ON s.id=v.series_id WHERE su.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
             segments = session.execute(
                 text("SELECT start_ms,end_ms,text FROM transcript_segments WHERE video_id=:video ORDER BY ordinal"),
                 {"video": video_id},
@@ -490,12 +499,25 @@ class SqlVideoWorkspace:
     def get_video_transcript(self, series_id: str, video_id: str) -> VideoTranscriptDTO | None:
         with self._sessions() as session:
             header = session.execute(text("""SELECT v.title,v.content_version,t.duration_ms FROM transcripts t JOIN videos v ON v.id=t.video_id
-                JOIN series s ON s.id=v.series_id WHERE t.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+                JOIN series s ON s.id=v.series_id WHERE t.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
             if header is None:
                 return None
             segments = session.execute(text("SELECT start_ms,end_ms,text FROM transcript_segments WHERE video_id=:video ORDER BY ordinal"), {"video": video_id}).mappings().all()
         observe_video_version(video_id, header["content_version"])
         return VideoTranscriptDTO(series_id=series_id, video_id=video_id, title=header["title"], duration_seconds=(header["duration_ms"] / 1000 if header["duration_ms"] is not None else None), segments=[TranscriptSegmentDTO(start_seconds=row["start_ms"] / 1000, end_seconds=row["end_ms"] / 1000, text=row["text"]) for row in segments])
+
+    def has_manual_transcript(self, series_id: str, video_id: str) -> bool:
+        with self._sessions() as session:
+            row = session.execute(
+                text("""SELECT t.source_type, t.raw_srt_artifact_id FROM transcripts t
+                    JOIN videos v ON v.id=t.video_id JOIN series s ON s.id=v.series_id
+                    WHERE t.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
+                {"video": video_id, "series": series_id, "workspace": self._workspace_id},
+            ).mappings().first()
+        if row is None:
+            return False
+        return is_manual_transcript(row["source_type"], row["raw_srt_artifact_id"])
 
     def get_video_chapter_cards(self, series_id: str, video_id: str) -> VideoChapterCardsDTO | None:
         summary = self.get_video_summary(series_id, video_id)
@@ -510,7 +532,8 @@ class SqlVideoWorkspace:
     def get_video_ai_summary(self, series_id: str, video_id: str) -> VideoAiSummaryDTO | None:
         with self._sessions() as session:
             row = session.execute(text("""SELECT a.title,a.content,a.citations,a.template,a.created_at,a.updated_at FROM ai_summaries a JOIN videos v ON v.id=a.video_id
-                JOIN series s ON s.id=v.series_id WHERE a.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND a.status='ready'"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+                JOIN series s ON s.id=v.series_id WHERE a.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND a.status='ready'"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
         if row is None:
             return None
         citations = _json_list_of_objects(row["citations"])
@@ -566,6 +589,7 @@ class SqlVideoWorkspace:
                         SELECT 1 FROM videos v
                         JOIN series s ON s.id=v.series_id
                         WHERE v.id=ai_summaries.video_id AND v.series_id=:series AND s.workspace_id=:workspace
+                          AND v.deleted_at IS NULL AND s.deleted_at IS NULL
                       )"""
                 ),
                 {
@@ -631,7 +655,7 @@ class SqlVideoWorkspace:
             if video_id is not None:
                 row = session.execute(text("""SELECT p.id,p.payload FROM study_plans p JOIN videos v ON v.id=p.video_id
                     JOIN series s ON s.id=v.series_id WHERE p.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace
-                    AND v.deleted_at IS NULL FOR UPDATE"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+                    AND v.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
             else:
                 row = session.execute(text("""SELECT p.id,p.payload FROM study_plans p JOIN series s ON s.id=p.series_id
                     WHERE p.series_id=:series AND s.workspace_id=:workspace AND s.deleted_at IS NULL FOR UPDATE"""),
@@ -656,7 +680,7 @@ class SqlVideoWorkspace:
     def get_video_study_plan(self, series_id: str, video_id: str) -> dict[str, Any] | None:
         with self._sessions() as session:
             row = session.execute(text("""SELECT p.payload FROM study_plans p JOIN videos v ON v.id=p.video_id
-                JOIN series s ON s.id=v.series_id WHERE p.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+                JOIN series s ON s.id=v.series_id WHERE p.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
         return None if row is None else _json_object(row["payload"])
 
     def get_series_study_plan(self, series_id: str) -> dict[str, Any] | None:
@@ -740,7 +764,7 @@ class SqlVideoWorkspace:
         with self._sessions() as session:
             row = session.execute(text("""SELECT c.title,c.payload,c.updated_at FROM courseware_decks c
                 JOIN videos v ON v.id=c.video_id JOIN series s ON s.id=v.series_id
-                WHERE c.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""),
+                WHERE c.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
         if row is None:
             return None
@@ -850,7 +874,7 @@ class SqlVideoWorkspace:
         with self._sessions() as session:
             external_source_id = session.execute(
                 text("""SELECT v.external_source_id FROM videos v JOIN series s ON s.id=v.series_id
-                    WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""),
+                    WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id},
             ).scalar()
         if not isinstance(external_source_id, str) or not external_source_id:
@@ -974,7 +998,7 @@ class SqlVideoWorkspace:
                 raw = session.execute(
                     text("""SELECT e.source_path FROM external_media_references e
                         JOIN videos v ON v.id=e.video_id JOIN series s ON s.id=v.series_id
-                        WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""),
+                        WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
                     {"video": video_id, "series": series_id, "workspace": self._workspace_id},
                 ).scalar()
                 if raw:
@@ -982,7 +1006,7 @@ class SqlVideoWorkspace:
             raw_any = session.execute(
                 text("""SELECT e.source_path FROM external_media_references e
                     JOIN videos v ON v.id=e.video_id JOIN series s ON s.id=v.series_id
-                    WHERE v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL
+                    WHERE v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL
                     ORDER BY v.created_at LIMIT 1"""),
                 {"series": series_id, "workspace": self._workspace_id},
             ).scalar()
@@ -1050,13 +1074,13 @@ class SqlVideoWorkspace:
         with self._sessions() as session:
             resolved_video = session.execute(
                 text("""SELECT v.id,s.storage_mode FROM videos v JOIN series s ON s.id=v.series_id
-                    WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""),
+                    WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id},
             ).mappings().first()
             if resolved_video is None:
                 resolved_video = session.execute(
                 text("""SELECT v.id,s.storage_mode FROM videos v JOIN series s ON s.id=v.series_id
-                    WHERE v.external_source_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""),
+                    WHERE v.external_source_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""),
                 {"video": video_id, "series": series_id, "workspace": self._workspace_id},
                 ).mappings().first()
         if resolved_video is None:
@@ -1097,10 +1121,13 @@ class SqlVideoWorkspace:
         with self._sessions() as session:
             row = session.execute(
                 text("""SELECT
+                    v.content_version,
                     EXISTS(SELECT 1 FROM media_objects m WHERE m.video_id=v.id AND m.state='ready')
                         OR EXISTS(SELECT 1 FROM external_media_references e WHERE e.video_id=v.id) AS has_source,
                     EXISTS(SELECT 1 FROM summaries su WHERE su.video_id=v.id) AS has_summary,
                     EXISTS(SELECT 1 FROM transcripts t WHERE t.video_id=v.id) AS has_transcript,
+                    EXISTS(SELECT 1 FROM transcripts t JOIN transcript_segments ts ON ts.video_id=t.video_id
+                        WHERE t.video_id=v.id AND ts.end_ms > ts.start_ms AND TRIM(ts.text) <> '') AS has_exportable_subtitles,
                     EXISTS(SELECT 1 FROM knowledge_cards kc WHERE kc.video_id=v.id) AS has_cards,
                     EXISTS(SELECT 1 FROM jobs j WHERE j.workspace_id=:workspace AND j.resource_id=v.id
                         AND j.operation='generate_video_knowledge_cards' AND j.status IN ('queued','running','retrying')) AS knowledge_cards_running,
@@ -1123,6 +1150,10 @@ class SqlVideoWorkspace:
         has_media = self._media_preview_enabled and has_source
         has_summary = bool(row["has_summary"])
         has_transcript = bool(row["has_transcript"])
+        has_exportable_subtitles = bool(row.get("has_exportable_subtitles"))
+        content_version = int(row.get("content_version") or 0)
+        quoted_series_id = quote(series_id, safe="")
+        quoted_video_id = quote(video_id, safe="")
         has_cards = bool(row["has_cards"])
         knowledge_cards_running = bool(row.get("knowledge_cards_running"))
         has_mindmap = bool(row["has_mindmap"])
@@ -1167,7 +1198,15 @@ class SqlVideoWorkspace:
             knowledge_cards=WorkspaceToolDTO(id="knowledge-cards", title="知识卡片", available=knowledge_cards_available, generated=has_cards, status=knowledge_cards_status),
             mindmap=WorkspaceToolDTO(id="mindmap", title="思维导图", available=has_summary, generated=has_mindmap, status="ready" if has_mindmap else ("available" if has_summary else "blocked")),
             notes=WorkspaceToolDTO(id="notes", title="笔记", available=True, generated=has_notes, status="ready"),
-            preview=WorkspaceToolDTO(id="preview", title="视频预览", available=has_media, generated=has_media, status="ready" if has_media else "unavailable", preview_url=f"/api/videos/{series_id}/{video_id}/preview" if has_media else None, subtitle_url=f"/api/videos/{series_id}/{video_id}/subtitles.vtt" if has_transcript else None),
+            preview=WorkspaceToolDTO(
+                id="preview",
+                title="视频预览",
+                available=has_media,
+                generated=has_media,
+                status="ready" if has_media else "unavailable",
+                preview_url=f"/api/videos/{quoted_series_id}/{quoted_video_id}/preview" if has_media else None,
+                subtitle_url=f"/api/videos/{quoted_series_id}/{quoted_video_id}/subtitles.vtt?v={content_version}" if has_exportable_subtitles else None,
+            ),
             ai_todo="继续生成可用内容。",
             study_plan=WorkspaceToolDTO(id="study-plan", title="学习计划", available=has_summary, generated=has_study_plan, status="ready" if has_study_plan else ("available" if has_summary else "blocked")),
             courseware=WorkspaceToolDTO(id="courseware", title="视频课件", available=courseware_available, generated=has_courseware, status=courseware_status),
@@ -1293,7 +1332,7 @@ class SqlVideoWorkspace:
                 return False
             active_job = session.execute(text("""SELECT id FROM jobs
                 WHERE workspace_id=:workspace AND resource_id IN (:video,:series)
-                AND status IN ('queued','retrying','running','cancelling') LIMIT 1"""), {"workspace": self._workspace_id, "video": video_id, "series": series_id}).scalar()
+                AND status IN ('queued','retrying','running','cancelling','waiting_children') LIMIT 1"""), {"workspace": self._workspace_id, "video": video_id, "series": series_id}).scalar()
             if active_job is not None:
                 raise ActiveJobConflictError(f"视频 '{series_id}/{video_id}' 有活跃任务，不能删除。")
             rows = session.execute(text("""SELECT m.blob_key,m.sha256,m.byte_size,m.media_type FROM media_objects m
@@ -1318,7 +1357,7 @@ class SqlVideoWorkspace:
             if owned_series is None:
                 return False
             active_job = session.execute(text("""SELECT j.id FROM jobs j
-                WHERE j.workspace_id=:workspace AND j.status IN ('queued','retrying','running','cancelling')
+                WHERE j.workspace_id=:workspace AND j.status IN ('queued','retrying','running','cancelling','waiting_children')
                 AND (j.resource_id=:series OR j.resource_id IN (SELECT id FROM videos WHERE series_id=:series))
                 LIMIT 1"""), {"workspace": self._workspace_id, "series": series_id}).scalar()
             if active_job is not None:
@@ -1519,6 +1558,7 @@ class SqlVideoWorkspace:
             row = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
                 WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL
                 ORDER BY a.created_at DESC LIMIT 1"""), {"video": video_id, "kind": _BROWSER_PREVIEW_KIND, "workspace": self._workspace_id}).mappings().first()
         if row is None:
             return None
@@ -1535,7 +1575,8 @@ class SqlVideoWorkspace:
             require_execution_lease(session, self._workspace_id)
             rows = session.execute(text("""SELECT a.blob_key,a.sha256,a.byte_size,a.media_type FROM artifacts a
                 JOIN videos v ON v.id=a.video_id JOIN series s ON s.id=v.series_id
-                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace"""), {"video": video_id, "kind": _BROWSER_PREVIEW_KIND, "workspace": self._workspace_id}).mappings().all()
+                WHERE a.video_id=:video AND a.kind=:kind AND s.workspace_id=:workspace
+                AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "kind": _BROWSER_PREVIEW_KIND, "workspace": self._workspace_id}).mappings().all()
             session.execute(text("DELETE FROM artifacts WHERE video_id=:video AND kind=:kind"), {"video": video_id, "kind": _BROWSER_PREVIEW_KIND})
         for row in rows:
             self._blobs.delete(BlobReference(row["blob_key"], row["sha256"], row["byte_size"], row["media_type"]))
@@ -1694,27 +1735,75 @@ class SqlVideoWorkspace:
         self._refresh_rag(series_id, video_id)
 
     def update_video_summary(self, series_id: str, video_id: str, *, markdown: str) -> VideoSummaryDTO | None:
-        current = self._current_payload(series_id, video_id)
-        if current is None or current["summary"] is None:
+        loaded = self._current_payload_with_version(series_id, video_id)
+        if loaded is None:
+            return None
+        current, expected_content_version = loaded
+        if current["summary"] is None:
             return None
         parsed = parse_markdown(markdown)
         current["summary"] = {"title": str(parsed.get("title") or current["summary"]["title"]), "markdown": markdown.strip() + "\n", "payload": parsed, "chapters": _chapters_from_summary(parsed)}
-        return self._publish_manual_content(series_id, video_id, current, "summary_edit")
+        return self._publish_manual_content(
+            series_id,
+            video_id,
+            current,
+            "summary_edit",
+            expected_content_version=expected_content_version,
+        )
 
     def update_video_transcript(self, series_id: str, video_id: str, *, markdown: str) -> VideoTranscriptDTO | None:
-        current = self._current_payload(series_id, video_id)
-        if current is None:
+        loaded = self._current_payload_with_version(series_id, video_id)
+        if loaded is None:
             return None
-        current["transcript"]["segments"] = [{"start_ms": round(float(item["start_seconds"]) * 1000), "end_ms": round(float(item["end_seconds"]) * 1000), "text": str(item["text"]).strip()} for item in parse_transcript_markdown(markdown)]
-        self._publish_manual_content(series_id, video_id, current, "transcript_edit")
+        current, expected_content_version = loaded
+        segments = [
+            {
+                "start_ms": round(float(item["start_seconds"]) * 1000),
+                "end_ms": round(float(item["end_seconds"]) * 1000),
+                "text": str(item["text"]).strip(),
+            }
+            for item in parse_transcript_markdown(markdown)
+        ]
+        current["transcript"]["segments"] = segments
+        current["transcript"]["source_type"] = "manual_edited"
+        if segments:
+            current["transcript"]["duration_ms"] = max(seg["end_ms"] for seg in segments)
+        self._publish_manual_content(
+            series_id,
+            video_id,
+            current,
+            "transcript_edit",
+            expected_content_version=expected_content_version,
+        )
         return self.get_video_transcript(series_id, video_id)
 
-    def _publish_manual_content(self, series_id: str, video_id: str, payload: dict[str, Any], operation: str) -> VideoSummaryDTO | None:
+    def _publish_manual_content(
+        self,
+        series_id: str,
+        video_id: str,
+        payload: dict[str, Any],
+        operation: str,
+        *,
+        expected_content_version: int | None = None,
+    ) -> VideoSummaryDTO | None:
         workspace_id = self._workspace_id
-        job = self._control.submit_job(workspace_id=workspace_id, resource_type="video", resource_id=video_id, operation=operation, request_payload={"video_id": video_id}, active_key=f"video:{video_id}:{operation}")
+        is_light_edit = operation in {"transcript_edit", "summary_edit"}
+        active_key = None if is_light_edit else f"video:{video_id}:content_write"
+        job = self._control.submit_job(
+            workspace_id=workspace_id,
+            resource_type="video",
+            resource_id=video_id,
+            operation=operation,
+            request_payload={"video_id": video_id},
+            active_key=active_key,
+        )
         try:
             self._content.stage(job_id=job.id, video_id=video_id, payload=payload)
-            self._content.publish(job_id=job.id)
+            self._content.publish(
+                job_id=job.id,
+                invalidate_derived=not is_light_edit,
+                expected_content_version=expected_content_version,
+            )
         except Exception as error:
             with self._sessions.begin() as session:
                 session.execute(
@@ -1755,13 +1844,13 @@ class SqlVideoWorkspace:
         observe_video_version(video_id, published.content_version, published=True)
         self.clear_generated_artifacts(video_id)
 
-    def _current_payload(self, series_id: str, video_id: str) -> dict[str, Any] | None:
+    def _current_payload_with_version(self, series_id: str, video_id: str) -> tuple[dict[str, Any], int] | None:
         with self._sessions() as session:
-            source = session.execute(text("""SELECT 1 FROM videos v JOIN series s ON s.id=v.series_id
-                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
-            transcript = session.execute(text("SELECT language,source_type,duration_ms FROM transcripts WHERE video_id=:video"), {"video": video_id}).mappings().first()
+            content_version = session.execute(text("""SELECT v.content_version FROM videos v JOIN series s ON s.id=v.series_id
+                WHERE v.id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).scalar()
+            transcript = session.execute(text("SELECT language,source_type,duration_ms,raw_srt_artifact_id FROM transcripts WHERE video_id=:video"), {"video": video_id}).mappings().first()
             summary = session.execute(text("SELECT title,markdown,payload,content_format_version FROM summaries WHERE video_id=:video"), {"video": video_id}).mappings().first()
-            if source is None or transcript is None:
+            if content_version is None or transcript is None:
                 return None
             segments = session.execute(text("SELECT start_ms,end_ms,text FROM transcript_segments WHERE video_id=:video ORDER BY ordinal"), {"video": video_id}).mappings().all()
         summary_content = None
@@ -1769,7 +1858,14 @@ class SqlVideoWorkspace:
             payload = _json_object(summary["payload"])
             summary_content = {"title": summary["title"], "markdown": summary["markdown"], "payload": payload,
                 "content_format_version": summary["content_format_version"], "chapters": _chapters_from_summary(payload)}
-        return {"transcript": {**dict(transcript), "segments": [dict(row) for row in segments]}, "summary": summary_content}
+        return (
+            {"transcript": {**dict(transcript), "segments": [dict(row) for row in segments]}, "summary": summary_content},
+            int(content_version),
+        )
+
+    def _current_payload(self, series_id: str, video_id: str) -> dict[str, Any] | None:
+        loaded = self._current_payload_with_version(series_id, video_id)
+        return None if loaded is None else loaded[0]
 
     def _refresh_rag(self, series_id: str, video_id: str) -> None:
         self._rag_source.refresh_video(workspace_id=self._workspace_id, series_id=series_id, video_id=video_id)
@@ -1777,7 +1873,7 @@ class SqlVideoWorkspace:
     def get_video_mindmap(self, series_id: str, video_id: str) -> VideoMindmapDTO | None:
         with self._sessions() as session:
             row = session.execute(text("""SELECT v.title,m.payload FROM mindmaps m JOIN videos v ON v.id=m.video_id
-                JOIN series s ON s.id=v.series_id WHERE m.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
+                JOIN series s ON s.id=v.series_id WHERE m.video_id=:video AND v.series_id=:series AND s.workspace_id=:workspace AND v.deleted_at IS NULL AND s.deleted_at IS NULL"""), {"video": video_id, "series": series_id, "workspace": self._workspace_id}).mappings().first()
         return None if row is None else VideoMindmapDTO(series_id=series_id, video_id=video_id, title=row["title"], mindmap=_json_object(row["payload"]))
 
     def get_series_mindmap(self, series_id: str) -> VideoMindmapDTO | None:

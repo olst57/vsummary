@@ -74,6 +74,8 @@ async def process_agent_series(
         raise HTTPException(status_code=422, detail=str(error)) from error
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except ControlPlaneConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     return {
         "series_id": series_id,
         "scope": "videos",
@@ -162,7 +164,7 @@ def _submit_agent_video_job(
                 "transcript_enhancement_enabled": transcript_enhancement_enabled,
                 "processing_mode": processing_mode,
             },
-            active_key=f"video:{video_id}:process_agent_video",
+            active_key=f"video:{video_id}:content_write",
             idempotency_scope_id=None,
             idempotency_key=None,
         )

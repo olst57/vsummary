@@ -14,6 +14,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.video_summary.infrastructure.persistence.control_plane_repository import (
+    ControlPlaneConflictError,
     SqlControlPlaneRepository,
     SubmittedJob,
 )
@@ -86,6 +87,8 @@ class IndexRefreshPlan:
 
 # Series operations that read every video's summary once, rather than processing videos one by one.
 SERIES_WIDE_OPERATIONS = frozenset({"generate_series_mindmap", "generate_series_digest", "generate_series_study_plan"})
+_VIDEO_CONTENT_WRITE_OPERATIONS = ("generate_summary", "generate_transcript", "process_agent_video")
+_ACTIVE_JOB_STATUSES = ("queued", "retrying", "running", "cancelling", "waiting_children")
 
 
 class SqlJobRepository:
@@ -147,9 +150,27 @@ class SqlJobRepository:
                     existing = self._control._find_idempotent_job(session, scope_id=idempotency_scope_id, key=idempotency_key, request_hash=_request_hash(payload))
                     if existing is not None:
                         return existing
-            active = self.active_for_resource(workspace_id=workspace_id, resource_id=resource_id, operation=operation)
-            if active is not None:
-                return SubmittedJob(id=active.id, created=False, status=active.status)
+            allow_active_reuse = (
+                payload.get("manual_transcript") is None
+                and payload.get("use_saved_manual_transcript", True) is not False
+            )
+            if allow_active_reuse:
+                active = self.active_for_resource(workspace_id=workspace_id, resource_id=resource_id, operation=operation)
+                if active is not None:
+                    return SubmittedJob(id=active.id, created=False, status=active.status)
+                if resource_type == "video" and operation in _VIDEO_CONTENT_WRITE_OPERATIONS:
+                    if any(
+                        self.active_for_resource(workspace_id=workspace_id, resource_id=resource_id, operation=other_op) is not None
+                        for other_op in _VIDEO_CONTENT_WRITE_OPERATIONS
+                        if other_op != operation
+                    ):
+                        raise ControlPlaneConflictError("An active content-write job already exists for this video.")
+            elif resource_type == "video" and operation in _VIDEO_CONTENT_WRITE_OPERATIONS:
+                if any(
+                    self.active_for_resource(workspace_id=workspace_id, resource_id=resource_id, operation=write_op) is not None
+                    for write_op in _VIDEO_CONTENT_WRITE_OPERATIONS
+                ):
+                    raise ControlPlaneConflictError("An active content-write job already exists for this video.")
             estimate = self.estimate_usage(
                 context,
                 resource_type,
@@ -158,10 +179,9 @@ class SqlJobRepository:
                 processing_mode=payload.get("processing_mode"),
                 video_ids=payload.get('video_ids'),
                 operation=operation,
+                manual_transcript=payload.get("manual_transcript"),
+                use_saved_manual_transcript=bool(payload.get("use_saved_manual_transcript", True)),
             )
-            if payload.get("manual_transcript") is not None:
-                from dataclasses import replace
-                estimate = replace(estimate, transcript_available=True)
             payload["_usage_estimate"] = asdict(estimate)
             if self._quota_guard is not None and parent_job_id is None:
                 if reservation is None:
@@ -426,7 +446,19 @@ class SqlJobRepository:
         WORKSPACE_EVENTS.notify(snapshot.workspace_id)
         return snapshot
 
-    def estimate_usage(self, context, resource_type, resource_id, operation_id, *, processing_mode=None, video_ids=None, operation=None):
+    def estimate_usage(
+        self,
+        context,
+        resource_type,
+        resource_id,
+        operation_id,
+        *,
+        processing_mode=None,
+        video_ids=None,
+        operation=None,
+        manual_transcript=None,
+        use_saved_manual_transcript: bool = True,
+    ):
         if processing_mode not in {None, "summary", "transcript"}:
             raise ValueError("Unsupported processing mode.")
         with self._session_factory() as session:
@@ -435,9 +467,14 @@ class SqlJobRepository:
                 Video.duration_ms,
                 Video.content_version,
                 VideoContentState.transcript_version,
+                VideoContentState.summary_version,
             ).join(Series, Video.series_id == Series.id).outerjoin(
                 VideoContentState, VideoContentState.video_id == Video.id,
-            ).where(Series.workspace_id == context.workspace_id, Video.deleted_at.is_(None))
+            ).where(
+                Series.workspace_id == context.workspace_id,
+                Series.deleted_at.is_(None),
+                Video.deleted_at.is_(None),
+            )
             if resource_type == "video":
                 rows = session.execute(query.where(Video.id == resource_id)).all()
             elif resource_type == "series":
@@ -446,9 +483,14 @@ class SqlJobRepository:
                     query=query.where(Video.id.in_(video_ids))
                 pending = (
                     (VideoContentState.transcript_version.is_(None))
+                    | (VideoContentState.transcript_version == 0)
                     | (VideoContentState.transcript_version < Video.content_version)
                     if processing_mode == "transcript"
-                    else Video.content_version == 0
+                    else (
+                        (Video.content_version == 0)
+                        | (VideoContentState.summary_version.is_(None))
+                        | (VideoContentState.summary_version == 0)
+                    )
                 )
                 rows = session.execute(query.where(Series.id == resource_id,
                     True if operation in SERIES_WIDE_OPERATIONS else pending)).all()
@@ -466,6 +508,12 @@ class SqlJobRepository:
         child_operation = operation if operation not in {None, "generate_series_batch", "process_agent_video"} else (
             "generate_transcript" if processing_mode == "transcript" else "generate_summary")
         include_artifacts = child_operation == "generate_summary" and processing_mode != "transcript"
+        def _transcript_available_for_row(row) -> bool:
+            if manual_transcript is not None:
+                return True
+            if not use_saved_manual_transcript:
+                return False
+            return row.transcript_version is not None and row.transcript_version > 0
         estimates = tuple(
             UsageEstimate(
                 units=1,
@@ -476,7 +524,7 @@ class SqlJobRepository:
                 duration_seconds=(row.duration_ms / 1000 if row.duration_ms is not None else None),
                 input_tokens=incoming,
                 output_tokens=outgoing,
-                transcript_available=row.transcript_version is not None and row.transcript_version > 0,
+                transcript_available=_transcript_available_for_row(row),
                 artifacts=self.estimate_auto_artifacts(f"{operation_id}:{row.id}", profile,
                     row.duration_ms / 1000 if row.duration_ms is not None else None) if include_artifacts else (),
             )
@@ -767,7 +815,7 @@ class SqlJobRepository:
         with self._session_factory() as session:
             job_id = session.scalar(
                 select(Job.id)
-                .where(Job.workspace_id == workspace_id, Job.resource_id == resource_id, Job.operation == operation, Job.status.in_(("queued", "retrying", "running", "cancelling")))
+                .where(Job.workspace_id == workspace_id, Job.resource_id == resource_id, Job.operation == operation, Job.status.in_(_ACTIVE_JOB_STATUSES))
                 .order_by(Job.created_at.desc())
                 .limit(1)
             )

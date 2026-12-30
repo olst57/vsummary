@@ -5,12 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, inspect as sa_inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from backend.core.errors import ActiveJobConflictError
 from backend.core.ids import new_ulid
 from backend.core.workspace_events import WORKSPACE_EVENTS
-from backend.video_summary.infrastructure.persistence.execution_context import require_execution_lease
+from backend.video_summary.infrastructure.persistence.execution_context import (
+    ContentVersionConflictError,
+    require_execution_lease,
+)
 from backend.video_summary.infrastructure.persistence.models import (
     Job,
     JobAttempt,
@@ -28,6 +32,11 @@ from backend.video_summary.infrastructure.persistence.models import (
     Video,
     VideoContentState,
 )
+
+
+_VIDEO_CONTENT_WRITE_OPERATIONS = ("generate_summary", "generate_transcript", "process_agent_video")
+_ACTIVE_JOB_STATUSES = ("queued", "retrying", "running", "cancelling", "waiting_children")
+_SYNC_EDIT_OPERATIONS = frozenset({"transcript_edit", "summary_edit"})
 
 
 class ContentPublishError(RuntimeError):
@@ -82,6 +91,8 @@ class SqlCurrentContentRepository:
         worker_id: str | None = None,
         lease_token: str | None = None,
         finish_job: bool = True,
+        invalidate_derived: bool = True,
+        expected_content_version: int | None = None,
     ) -> PublishedContent:
         with self._session_factory.begin() as session:
             staged = session.scalar(select(JobContentStaging).where(JobContentStaging.job_id == job_id).with_for_update())
@@ -89,7 +100,7 @@ class SqlCurrentContentRepository:
                 raise ContentPublishError("No ready staged content exists for this job.")
             job = session.scalar(select(Job).where(Job.id == job_id).with_for_update())
             video = session.scalar(select(Video).where(Video.id == staged.video_id).with_for_update())
-            if job is None or video is None:
+            if job is None or video is None or video.deleted_at is not None:
                 raise ContentPublishError("Staged content references a missing job or video.")
             if job.resource_id != video.id:
                 raise ContentPublishError("Job resource does not match staged video.")
@@ -97,17 +108,49 @@ class SqlCurrentContentRepository:
             if job.cancel_requested_at is not None:
                 raise ContentPublishError("Cancelled jobs cannot publish content.")
             require_execution_lease(session, job.workspace_id)
+            if expected_content_version is not None and video.content_version != expected_content_version:
+                raise ContentVersionConflictError(
+                    f"Video '{video.id}' content changed concurrently "
+                    f"(expected version {expected_content_version}, actual {video.content_version})."
+                )
+            if job.operation in _SYNC_EDIT_OPERATIONS:
+                active_write_job = session.scalar(
+                    select(Job.id)
+                    .where(
+                        Job.workspace_id == job.workspace_id,
+                        Job.resource_id == video.id,
+                        Job.operation.in_(_VIDEO_CONTENT_WRITE_OPERATIONS),
+                        Job.status.in_(_ACTIVE_JOB_STATUSES),
+                        Job.id != job.id,
+                    )
+                    .limit(1)
+                )
+                if active_write_job is not None:
+                    raise ActiveJobConflictError(
+                        f"视频 '{video.id}' 有正在进行的内容生成任务，无法同时保存手动编辑。"
+                    )
 
             payload = staged.payload
             _validate_payload(payload)
             version = video.content_version + 1
             _replace_current_content(session, video_id=video.id, content_version=version, payload=payload)
-            # Cards and mindmaps depend on transcript/summary content. A newly
-            # published content set invalidates them atomically with the switch.
-            session.execute(delete(KnowledgeCard).where(KnowledgeCard.video_id == video.id))
-            session.execute(delete(KnowledgeCardSet).where(KnowledgeCardSet.video_id == video.id))
-            session.execute(delete(Mindmap).where(Mindmap.video_id == video.id))
-            session.execute(delete(StudyPlan).where(StudyPlan.video_id == video.id))
+            if invalidate_derived:
+                # Full regeneration invalidates all derived artifacts atomically with the switch.
+                session.execute(delete(KnowledgeCard).where(KnowledgeCard.video_id == video.id))
+                session.execute(delete(KnowledgeCardSet).where(KnowledgeCardSet.video_id == video.id))
+                session.execute(delete(Mindmap).where(Mindmap.video_id == video.id))
+                session.execute(delete(StudyPlan).where(StudyPlan.video_id == video.id))
+                inspector = sa_inspect(session.connection())
+                if inspector.has_table("ai_summary_visual_evidence"):
+                    session.execute(
+                        text("DELETE FROM ai_summary_visual_evidence WHERE video_id=:video"),
+                        {"video": video.id},
+                    )
+                if inspector.has_table("ai_summaries"):
+                    session.execute(
+                        text("DELETE FROM ai_summaries WHERE video_id=:video"),
+                        {"video": video.id},
+                    )
             video.content_version = version
             state = session.get(VideoContentState, video.id)
             if state is None:
@@ -125,8 +168,9 @@ class SqlCurrentContentRepository:
                 state.content_version = version
                 state.transcript_version = version
                 state.summary_version = version if payload["summary"] is not None else 0
-                state.cards_version = 0
-                state.mindmap_version = 0
+                if invalidate_derived:
+                    state.cards_version = 0
+                    state.mindmap_version = 0
             job.result_content_version = version
             staged.state = "published"
             if finish_job:

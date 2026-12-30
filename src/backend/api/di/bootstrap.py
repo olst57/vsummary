@@ -612,7 +612,7 @@ def build_workspace_services(
                         "transcript_enhancement_enabled": payload.get("transcript_enhancement_enabled"),
                         "use_saved_manual_transcript": True,
                     },
-                    active_key=f"video:{video.id}:{child_operation}",
+                    active_key=f"video:{video.id}:content_write",
                     idempotency_scope_id=claim.id,
                     idempotency_key=f"{video.id}:{child_operation}",
                     parent_job_id=claim.id,

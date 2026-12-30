@@ -11,7 +11,10 @@ import json
 import logging
 from pathlib import Path
 
+import srt
+
 from backend.api.adapters.job_status import durable_status
+from backend.core.errors import ActiveJobConflictError
 from backend.core.workspace_events import WORKSPACE_EVENTS
 
 from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
@@ -95,6 +98,7 @@ from backend.api.schemas.sse import stream_progress_events
 from backend.bilibili.ytdlp_bilibili import build_video_download_task_id
 from backend.video_summary.infrastructure.video_summary_runtime import AsrModelNotReadyError
 from backend.video_summary.infrastructure.persistence.control_plane_repository import ControlPlaneConflictError
+from backend.video_summary.infrastructure.persistence.execution_context import ContentVersionConflictError
 from backend.video_summary.domain.models import ManualTranscriptInput
 from backend.video_summary.generation.usecases.generate_summary import GenerateCancelledError
 from backend.video_summary.infrastructure.subtitle_transcripts import parse_srt_transcript
@@ -166,6 +170,8 @@ def update_video_summary(
             video_id,
             markdown=request.markdown,
         )
+    except (ControlPlaneConflictError, ContentVersionConflictError, ActiveJobConflictError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     if summary is None:
@@ -218,7 +224,7 @@ def get_video_transcript_markdown(series_id: str, video_id: str, container: Work
             {"start_seconds": segment.start_seconds, "end_seconds": segment.end_seconds, "text": segment.text}
             for segment in transcript.segments
         ],
-    })}
+    }, include_ms=True)}
 
 
 @router.get("/api/videos/{series_id}/{video_id}/subtitles.vtt")
@@ -228,8 +234,14 @@ def get_video_subtitles_webvtt(series_id: str, video_id: str, container: Workspa
     transcript = container.get_video_transcript.run(series_id, video_id)
     if transcript is None or not transcript.segments:
         raise HTTPException(status_code=404, detail=f"subtitles not found for video '{series_id}/{video_id}'")
+    try:
+        content = render_webvtt(transcript.segments)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    if content.strip() == "WEBVTT":
+        raise HTTPException(status_code=404, detail=f"subtitles not found for video '{series_id}/{video_id}'")
     return Response(
-        content=render_webvtt(transcript.segments),
+        content=content,
         media_type="text/vtt; charset=utf-8",
         headers={"Cache-Control": "no-cache"},
     )
@@ -249,6 +261,8 @@ def update_video_transcript(
             video_id,
             markdown=request.markdown,
         )
+    except (ControlPlaneConflictError, ContentVersionConflictError, ActiveJobConflictError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     if transcript is None:
@@ -762,6 +776,7 @@ def _submit_video_generation_job(
     if manual_transcript is not None:
         request_payload["manual_transcript"] = manual_transcript
     workspace_id = container.workspace_id
+    allow_reuse = manual_transcript is None and use_saved_manual_transcript
     try:
         submitted = job_repository.submit(
             workspace_id=workspace_id,
@@ -769,11 +784,13 @@ def _submit_video_generation_job(
             resource_id=video_id,
             operation=operation,
             request_payload=request_payload,
-            active_key=f"video:{video_id}:{operation}",
+            active_key=f"video:{video_id}:content_write",
             idempotency_scope_id=workspace_id if idempotency_key else None,
             idempotency_key=idempotency_key,
         )
     except ControlPlaneConflictError as error:
+        if not allow_reuse:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         active = job_repository.active_for_resource(
             workspace_id=workspace_id,
             resource_id=video_id,
@@ -821,7 +838,7 @@ async def upload_srt_and_generate_video_summary(
         raise HTTPException(status_code=400, detail="SRT 文件必须使用 UTF-8 编码") from error
     try:
         parse_srt_transcript(raw_srt)
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, srt.SRTParseError) as error:
         raise HTTPException(status_code=400, detail=f"SRT 解析失败：{error}") from error
 
     _ensure_source_media_available(_require_video_source(container, series_id, video_id))
@@ -876,7 +893,7 @@ async def cancel_video_summary_generation(
     Returns:
         {"status": "cancelled", "task_id": ...}
     """
-    snapshot = None
+    cancelled = []
     for operation in ("generate_summary", "generate_transcript", "process_agent_video"):
         snapshot = job_repository.request_cancel_for_resource(
             workspace_id=container.workspace_id,
@@ -884,10 +901,11 @@ async def cancel_video_summary_generation(
             operation=operation,
         )
         if snapshot is not None:
-            break
-    if snapshot is None:
+            cancelled.append(snapshot)
+    if not cancelled:
         raise HTTPException(status_code=404, detail="no active generation job found")
-    return {"status": snapshot.status, "job_id": snapshot.id}
+    primary = next((item for item in cancelled if item.status == "cancelling"), cancelled[0])
+    return {"status": primary.status, "job_id": primary.id}
 
 
 @router.post("/api/series/{series_id}/generate")

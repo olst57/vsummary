@@ -168,7 +168,7 @@ class GenerationStatusApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json()["job_id"], "job-1")
         self.assertEqual(repository.calls[0]["operation"], "generate_summary")
-        self.assertEqual(repository.calls[0]["active_key"], "video:video-1:generate_summary")
+        self.assertEqual(repository.calls[0]["active_key"], "video:video-1:content_write")
 
     def test_duplicate_video_generate_returns_the_existing_durable_job(self) -> None:
         container = _build_container()

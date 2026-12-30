@@ -31,7 +31,7 @@ def test_cancel_video_generation_matches_transcript_and_agent_operations() -> No
         )
     )
 
-    assert calls == ["generate_summary", "generate_transcript"]
+    assert calls == ["generate_summary", "generate_transcript", "process_agent_video"]
     assert result == {"status": "cancelling", "job_id": "job-tr-1"}
 
 
