@@ -242,8 +242,12 @@ class AgentGraphService:
         if isinstance(retrieval_results, list):
             debug_trace.setdefault("retrieval_response", {"hits": retrieval_results})
         web_search_results = result.get("web_search_results")
+        web_search_error = str(result.get("web_search_error", "")).strip()
         if isinstance(web_search_results, list):
-            debug_trace.setdefault("web_search_response", {"hits": web_search_results})
+            web_search_trace: dict[str, object] = {"hits": web_search_results}
+            if web_search_error:
+                web_search_trace["error"] = web_search_error
+            debug_trace.setdefault("web_search_response", web_search_trace)
         evidence_items = result.get("evidence_items")
         if isinstance(evidence_items, list):
             debug_trace.setdefault("evidence_items", evidence_items)

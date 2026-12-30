@@ -18,6 +18,7 @@ from backend.agent_graph.prompts import (
 )
 from backend.agent_graph.prompts.prefix_layout import (
     build_prefix_cached_chat_messages,
+    build_web_search_fallback_notice,
     sanitize_static_series_catalog,
     split_static_and_dynamic_evidence,
     stable_json_dumps,
@@ -60,6 +61,7 @@ class SeriesAnswerSynthesizer:
         evidence_items: list[dict[str, object]] | None = None,
         series_catalog: dict[str, object] | None = None,
         memory_messages: list[dict[str, object]] | None = None,
+        meta_state: dict[str, object] | None = None,
         debug_trace: dict[str, object] | None = None,
     ) -> SeriesAnswerPayload:
         """执行一次结构化补全，得到完整的 `SeriesAnswerPayload`。
@@ -91,6 +93,7 @@ class SeriesAnswerSynthesizer:
             evidence_items=normalized_evidence_items,
             series_catalog=series_catalog or {},
             memory_messages=memory_messages or [],
+            meta_state=meta_state or {},
         )
         payload = self._gateway.create_structured_completion(
             messages,
@@ -120,6 +123,7 @@ class SeriesAnswerSynthesizer:
         evidence_items: list[dict[str, object]] | None = None,
         series_catalog: dict[str, object] | None = None,
         memory_messages: list[dict[str, object]] | None = None,
+        meta_state: dict[str, object] | None = None,
     ) -> list[AgentChatMessage]:
         """构造仅输出 Markdown + 数字引用的"流式引用"消息集合。
 
@@ -149,6 +153,7 @@ class SeriesAnswerSynthesizer:
             evidence_items=number_evidence_items_for_citations(normalized_evidence_items),
             series_catalog=series_catalog or {},
             memory_messages=memory_messages or [],
+            meta_state=meta_state or {},
             text_only=True,
         )
 
@@ -160,6 +165,7 @@ class SeriesAnswerSynthesizer:
         evidence_items: list[dict[str, object]],
         series_catalog: dict[str, object],
         memory_messages: list[dict[str, object]],
+        meta_state: dict[str, object] | None = None,
         text_only: bool = False,
     ) -> list[AgentChatMessage]:
         """构造最终送入 LLM 的两段式消息（system + user）。
@@ -215,6 +221,14 @@ class SeriesAnswerSynthesizer:
         dynamic_sections.append(
             f"query_understanding:\n{stable_json_dumps(query_understanding.model_dump(mode='json'))}"
         )
+        normalized_meta_state = dict(meta_state) if isinstance(meta_state, dict) else {}
+        if normalized_meta_state:
+            dynamic_sections.append(f"meta_state:\n{stable_json_dumps(normalized_meta_state)}")
+        fallback_notice = build_web_search_fallback_notice(
+            normalized_meta_state.get("web_search_error")
+        )
+        if fallback_notice:
+            dynamic_sections.append(fallback_notice)
         dynamic_sections.append(f"user_message:\n{user_message}")
         dynamic_user_content = "\n\n".join(dynamic_sections)
 

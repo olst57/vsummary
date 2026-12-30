@@ -29,6 +29,7 @@ class AgentGraphState(TypedDict):
         retrieval_results: 检索节点返回的原始结果。
         web_search_results: 启用网页搜索时的搜索结果列表。
         web_search_used: 是否实际触发了网页搜索。
+        web_search_error: 联网搜索失败并优雅降级时的收敛失败原因。
         evidence_items: 跨多源汇总后的证据片段（带引用），供答案合成使用。
         answer_payload: 已组装的答案结构（标题、章节、引用等），未发出。
         tool_calls: 视频 scope 下 LLM 规划出的工具调用计划。
@@ -57,6 +58,7 @@ class AgentGraphState(TypedDict):
     retrieval_results: NotRequired[list[dict[str, object]]]
     web_search_results: NotRequired[list[dict[str, object]]]
     web_search_used: NotRequired[bool]
+    web_search_error: NotRequired[str]
     evidence_items: NotRequired[list[dict[str, object]]]
     used_evidence_ids: NotRequired[list[str]]
     answer_payload: NotRequired[dict[str, object]]

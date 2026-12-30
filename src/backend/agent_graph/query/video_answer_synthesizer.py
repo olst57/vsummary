@@ -20,6 +20,7 @@ from backend.agent_graph.prompts import (
 )
 from backend.agent_graph.prompts.prefix_layout import (
     build_prefix_cached_chat_messages,
+    build_web_search_fallback_notice,
     split_static_and_dynamic_evidence,
     stable_json_dumps,
 )
@@ -188,6 +189,11 @@ class AnswerSynthesisProgram:
             dynamic_sections.append(f"{dynamic_label}:\n{stable_json_dumps(dynamic_evidence)}")
         if meta_state:
             dynamic_sections.append(f"meta_state:\n{stable_json_dumps(meta_state)}")
+        fallback_notice = build_web_search_fallback_notice(
+            meta_state.get("web_search_error") if isinstance(meta_state, dict) else ""
+        )
+        if fallback_notice:
+            dynamic_sections.append(fallback_notice)
         dynamic_sections.append(f"user_message:\n{user_message}")
         dynamic_user_content = "\n\n".join(dynamic_sections)
 

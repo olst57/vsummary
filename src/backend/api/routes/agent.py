@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 
 from fastapi import APIRouter, HTTPException, Depends
 from backend.api.di.container import ApiContainerDep
@@ -33,6 +32,17 @@ from backend.api.schemas.responses import (
     CitationResponse,
 )
 from backend.api.schemas.sse import encode_sse_event, context_bound_iterator
+from backend.shared.llm.error_formatting import (
+    WEB_SEARCH_INVALID_PROVIDER_MESSAGE,
+    WEB_SEARCH_TIMEOUT_MESSAGE,
+    WEB_SEARCH_UNSUPPORTED_MESSAGE,
+    is_missing_llm_provider_error,
+    is_unsupported_web_search_error,
+    is_web_search_error,
+    is_web_search_timeout,
+    sanitize_litellm_error_detail,
+    strip_web_search_failure_prefix,
+)
 from backend.video_summary.infrastructure.config.settings import is_cloud_embedding_configured
 from backend.video_summary.infrastructure.rag.rag_models import (
     RAG_CLOUD_EMBEDDING_REQUIRED_MESSAGE,
@@ -436,94 +446,26 @@ def _format_agent_error(error: Exception) -> str:
         面向终端用户的中文错误提示字符串。
     """
     message = str(error).strip()
-    if _is_web_search_timeout(error, message):
-        return "联网搜索失败：请求超时，请稍后重试或关闭联网搜索。"
-    if _is_unsupported_web_search_error(message):
-        return "联网搜索失败：当前模型或供应商不支持联网搜索，请关闭联网搜索或更换支持搜索的模型。"
-    if _is_web_search_error(message):
-        detail = _strip_web_search_failure_prefix(message)
-        if _is_missing_llm_provider_error(detail):
-            return "联网搜索失败：模型供应商配置无效，请检查模型设置或关闭联网搜索。"
-        cleaned_detail = _sanitize_litellm_error_detail(detail)
+    if is_web_search_timeout(error, message):
+        return WEB_SEARCH_TIMEOUT_MESSAGE
+    if is_unsupported_web_search_error(message):
+        return WEB_SEARCH_UNSUPPORTED_MESSAGE
+    if is_web_search_error(message):
+        detail = strip_web_search_failure_prefix(message)
+        if is_missing_llm_provider_error(detail):
+            return WEB_SEARCH_INVALID_PROVIDER_MESSAGE
+        cleaned_detail = sanitize_litellm_error_detail(detail)
         return f"联网搜索失败：{cleaned_detail}" if cleaned_detail else "联网搜索失败。"
     if _is_model_url_connection_error(message):
         return "url连接错误，请检查拼写或者地址是否可用"
     if "Your request was blocked" in message:
         return "模型请求被上游网关拦截，请检查模型供应商、API 网关或更换官方 API 地址。"
-    if _is_missing_llm_provider_error(message):
+    if is_missing_llm_provider_error(message):
         return "模型服务调用失败：模型供应商配置无效，请检查模型供应商和模型名称设置。"
     if "APIError" in message or "OpenAIException" in message or "litellm" in type(error).__module__:
-        cleaned_detail = _sanitize_litellm_error_detail(message)
+        cleaned_detail = sanitize_litellm_error_detail(message)
         return f"模型服务调用失败：{cleaned_detail}" if cleaned_detail else "模型服务调用失败。"
     return message or "AI 对话失败。"
-
-
-def _is_web_search_timeout(error: Exception, message: str) -> bool:
-    """判断异常是否是联网搜索超时错误。"""
-    normalized = message.lower()
-    return (
-        ("web_search" in normalized or "联网搜索" in message)
-        and (isinstance(error, TimeoutError) or "timeout" in normalized or "timed out" in normalized)
-    )
-
-
-def _is_unsupported_web_search_error(message: str) -> bool:
-    """判断错误消息是否表示当前模型不支持联网搜索。"""
-    normalized = message.lower()
-    if (
-        "web_search_options" not in normalized
-        and "web_search" not in normalized
-        and "web search" not in normalized
-        and "search_context_size" not in normalized
-        and "联网搜索" not in message
-    ):
-        return False
-    unsupported_markers = (
-        "unsupported",
-        "unsupportedparamserror",
-        "not supported",
-        "unrecognized",
-        "unknown parameter",
-        "invalid parameter",
-        "does not support",
-        "不支持",
-    )
-    return any(marker in normalized for marker in unsupported_markers)
-
-
-def _is_web_search_error(message: str) -> bool:
-    """判断错误消息是否与联网搜索相关。"""
-    normalized = message.lower()
-    return "web_search" in normalized or "web_search_options" in normalized or "联网搜索" in message
-
-
-def _is_missing_llm_provider_error(message: str) -> bool:
-    """判断是否为 LiteLLM 未识别到 provider 的配置错误。"""
-    return "llm provider not provided" in message.lower()
-
-
-_WEB_SEARCH_FAILURE_PREFIX_PATTERN = re.compile(r"^(?:联网搜索失败[：:]\s*)+")
-_LITELLM_ERROR_CLASS_PREFIX_PATTERN = re.compile(r"^litellm\.[A-Za-z0-9_.]+\s*:\s*")
-_LITELLM_TAIL_CUT_PATTERN = re.compile(
-    r"\s*(?:Pass model as\b|To drop unsupported params\b|(?:Learn more|See)\s*:\s*https?://\S+|https?://docs\.litellm\.ai\S*).*",
-    re.IGNORECASE | re.DOTALL,
-)
-
-
-def _strip_web_search_failure_prefix(message: str) -> str:
-    """剥离前导重复的「联网搜索失败：」前缀，避免多层包装叠加。"""
-    return _WEB_SEARCH_FAILURE_PREFIX_PATTERN.sub("", message.strip()).strip()
-
-
-def _sanitize_litellm_error_detail(message: str) -> str:
-    """收敛底层 LiteLLM 异常文本，去掉冗长英文示例与 docs 链接。"""
-    cleaned = message.strip()
-    if not cleaned:
-        return ""
-    cleaned = _LITELLM_ERROR_CLASS_PREFIX_PATTERN.sub("", cleaned).strip()
-    cleaned = _LITELLM_TAIL_CUT_PATTERN.sub("", cleaned).strip()
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .;")
-    return cleaned
 
 
 def _is_model_url_connection_error(message: str) -> bool:

@@ -81,35 +81,77 @@ class AgentErrorFormattingTests(unittest.TestCase):
         )
         self.assertNotIn("docs.litellm.ai", formatted)
 
-    def test_optional_web_search_node_does_not_double_prefix_existing_failure_message(self) -> None:
+    def test_optional_web_search_node_degrades_gracefully_with_deduplicated_single_layer_reason(self) -> None:
         class PrefixedFailingGateway:
             def search(self, query: str, *, max_results: int, timeout_seconds: int):
                 del query, max_results, timeout_seconds
                 raise RuntimeError("联网搜索失败：上游网关拒绝")
 
-        class PlainFailingGateway:
+        class PlainTimeoutGateway:
             def search(self, query: str, *, max_results: int, timeout_seconds: int):
                 del query, max_results, timeout_seconds
-                raise RuntimeError("Request timed out")
+                raise TimeoutError("Request timed out")
+
+        class DocsErrorGateway:
+            def search(self, query: str, *, max_results: int, timeout_seconds: int):
+                del query, max_results, timeout_seconds
+                raise RuntimeError(
+                    "litellm.BadRequestError: OpenAIException - Bad gateway. "
+                    "Learn more: https://docs.litellm.ai/docs/exception_mapping"
+                )
+
+        class EmptyResultGateway:
+            def search(self, query: str, *, max_results: int, timeout_seconds: int):
+                del query, max_results, timeout_seconds
+                return []
 
         settings = SimpleNamespace(enabled=True, max_results=3, timeout_seconds=5)
-        state = {"user_message": "请联网查一下最新进展", "retrieval_results": []}
+        state = {
+            "session_id": "series|s1",
+            "scope_type": "series",
+            "user_message": "请联网查一下最新进展",
+            "retrieval_results": [],
+        }
 
-        node_prefixed = build_optional_web_search_node(
-            web_search_gateway=PrefixedFailingGateway(),
-            web_search_settings=settings,
-        )
-        with self.assertRaises(RuntimeError) as ctx_prefixed:
-            node_prefixed(state)
-        self.assertEqual(str(ctx_prefixed.exception), "联网搜索失败：上游网关拒绝")
+        with self.assertLogs("backend.agent_graph.runtime.nodes", level="WARNING") as logs:
+            node_prefixed = build_optional_web_search_node(
+                web_search_gateway=PrefixedFailingGateway(),
+                web_search_settings=settings,
+            )
+            out_prefixed = node_prefixed(state)
 
-        node_plain = build_optional_web_search_node(
-            web_search_gateway=PlainFailingGateway(),
-            web_search_settings=settings,
+            node_timeout = build_optional_web_search_node(
+                web_search_gateway=PlainTimeoutGateway(),
+                web_search_settings=settings,
+            )
+            out_timeout = node_timeout(state)
+
+            node_docs = build_optional_web_search_node(
+                web_search_gateway=DocsErrorGateway(),
+                web_search_settings=settings,
+            )
+            out_docs = node_docs(state)
+
+            node_empty = build_optional_web_search_node(
+                web_search_gateway=EmptyResultGateway(),
+                web_search_settings=settings,
+            )
+            out_empty = node_empty(state)
+
+        self.assertGreaterEqual(len(logs.output), 4)
+        for out in (out_prefixed, out_timeout, out_docs, out_empty):
+            self.assertEqual(out["web_search_results"], [])
+            self.assertFalse(out["web_search_used"])
+            self.assertNotIn("联网搜索失败：联网搜索失败：", out["web_search_error"])
+            self.assertNotIn("docs.litellm.ai", out["web_search_error"])
+
+        self.assertEqual(out_prefixed["web_search_error"], "联网搜索失败：上游网关拒绝")
+        self.assertEqual(
+            out_timeout["web_search_error"],
+            "联网搜索失败：请求超时，请稍后重试或关闭联网搜索。",
         )
-        with self.assertRaises(RuntimeError) as ctx_plain:
-            node_plain(state)
-        self.assertEqual(str(ctx_plain.exception), "联网搜索失败：Request timed out")
+        self.assertEqual(out_docs["web_search_error"], "联网搜索失败：OpenAIException - Bad gateway")
+        self.assertEqual(out_empty["web_search_error"], "联网搜索失败：联网搜索未返回可引用来源。")
 
 
 if __name__ == "__main__":

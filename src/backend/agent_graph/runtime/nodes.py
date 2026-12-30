@@ -15,13 +15,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import logging
 from time import monotonic
 
 from backend.agent.context.budget import estimate_tokens, fits_context_budget
 from backend.agent.memory.context import AgentContext
 from backend.agent.schemas.messages import AgentChatMessage
 from backend.agent_graph.runtime.state import AgentGraphState
+from backend.shared.llm.error_formatting import (
+    WEB_SEARCH_NO_CITATIONS_MESSAGE,
+    format_web_search_failure_message,
+)
 from backend.video_summary.library.usecases.series_synopsis_generation import build_series_catalog_payload
+
+LOGGER = logging.getLogger(__name__)
 
 
 def build_video_context_node(
@@ -339,6 +346,10 @@ def build_optional_web_search_node(*, web_search_gateway=None, web_search_settin
     包含联网意图关键词。命中后调 `web_search_gateway.search` 并把结果
     归一化写入 `web_search_results`（附 `duration_ms`）。
 
+    显性优雅降级：若联网搜索抛错或未返回可引用来源，不中断本轮对话，
+    改为记录告警日志、置空 `web_search_results` 并将收敛后的单层失败原因
+    写入 `web_search_error`，供下游回答节点注入动态上下文。
+
     Args:
         web_search_gateway: 实现 `search(user_message, max_results, timeout_seconds)`
             的联网网关；为 `None` 时节点透传 state。
@@ -347,15 +358,13 @@ def build_optional_web_search_node(*, web_search_gateway=None, web_search_settin
 
     Returns:
         LangGraph 节点函数。
-
-    Raises:
-        RuntimeError: 网关调用失败时被包装后抛出。
     """
     def optional_web_search(state: AgentGraphState) -> AgentGraphState:
         if web_search_gateway is None or web_search_settings is None or not bool(getattr(web_search_settings, "enabled", False)):
             next_state = dict(state)
             next_state.setdefault("web_search_results", [])
             next_state.setdefault("web_search_used", False)
+            next_state["web_search_error"] = ""
             return next_state
 
         local_items = [
@@ -367,6 +376,7 @@ def build_optional_web_search_node(*, web_search_gateway=None, web_search_settin
             next_state = dict(state)
             next_state.setdefault("web_search_results", [])
             next_state["web_search_used"] = False
+            next_state["web_search_error"] = ""
             return next_state
 
         started_at = monotonic()
@@ -376,23 +386,48 @@ def build_optional_web_search_node(*, web_search_gateway=None, web_search_settin
                 max_results=int(getattr(web_search_settings, "max_results", 5)),
                 timeout_seconds=int(getattr(web_search_settings, "timeout_seconds", 10)),
             )
+            normalized_results = [
+                _normalize_web_search_result(item, index=index)
+                for index, item in enumerate(results, start=1)
+                if isinstance(item, dict)
+            ]
         except Exception as error:
-            detail = str(error).strip()
-            if detail.startswith(("联网搜索失败：", "联网搜索失败:")):
-                raise RuntimeError(detail) from error
-            raise RuntimeError(f"联网搜索失败：{detail}" if detail else "联网搜索失败。") from error
-        normalized_results = [
-            _normalize_web_search_result(item, index=index)
-            for index, item in enumerate(results, start=1)
-            if isinstance(item, dict)
-        ]
+            failure_reason = format_web_search_failure_message(error)
+            LOGGER.warning(
+                "Optional web search failed; degrading to local evidence only. "
+                "session_id=%s scope_type=%s reason=%s",
+                state.get("session_id", ""),
+                state.get("scope_type", ""),
+                failure_reason,
+                exc_info=True,
+            )
+            next_state = dict(state)
+            next_state["web_search_results"] = []
+            next_state["web_search_used"] = False
+            next_state["web_search_error"] = failure_reason
+            return next_state
+
+        if not normalized_results:
+            LOGGER.warning(
+                "Optional web search returned no citable sources; degrading to local evidence only. "
+                "session_id=%s scope_type=%s",
+                state.get("session_id", ""),
+                state.get("scope_type", ""),
+            )
+            next_state = dict(state)
+            next_state["web_search_results"] = []
+            next_state["web_search_used"] = False
+            next_state["web_search_error"] = WEB_SEARCH_NO_CITATIONS_MESSAGE
+            return next_state
+
         duration_ms = int((monotonic() - started_at) * 1000)
         next_state = dict(state)
         next_state["web_search_results"] = [
             {**item, "duration_ms": duration_ms}
             for item in normalized_results
         ]
-        next_state["web_search_used"] = bool(normalized_results)
+        next_state["web_search_used"] = True
+        next_state["web_search_error"] = ""
         return next_state
 
     return optional_web_search
@@ -450,34 +485,41 @@ def build_synthesize_answer_node(*, series_answer_synthesizer) -> Callable[[Agen
             item for item in state.get("evidence_items", state.get("retrieval_results", []))
             if isinstance(item, dict)
         ]
+        series_meta_state = _build_series_meta_state(state)
         if bool(state.get("defer_answer_stream", False)):
             next_state = dict(state)
+            stream_kwargs: dict[str, object] = {
+                "user_message": state["user_message"],
+                "query_understanding": _coerce_query_understanding(query_understanding_payload),
+                "evidence_items": evidence_items,
+                "series_catalog": dict(state.get("series_catalog", {})),
+                "memory_messages": [
+                    item for item in state.get("memory_messages", [])
+                    if isinstance(item, dict)
+                ],
+            }
+            if series_meta_state:
+                stream_kwargs["meta_state"] = series_meta_state
             next_state["stream_answer_messages"] = [
                 message.model_dump(mode="json")
-                for message in series_answer_synthesizer.build_text_messages(
-                    user_message=state["user_message"],
-                    query_understanding=_coerce_query_understanding(query_understanding_payload),
-                    evidence_items=evidence_items,
-                    series_catalog=dict(state.get("series_catalog", {})),
-                    memory_messages=[
-                        item for item in state.get("memory_messages", [])
-                        if isinstance(item, dict)
-                    ],
-                )
+                for message in series_answer_synthesizer.build_text_messages(**stream_kwargs)
             ]
             next_state["answer_payload"] = {}
             return next_state
-        payload = series_answer_synthesizer.run(
-            user_message=state["user_message"],
-            query_understanding=_coerce_query_understanding(query_understanding_payload),
-            evidence_items=evidence_items,
-            series_catalog=dict(state.get("series_catalog", {})),
-            memory_messages=[
+        run_kwargs: dict[str, object] = {
+            "user_message": state["user_message"],
+            "query_understanding": _coerce_query_understanding(query_understanding_payload),
+            "evidence_items": evidence_items,
+            "series_catalog": dict(state.get("series_catalog", {})),
+            "memory_messages": [
                 item for item in state.get("memory_messages", [])
                 if isinstance(item, dict)
             ],
-            debug_trace=None,
-        )
+            "debug_trace": None,
+        }
+        if series_meta_state:
+            run_kwargs["meta_state"] = series_meta_state
+        payload = series_answer_synthesizer.run(**run_kwargs)
         next_state = dict(state)
         next_state["answer_payload"] = payload.model_dump(mode="json")
         used_evidence_ids = [
@@ -549,11 +591,7 @@ def synthesize_answer_text(
         ],
         retrieval_results=_project_answer_evidence(list(state.get("evidence_items", state.get("retrieval_results", [])))),
         evidence_items=_project_answer_evidence(list(state.get("evidence_items", state.get("retrieval_results", [])))),
-        meta_state={
-            "tool_results": list(state.get("tool_results", [])),
-            "action_summary": str(state.get("action_summary", "")).strip(),
-            "web_search_used": bool(state.get("web_search_used", False)),
-        },
+        meta_state=_build_video_meta_state(state),
     )
 
 
@@ -579,12 +617,30 @@ def build_answer_text_messages(
         ],
         retrieval_results=_project_answer_evidence(list(state.get("evidence_items", state.get("retrieval_results", [])))),
         evidence_items=_project_answer_evidence(list(state.get("evidence_items", state.get("retrieval_results", [])))),
-        meta_state={
-            "tool_results": list(state.get("tool_results", [])),
-            "action_summary": str(state.get("action_summary", "")).strip(),
-            "web_search_used": bool(state.get("web_search_used", False)),
-        },
+        meta_state=_build_video_meta_state(state),
     )
+
+
+def _build_video_meta_state(state: AgentGraphState) -> dict[str, object]:
+    meta_state: dict[str, object] = {
+        "tool_results": list(state.get("tool_results", [])),
+        "action_summary": str(state.get("action_summary", "")).strip(),
+        "web_search_used": bool(state.get("web_search_used", False)),
+    }
+    web_search_error = str(state.get("web_search_error", "")).strip()
+    if web_search_error:
+        meta_state["web_search_error"] = web_search_error
+    return meta_state
+
+
+def _build_series_meta_state(state: AgentGraphState) -> dict[str, object]:
+    web_search_error = str(state.get("web_search_error", "")).strip()
+    if not web_search_error:
+        return {}
+    return {
+        "web_search_used": bool(state.get("web_search_used", False)),
+        "web_search_error": web_search_error,
+    }
 
 
 def append_answer_to_state(state: AgentGraphState, answer_text: str) -> AgentGraphState:

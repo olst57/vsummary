@@ -359,26 +359,41 @@ class SeriesScopeContractTests(unittest.TestCase):
         self.assertEqual(result["evidence_items"][0]["source_type"], "web_search")
         self.assertEqual(synthesizer.last_evidence_items[0]["source_family"], "web")
 
-    def test_series_graph_wraps_web_search_timeout_with_clear_error_context(self) -> None:
+    def test_series_graph_degrades_gracefully_on_web_search_timeout(self) -> None:
+        synthesizer = FakeSeriesAnswerSynthesizer()
         graph = build_agent_graph(
             series_query_processor=FakeSeriesQueryProcessor(),
             retrieval_service=EmptySeriesRetriever(),
-            series_answer_synthesizer=FakeSeriesAnswerSynthesizer(),
+            series_answer_synthesizer=synthesizer,
             web_search_gateway=TimeoutWebSearchGateway(),
             web_search_settings=FakeWebSearchSettings(enabled=True),
         )
 
-        with self.assertRaisesRegex(RuntimeError, "联网搜索失败：Request timed out"):
-            graph.invoke(
-                {
-                    "session_id": "series|series-1",
-                    "scope_type": "series",
-                    "series_id": "series-1",
-                    "video_id": "",
-                    "user_message": "联网查一下",
-                    "memory_messages": [],
-                }
-            )
+        result = graph.invoke(
+            {
+                "session_id": "series|series-1",
+                "scope_type": "series",
+                "series_id": "series-1",
+                "video_id": "",
+                "user_message": "联网查一下",
+                "memory_messages": [],
+            }
+        )
+
+        self.assertEqual(result["web_search_results"], [])
+        self.assertFalse(result["web_search_used"])
+        self.assertEqual(
+            result["web_search_error"],
+            "联网搜索失败：请求超时，请稍后重试或关闭联网搜索。",
+        )
+        self.assertEqual(
+            synthesizer.last_meta_state,
+            {
+                "web_search_used": False,
+                "web_search_error": "联网搜索失败：请求超时，请稍后重试或关闭联网搜索。",
+            },
+        )
+        self.assertTrue(result["answer"])
 
     def test_turn_builder_uses_new_reason_contract(self) -> None:
         builder = AgentGraphTurnBuilder()
@@ -1537,11 +1552,14 @@ class FakeSeriesAnswerSynthesizer:
     def __init__(self) -> None:
         self.last_series_catalog: dict[str, object] = {}
         self.last_evidence_items: list[dict[str, object]] = []
+        self.last_meta_state: dict[str, object] | None = None
 
     def run(self, **kwargs):
         debug_trace = kwargs.get("debug_trace")
         self.last_series_catalog = dict(kwargs.get("series_catalog", {}))
         self.last_evidence_items = list(kwargs.get("evidence_items", kwargs.get("retrieval_hits", [])))
+        meta_state = kwargs.get("meta_state")
+        self.last_meta_state = dict(meta_state) if isinstance(meta_state, dict) else None
         payload = SeriesAnswerPayload(
             answer="这个系列主要讲多智能体和框架导读。",
             citations=["e1"],

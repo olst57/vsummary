@@ -86,6 +86,19 @@ def format_history_lines(memory_messages: list[dict[str, object]]) -> str:
     return "\n".join(lines).strip() or "(none)"
 
 
+def build_web_search_fallback_notice(web_search_error: object) -> str:
+    """构造联网搜索降级提示文本，仅允许写入动态 user 消息末尾（禁止进入静态前缀）。"""
+    cleaned = str(web_search_error).strip() if isinstance(web_search_error, str) else ""
+    if not cleaned:
+        return ""
+    return (
+        "web_search_fallback:\n"
+        f"本次尝试联网搜索未成功（{cleaned}），已自动降级为仅基于本地视频资料回答。\n"
+        "请在回答中用一两句简洁自然的中文说明本次未能联网获取外部信息、以下回答仅基于本地资料；"
+        "如本地资料不足以回答外部或最新信息，请如实说明，不要编造联网来源或外部引用。"
+    )
+
+
 def build_prefix_cached_chat_messages(
     *,
     system_content: str,
