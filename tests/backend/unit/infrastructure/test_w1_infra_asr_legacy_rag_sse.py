@@ -764,4 +764,8 @@ def test_stream_job_events_http_route_reads_last_event_id_and_prefers_positive_a
 
         res2 = client.get("/api/jobs/job-1/events?after_sequence=3", headers={"Last-Event-ID": "7"})
         assert res2.status_code == 200
-        assert repository.events.call_args.kwargs["after_sequence"] == 3
+        assert repository.events.call_args.kwargs["after_sequence"] == 7
+
+        res3 = client.get("/api/jobs/job-1/events?after_sequence=10", headers={"Last-Event-ID": "7"})
+        assert res3.status_code == 200
+        assert repository.events.call_args.kwargs["after_sequence"] == 10

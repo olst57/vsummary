@@ -153,7 +153,7 @@ def cancel_job(job_id: str, job_repository: JobRepositoryDep, context: Workspace
 
 
 def _resolve_after_sequence(after_sequence: int, request: Request | None) -> int:
-    if after_sequence > 0 or request is None:
+    if request is None:
         return after_sequence
     headers = getattr(request, "headers", None)
     if headers is None:
@@ -166,7 +166,7 @@ def _resolve_after_sequence(after_sequence: int, request: Request | None) -> int
     stripped = raw_last_event_id.strip()
     if not stripped or not stripped.isascii() or not stripped.isdigit():
         return after_sequence
-    return int(stripped, 10)
+    return max(after_sequence, int(stripped, 10))
 
 
 @router.get("/api/jobs/{job_id}/events")
