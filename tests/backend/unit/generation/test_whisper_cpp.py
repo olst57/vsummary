@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from backend.video_summary.infrastructure.asr.whisper_cpp_models import WhisperCppModelManager
@@ -25,25 +24,43 @@ def test_whisper_cpp_transcriber_parses_cli_json(tmp_path: Path) -> None:
     model.write_bytes(b"ggml")
     output_stem = tmp_path / "output" / "transcript"
 
-    def fake_run(command, **kwargs):
-        del kwargs
-        assert command[command.index("-l") + 1] == "auto"
-        output_base = Path(command[command.index("-of") + 1])
-        Path(f"{output_base}.json").write_text(
-            json.dumps(
-                {
-                    "result": {"language": "zh"},
-                    "transcription": [
-                        {"offsets": {"from": 1200, "to": 3400}, "text": "  测试文本  "},
-                    ],
-                }
-            ),
-            encoding="utf-8",
-        )
-        return CompletedProcess(command, 0, "", "")
+    class _FakePopen:
+        def __init__(self, command, **kwargs):
+            del kwargs
+            assert command[command.index("-l") + 1] == "auto"
+            output_base = Path(command[command.index("-of") + 1])
+            Path(f"{output_base}.json").write_text(
+                json.dumps(
+                    {
+                        "result": {"language": "zh"},
+                        "transcription": [
+                            {"offsets": {"from": 1200, "to": 3400}, "text": "  测试文本  "},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.returncode = 0
+
+        def poll(self):
+            return 0
+
+        def communicate(self, timeout=None):
+            del timeout
+            return ("", "")
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            del timeout
+            return 0
 
     transcriber = WhisperCppTranscriber(binary_path=str(binary), model_path=model)
-    with patch("backend.video_summary.infrastructure.asr.whisper_cpp_transcriber.subprocess.run", fake_run):
+    with patch("backend.video_summary.infrastructure.asr.whisper_cpp_transcriber.subprocess.Popen", _FakePopen):
         transcript = transcriber.transcribe(tmp_path / "audio.wav", output_stem)
 
     assert transcript.language == "zh"

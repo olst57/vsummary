@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.core.blob_store import BlobReference, BlobStore, BlobStoreError
@@ -16,7 +17,14 @@ from backend.video_summary.infrastructure.persistence.control_plane_repository i
 from backend.video_summary.infrastructure.persistence.current_content_repository import SqlCurrentContentRepository
 from backend.core.ids import new_ulid
 from backend.core.preferences import normalize_ai_summary_template
-from backend.video_summary.infrastructure.persistence.models import Artifact, ExternalMediaReference, LegacyImportItem, MediaObject
+from backend.video_summary.infrastructure.persistence.models import (
+    Artifact,
+    ExternalMediaReference,
+    Job,
+    JobContentStaging,
+    LegacyImportItem,
+    MediaObject,
+)
 from backend.video_summary.infrastructure.persistence.sql_rag_source import SqlRagSourceRepository
 from backend.video_summary.library.constants import AUDIO_SUFFIXES, MEDIA_STORAGE_MODES, MEDIA_SUFFIXES, PLAYGROUND_SERIES_ID
 from backend.video_summary.library.knowledge_card_normalization import (
@@ -163,7 +171,14 @@ class LegacyWorkspaceImporter:
     def _import_video_records(self, workspace_id: str, series_id: str, video_id: str, legacy_series_id: str, legacy_video_id: str) -> int:
         imported_content = int(self._import_content(workspace_id, video_id, legacy_series_id, legacy_video_id))
         if not imported_content:
-            imported_content = int(self._import_transcript_only(video_id, legacy_series_id, legacy_video_id))
+            imported_content = int(
+                self._import_transcript_only(
+                    video_id,
+                    legacy_series_id,
+                    legacy_video_id,
+                    workspace_id=workspace_id,
+                )
+            )
         self._import_structured_artifacts(video_id, legacy_series_id, legacy_video_id)
         self._import_binary_artifacts(workspace_id, video_id, legacy_series_id, legacy_video_id)
         self._rag_source.refresh_video(workspace_id=workspace_id, series_id=series_id, video_id=video_id)
@@ -499,6 +514,24 @@ class LegacyWorkspaceImporter:
                     {"id": row["id"], "title": title},
                 )
 
+    def _fail_legacy_job(self, job_id: str, error: Exception) -> None:
+        detail = (str(error).strip() or type(error).__name__)[:4000]
+        with self._session_factory.begin() as session:
+            job = session.get(Job, job_id, with_for_update=True)
+            if job is not None:
+                job.status = "failed"
+                job.active_key = None
+                job.claimed_by = None
+                job.lease_token = None
+                job.lease_expires_at = None
+                job.finished_at = session.scalar(select(func.now()))
+                job.failure_code = "legacy_import_failed"
+                job.failure_detail = detail
+            staged = session.get(JobContentStaging, job_id)
+            if staged is not None and staged.state != "published":
+                staged.state = "failed"
+                staged.failure_detail = detail
+
     def _import_content(self, workspace_id: str, video_id: str, legacy_series_id: str, legacy_video_id: str) -> bool:
         base = self._root_dir / "workspace" / legacy_series_id / legacy_video_id
         transcript_path, summary_path = base / "transcript.cleaned.json", base / "summary.json"
@@ -511,12 +544,23 @@ class LegacyWorkspaceImporter:
         transcript, summary = json.loads(transcript_path.read_text(encoding="utf-8")), json.loads(summary_path.read_text(encoding="utf-8"))
         payload = _to_current_content(transcript, summary)
         job = self._control.submit_job(workspace_id=workspace_id, resource_type="video", resource_id=video_id, operation="legacy_import", request_payload={"source": key}, active_key=f"legacy:{video_id}")
-        self._content.stage(job_id=job.id, video_id=video_id, payload=payload)
-        self._content.publish(job_id=job.id)
+        try:
+            self._content.stage(job_id=job.id, video_id=video_id, payload=payload)
+            self._content.publish(job_id=job.id)
+        except Exception as error:
+            self._fail_legacy_job(job.id, error)
+            raise
         self._record("content", key, "video_content", video_id, "imported", _sha256(summary_path))
         return True
 
-    def _import_transcript_only(self, video_id: str, legacy_series_id: str, legacy_video_id: str) -> bool:
+    def _import_transcript_only(
+        self,
+        video_id: str,
+        legacy_series_id: str,
+        legacy_video_id: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> bool:
         """Preserve legacy transcripts that were never summarized."""
 
         base = self._root_dir / "workspace" / legacy_series_id / legacy_video_id
@@ -527,26 +571,23 @@ class LegacyWorkspaceImporter:
         item = self._mapped("transcript", key)
         if item is not None and item.status == "imported":
             return False
-        transcript = _legacy_transcript_payload(json.loads(transcript_path.read_text(encoding="utf-8")))
-        with self._session_factory.begin() as session:
-            session.execute(__import__("sqlalchemy").text("DELETE FROM transcript_segments WHERE video_id=:video"), {"video": video_id})
-            session.execute(
-                __import__("sqlalchemy").text(
-                    "INSERT INTO transcripts (video_id,content_version,language,source_type,duration_ms,raw_srt_artifact_id,created_at,updated_at) "
-                    "VALUES (:video,0,:language,'legacy',:duration,NULL,NOW(),NOW()) "
-                    "ON DUPLICATE KEY UPDATE content_version=VALUES(content_version),language=VALUES(language),"
-                    "source_type=VALUES(source_type),duration_ms=VALUES(duration_ms),updated_at=NOW()"
-                ),
-                {"video": video_id, "language": transcript["language"], "duration": transcript["duration_ms"]},
-            )
-            for ordinal, segment in enumerate(transcript["segments"]):
-                session.execute(
-                    __import__("sqlalchemy").text(
-                        "INSERT INTO transcript_segments (id,video_id,content_version,ordinal,start_ms,end_ms,text) "
-                        "VALUES (:id,:video,0,:ordinal,:start,:end,:text)"
-                    ),
-                    {"id": new_ulid(), "video": video_id, "ordinal": ordinal, **segment},
-                )
+        raw_transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+        payload = _to_current_content(raw_transcript, None)
+        resolved_workspace_id = workspace_id or self._workspace_id()
+        job = self._control.submit_job(
+            workspace_id=resolved_workspace_id,
+            resource_type="video",
+            resource_id=video_id,
+            operation="legacy_import",
+            request_payload={"source": key},
+            active_key=f"legacy:{video_id}",
+        )
+        try:
+            self._content.stage(job_id=job.id, video_id=video_id, payload=payload)
+            self._content.publish(job_id=job.id)
+        except Exception as error:
+            self._fail_legacy_job(job.id, error)
+            raise
         self._record("transcript", key, "transcript", video_id, "imported", _sha256(transcript_path))
         return True
 
@@ -720,28 +761,74 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _legacy_transcript_payload(payload: object) -> dict[str, object]:
+_TRANSCRIPT_LANGUAGE_MAX_LENGTH = 32
+_TITLE_MAX_LENGTH = 1024
+
+
+def _truncate_text(value: object, *, max_length: int, fallback: str) -> str:
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        return fallback
+    truncated = text[:max_length].strip()
+    return truncated or fallback
+
+
+def _parse_finite_seconds(value: object, *, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"legacy {field_name} must be a finite number")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"legacy {field_name} must be a finite number")
+    return numeric
+
+
+def _sanitize_legacy_transcript(payload: object) -> dict[str, object]:
     if not isinstance(payload, dict):
         raise ValueError("legacy transcript must be an object")
     raw_segments = payload.get("segments")
+    if raw_segments is None:
+        raw_segments = []
     if not isinstance(raw_segments, list):
         raise ValueError("legacy transcript segments must be a list")
     segments: list[dict[str, object]] = []
     for item in raw_segments:
         if not isinstance(item, dict):
             raise ValueError("legacy transcript segment must be an object")
-        start, end, text = item.get("start_seconds"), item.get("end_seconds"), item.get("text")
-        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or not isinstance(text, str) or not text.strip():
-            raise ValueError("legacy transcript segment is invalid")
-        start_ms, end_ms = round(start * 1000), round(end * 1000)
-        if start_ms < 0 or end_ms < start_ms:
-            raise ValueError("legacy transcript timestamps are invalid")
-        segments.append({"start": start_ms, "end": end_ms, "text": text.strip()})
-    duration = payload.get("duration_seconds")
+        raw_text = item.get("text")
+        if raw_text is None:
+            continue
+        if not isinstance(raw_text, str):
+            raise ValueError("legacy transcript segment text must be a string")
+        text = raw_text.strip()
+        if not text:
+            continue
+        start_seconds = max(0.0, _parse_finite_seconds(item.get("start_seconds"), field_name="start_seconds"))
+        end_seconds = max(start_seconds, _parse_finite_seconds(item.get("end_seconds"), field_name="end_seconds"))
+        start_ms = round(start_seconds * 1000)
+        end_ms = max(start_ms, round(end_seconds * 1000))
+        segments.append({"start_ms": start_ms, "end_ms": end_ms, "text": text})
+    raw_duration = payload.get("duration_seconds")
+    if raw_duration is None:
+        duration_ms: int | None = None
+    else:
+        duration_seconds = max(0.0, _parse_finite_seconds(raw_duration, field_name="duration_seconds"))
+        duration_ms = round(duration_seconds * 1000)
     return {
-        "language": str(payload.get("language") or "und"),
-        "duration_ms": round(duration * 1000) if isinstance(duration, (int, float)) else None,
+        "language": _truncate_text(payload.get("language"), max_length=_TRANSCRIPT_LANGUAGE_MAX_LENGTH, fallback="und"),
+        "duration_ms": duration_ms,
         "segments": segments,
+    }
+
+
+def _legacy_transcript_payload(payload: object) -> dict[str, object]:
+    sanitized = _sanitize_legacy_transcript(payload)
+    return {
+        "language": sanitized["language"],
+        "duration_ms": sanitized["duration_ms"],
+        "segments": [
+            {"start": segment["start_ms"], "end": segment["end_ms"], "text": segment["text"]}
+            for segment in sanitized["segments"]
+        ],
     }
 
 
@@ -828,7 +915,56 @@ def _latest_agent_note_as_ai_summary(payload: object) -> dict[str, str] | None:
     return {"title": latest["title"].strip(), "content": latest["content"].strip(), "citations": json.dumps([])}
 
 
-def _to_current_content(transcript: dict[str, object], summary: dict[str, object]) -> dict[str, object]:
-    segments = [{"start_ms": round(float(item["start_seconds"]) * 1000), "end_ms": round(float(item["end_seconds"]) * 1000), "text": str(item["text"])} for item in transcript.get("segments", []) if isinstance(item, dict)]
-    chapters = [{"title": str(item.get("title", "Untitled")), "start_ms": round(float(item["start_seconds"]) * 1000) if item.get("start_seconds") is not None else None, "end_ms": round(float(item["end_seconds"]) * 1000) if item.get("end_seconds") is not None else None, "body": str(item.get("summary", "")), "payload": item} for item in summary.get("chapters", []) if isinstance(item, dict)]
-    return {"transcript": {"language": str(transcript.get("language") or "und"), "source_type": "legacy", "duration_ms": round(float(transcript.get("duration_seconds") or 0) * 1000), "segments": segments}, "summary": {"title": str(summary.get("title") or "Untitled"), "markdown": "", "payload": summary, "chapters": chapters}}
+def _to_current_content(transcript: object, summary: object | None) -> dict[str, object]:
+    sanitized_transcript = _sanitize_legacy_transcript(transcript)
+    transcript_payload = {
+        "language": sanitized_transcript["language"],
+        "source_type": "legacy",
+        "duration_ms": sanitized_transcript["duration_ms"],
+        "segments": sanitized_transcript["segments"],
+    }
+    if summary is None:
+        return {"transcript": transcript_payload, "summary": None}
+    if not isinstance(summary, dict):
+        raise ValueError("legacy summary must be an object")
+    raw_chapters = summary.get("chapters")
+    if raw_chapters is None:
+        raw_chapters = []
+    if not isinstance(raw_chapters, list):
+        raise ValueError("legacy summary chapters must be a list")
+    chapters: list[dict[str, object]] = []
+    for item in raw_chapters:
+        if not isinstance(item, dict):
+            continue
+        raw_start = item.get("start_seconds")
+        raw_end = item.get("end_seconds")
+        start_ms = (
+            round(max(0.0, _parse_finite_seconds(raw_start, field_name="chapter start_seconds")) * 1000)
+            if raw_start is not None
+            else None
+        )
+        end_ms = (
+            round(max(0.0, _parse_finite_seconds(raw_end, field_name="chapter end_seconds")) * 1000)
+            if raw_end is not None
+            else None
+        )
+        if start_ms is not None and end_ms is not None and end_ms < start_ms:
+            end_ms = start_ms
+        chapters.append(
+            {
+                "title": _truncate_text(item.get("title"), max_length=_TITLE_MAX_LENGTH, fallback="Untitled"),
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "body": str(item.get("summary") or ""),
+                "payload": item,
+            }
+        )
+    return {
+        "transcript": transcript_payload,
+        "summary": {
+            "title": _truncate_text(summary.get("title"), max_length=_TITLE_MAX_LENGTH, fallback="Untitled"),
+            "markdown": "",
+            "payload": summary,
+            "chapters": chapters,
+        },
+    }

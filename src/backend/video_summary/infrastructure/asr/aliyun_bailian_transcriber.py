@@ -379,13 +379,16 @@ def _parse_transcript_payload(payload: dict[str, object], *, language: str) -> T
         )
 
     for sentence in _iter_sentences(payload):
-        text = str(sentence.get("text", "")).strip()
+        raw_text = sentence.get("text")
+        text = str(raw_text).strip() if raw_text is not None else ""
         if not text:
             continue
+        start_seconds = max(0.0, _milliseconds_to_seconds(sentence.get("begin_time")))
+        end_seconds = max(start_seconds, _milliseconds_to_seconds(sentence.get("end_time")))
         segments.append(
             TranscriptSegment(
-                start_seconds=_milliseconds_to_seconds(sentence.get("begin_time")),
-                end_seconds=_milliseconds_to_seconds(sentence.get("end_time")),
+                start_seconds=start_seconds,
+                end_seconds=end_seconds,
                 text=text,
             )
         )
@@ -421,10 +424,15 @@ def _iter_sentences(payload: dict[str, object]):
 
 
 def _milliseconds_to_seconds(value: object) -> float:
+    if isinstance(value, bool):
+        return 0.0
     try:
-        return float(value) / 1000.0
+        numeric = float(value)
     except (TypeError, ValueError):
         return 0.0
+    if not math.isfinite(numeric):
+        return 0.0
+    return numeric / 1000.0
 
 
 def _report(on_progress: Callable[[float], None] | None, ratio: float) -> None:

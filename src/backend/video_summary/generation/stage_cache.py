@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 from hashlib import sha256
@@ -152,7 +153,9 @@ def video_fingerprint(video_path: Path) -> str:
     stat = video_path.stat()
     digest = sha256()
     digest.update(str(video_path.resolve()).encode("utf-8"))
+    digest.update(b"\0")
     digest.update(str(stat.st_size).encode("ascii"))
+    digest.update(b"\0")
     digest.update(str(stat.st_mtime_ns).encode("ascii"))
     return digest.hexdigest()
 
@@ -184,8 +187,24 @@ def _transcript_to_payload(transcript: Transcript) -> dict[str, object]:
     }
 
 
+def _parse_cached_timestamp(value: object, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Invalid cached transcript: {field_name} must be a finite number")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"Invalid cached transcript: {field_name} must be finite")
+    if numeric < 0.0:
+        raise ValueError(f"Invalid cached transcript: {field_name} cannot be negative")
+    return numeric
+
+
 def _transcript_from_payload(payload: dict[str, object]) -> Transcript:
     """从 JSON 字典反序列化为 `Transcript`；结构不符时抛 `ValueError`。"""
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid cached transcript: payload must be an object")
+    language = payload["language"]
+    if not isinstance(language, str):
+        raise ValueError("Invalid cached transcript: language must be a string")
     segments_payload = payload["segments"]
     if not isinstance(segments_payload, list):
         raise ValueError("Invalid cached transcript: segments must be a list")
@@ -193,14 +212,21 @@ def _transcript_from_payload(payload: dict[str, object]) -> Transcript:
     for segment in segments_payload:
         if not isinstance(segment, dict):
             raise ValueError("Invalid cached transcript: segment must be an object")
+        start_seconds = _parse_cached_timestamp(segment["start_seconds"], "start_seconds")
+        end_seconds = _parse_cached_timestamp(segment["end_seconds"], "end_seconds")
+        if end_seconds < start_seconds:
+            raise ValueError("Invalid cached transcript: end_seconds cannot be less than start_seconds")
+        text = segment["text"]
+        if not isinstance(text, str):
+            raise ValueError("Invalid cached transcript: text must be a string")
         segments.append(
             TranscriptSegment(
-                start_seconds=float(segment["start_seconds"]),
-                end_seconds=float(segment["end_seconds"]),
-                text=str(segment["text"]),
+                start_seconds=start_seconds,
+                end_seconds=end_seconds,
+                text=text,
             )
         )
     return Transcript(
-        language=str(payload["language"]),
+        language=language,
         segments=segments,
     )

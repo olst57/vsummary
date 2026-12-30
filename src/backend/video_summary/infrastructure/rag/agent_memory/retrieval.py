@@ -1194,7 +1194,7 @@ def _build_transcript_documents(transcript) -> list[RetrievalDocument]:
                 text=" ".join(chunk_texts),
                 metadata=_with_common_metadata(
                     {
-                        "doc_id": f"series:{transcript.series_id}:video:{transcript.video_id}:transcript:{chunk_start}-{chunk_end}",
+                        "doc_id": f"series:{transcript.series_id}:video:{transcript.video_id}:transcript:{len(docs)}:{chunk_start}-{chunk_end}",
                         "series_id": transcript.series_id,
                         "video_id": transcript.video_id,
                         "title": transcript.title,
@@ -1216,7 +1216,7 @@ def _build_transcript_documents(transcript) -> list[RetrievalDocument]:
         end = float(segment.end_seconds)
         if chunk_texts and chunk_start is not None and chunk_end is not None:
             gap = start - chunk_end
-            span = end - chunk_start
+            span = max(chunk_end, end) - chunk_start
             projected_chars = chunk_chars + 1 + len(text)
             if (
                 gap > _TRANSCRIPT_CHUNK_MAX_GAP_SECONDS
@@ -1226,7 +1226,9 @@ def _build_transcript_documents(transcript) -> list[RetrievalDocument]:
                 flush()
         if chunk_start is None:
             chunk_start = start
-        chunk_end = end
+            chunk_end = end
+        else:
+            chunk_end = max(chunk_end, end) if chunk_end is not None else end
         chunk_texts.append(text)
         chunk_chars = chunk_chars + len(text) + (1 if len(chunk_texts) > 1 else 0)
 

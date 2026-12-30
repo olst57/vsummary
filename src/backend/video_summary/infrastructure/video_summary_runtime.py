@@ -141,11 +141,33 @@ class _UnavailableTranscriber:
         message: str,
         *,
         resolver: Callable[[], Transcriber | None] | None = None,
+        fallback_cache_identity: str | None = None,
     ) -> None:
         self._message = message
         self._resolver = resolver
+        self._fallback_cache_identity = (
+            fallback_cache_identity.strip()
+            if isinstance(fallback_cache_identity, str) and fallback_cache_identity.strip()
+            else None
+        )
         self._resolved: Transcriber | None = None
         self._lock = Lock()
+
+    @property
+    def cache_identity(self) -> str:
+        try:
+            transcriber = self._resolve_if_ready()
+        except Exception:
+            transcriber = None
+        if transcriber is not None:
+            explicit = getattr(transcriber, "cache_identity", None)
+            if isinstance(explicit, str) and explicit.strip():
+                return explicit.strip()
+            transcriber_type = type(transcriber)
+            return f"{transcriber_type.__module__}.{transcriber_type.__qualname__}"
+        if self._fallback_cache_identity is not None:
+            return self._fallback_cache_identity
+        return "asr-unavailable"
 
     def transcribe(
         self,
@@ -257,6 +279,7 @@ def _build_transcriber(settings: AppSettings) -> tuple[Transcriber, AsrRuntimeIn
             transcriber = _UnavailableTranscriber(
                 "当前语音模型尚未下载，请先到设置中下载后再生成 AI 概况。",
                 resolver=_build_faster_whisper,
+                fallback_cache_identity=_expected_faster_whisper_cache_identity(settings, model_manager),
             )
         return (
             transcriber,
@@ -283,6 +306,7 @@ def _build_transcriber(settings: AppSettings) -> tuple[Transcriber, AsrRuntimeIn
             transcriber = _UnavailableTranscriber(
                 "当前 whisper.cpp 模型尚未下载，请先到设置中下载后再生成 AI 概况。",
                 resolver=_build_whisper_cpp,
+                fallback_cache_identity=_expected_whisper_cpp_cache_identity(settings, model_manager),
             )
         return (
             transcriber,
@@ -308,3 +332,56 @@ def _build_transcriber(settings: AppSettings) -> tuple[Transcriber, AsrRuntimeIn
         )
 
     raise ValueError(f"Unsupported ASR provider: {provider}")
+
+
+def _expected_faster_whisper_cache_identity(
+    settings: AppSettings,
+    model_manager: FasterWhisperModelManager,
+) -> str:
+    from backend.video_summary.infrastructure.asr.faster_whisper_transcriber import (
+        _CHINESE_SCRIPT_NORMALIZATION_IDENTITY,
+        _resolve_compute_type,
+        _resolve_device,
+    )
+
+    try:
+        resolved_device = _resolve_device(settings.asr.faster_whisper.device)
+    except RuntimeError:
+        resolved_device = settings.asr.faster_whisper.device
+    resolved_compute_type = _resolve_compute_type(settings.asr.faster_whisper.compute_type, resolved_device)
+    model_source = str(model_manager.resolve_model_dir(settings.asr.faster_whisper.model_size))
+    return "|".join(
+        [
+            FasterWhisperTranscriber.__module__,
+            FasterWhisperTranscriber.__qualname__,
+            model_source,
+            resolved_device,
+            resolved_compute_type,
+            settings.asr.faster_whisper.transcription_mode,
+            settings.asr.language,
+            settings.asr.faster_whisper.initial_prompt,
+            _CHINESE_SCRIPT_NORMALIZATION_IDENTITY,
+        ]
+    )
+
+
+def _expected_whisper_cpp_cache_identity(
+    settings: AppSettings,
+    model_manager: WhisperCppModelManager,
+) -> str:
+    from backend.video_summary.infrastructure.asr.whisper_cpp_transcriber import _resolve_binary
+
+    try:
+        resolved_binary = str(_resolve_binary(settings.asr.whisper_cpp.binary_path))
+    except Exception:
+        resolved_binary = str(Path(settings.asr.whisper_cpp.binary_path).expanduser())
+    resolved_model_path = str(model_manager.resolve_model_path(settings.asr.whisper_cpp.model).expanduser().resolve())
+    return "|".join(
+        [
+            WhisperCppTranscriber.__module__,
+            WhisperCppTranscriber.__qualname__,
+            resolved_binary,
+            resolved_model_path,
+            settings.asr.language,
+        ]
+    )

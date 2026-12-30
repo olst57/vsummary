@@ -152,6 +152,23 @@ def cancel_job(job_id: str, job_repository: JobRepositoryDep, context: Workspace
     return job_snapshot_payload(snapshot)
 
 
+def _resolve_after_sequence(after_sequence: int, request: Request | None) -> int:
+    if after_sequence > 0 or request is None:
+        return after_sequence
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return after_sequence
+    raw_last_event_id = headers.get("last-event-id")
+    if raw_last_event_id is None:
+        raw_last_event_id = headers.get("Last-Event-ID")
+    if not isinstance(raw_last_event_id, str):
+        return after_sequence
+    stripped = raw_last_event_id.strip()
+    if not stripped or not stripped.isascii() or not stripped.isdigit():
+        return after_sequence
+    return int(stripped, 10)
+
+
 @router.get("/api/jobs/{job_id}/events")
 async def stream_job_events(
     job_id: str,
@@ -162,6 +179,7 @@ async def stream_job_events(
 ) -> StreamingResponse:
     if after_sequence < 0:
         raise HTTPException(status_code=400, detail="after_sequence cannot be negative")
+    effective_after_sequence = _resolve_after_sequence(after_sequence, request)
     def read_progress(sequence: int):
         # 先读任务状态再取事件，保证看到终态时也已读到同一事务里的完成事件。
         snapshot = job_repository.get(job_id, workspace_id=context.workspace_id)
@@ -170,12 +188,12 @@ async def stream_job_events(
         events = job_repository.events(job_id, after_sequence=sequence, workspace_id=context.workspace_id)
         return snapshot, events
 
-    first_snapshot, first_events = await asyncio.to_thread(read_progress, after_sequence)
+    first_snapshot, first_events = await asyncio.to_thread(read_progress, effective_after_sequence)
     if first_snapshot is None:
         raise HTTPException(status_code=404, detail="job not found")
 
     async def event_stream(snapshot, events):
-        sequence = after_sequence
+        sequence = effective_after_sequence
         while snapshot is not None and not WORKSPACE_EVENTS.is_shutting_down:
             if request is not None and await request.is_disconnected():
                 break
