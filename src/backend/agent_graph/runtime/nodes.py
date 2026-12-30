@@ -377,7 +377,10 @@ def build_optional_web_search_node(*, web_search_gateway=None, web_search_settin
                 timeout_seconds=int(getattr(web_search_settings, "timeout_seconds", 10)),
             )
         except Exception as error:
-            raise RuntimeError(f"联网搜索失败：{error}") from error
+            detail = str(error).strip()
+            if detail.startswith(("联网搜索失败：", "联网搜索失败:")):
+                raise RuntimeError(detail) from error
+            raise RuntimeError(f"联网搜索失败：{detail}" if detail else "联网搜索失败。") from error
         normalized_results = [
             _normalize_web_search_result(item, index=index)
             for index, item in enumerate(results, start=1)

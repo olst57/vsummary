@@ -12,7 +12,7 @@ from backend.core.metering import ResourceUsage, resource_call, response_usage
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from backend.shared.llm.base_url import resolve_openai_compatible_api_base_url
+from backend.shared.llm.litellm_gateway import resolve_litellm_connection_config
 
 
 class LiteLLMNativeWebSearchGateway:
@@ -23,8 +23,9 @@ class LiteLLMNativeWebSearchGateway:
     再从响应 `annotations` 中抽出 URL citations。
 
     实现要点：
-    - 模型组装：传入的 `model` 若不包含 `provider/` 前缀会按 `provider`
-      拼接，便于适配 OpenAI 兼容网关；
+    - 模型组装：复用 ``resolve_litellm_connection_config`` 规范化 provider/model/
+      base_url/api_key，保留原始 ``model`` 并显式透传 ``custom_llm_provider``，
+      避免带 ``/`` 的模型名被 LiteLLM 误解析为未知 provider；
     - 提示词构造：固定中文 prompt，要求"简洁中文概括 + 必须可引用"；
     - 输出解析：优先从 `message.annotations[*].url_citation` 抽取
       `{title, url, text, snippet}`；缺失时退回整段 `content`；
@@ -48,10 +49,10 @@ class LiteLLMNativeWebSearchGateway:
         """校验必要配置并组装 LiteLLM 调用所需的最终参数。
 
         Args:
-            provider: 模型提供方（如 `openai`），最终会作为 `model` 前缀。
-            model: 模型名称；不含 `/` 时会自动拼接 `provider/`。
-            base_url: OpenAI 兼容 API 根地址，会经过 URL 规范化。
-            api_key: API Key；为空时抛 `RuntimeError`。
+            provider: 模型提供方（如 `openai`），显式作为 `custom_llm_provider` 透传。
+            model: 模型名称；原样透传给 LiteLLM（支持含 `/` 的分组/中转模型名）。
+            base_url: API 根地址，按 provider 规范化。
+            api_key: API Key；远端云供应商为空时抛 `RuntimeError`。
             search_context_size: 联网搜索上下文深度（low/medium/high），
                 为空时退化为 `medium`。
             completion_fn: 可选的可调用对象；为 `None` 时使用 LiteLLM 的
@@ -60,19 +61,17 @@ class LiteLLMNativeWebSearchGateway:
         Raises:
             RuntimeError: API Key / 模型名称 / provider 任一缺失时抛出。
         """
-        normalized_api_key = api_key.strip()
-        if not normalized_api_key:
-            raise RuntimeError("缺少 API Key，无法调用联网搜索。")
-        normalized_model = model.strip()
-        if not normalized_model:
-            raise RuntimeError("缺少模型名称，无法调用联网搜索。")
-
-        normalized_provider = provider.strip().lower()
-        if not normalized_provider:
-            raise RuntimeError("缺少模型类型，无法调用联网搜索。")
-        self._model = normalized_model if "/" in normalized_model else f"{normalized_provider}/{normalized_model}"
-        self._base_url = resolve_openai_compatible_api_base_url(base_url)
-        self._api_key = normalized_api_key
+        connection = resolve_litellm_connection_config(
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            action="调用联网搜索",
+        )
+        self._provider = connection.provider
+        self._model = connection.model
+        self._base_url = connection.base_url
+        self._api_key = connection.api_key
         self._search_context_size = search_context_size.strip() or "medium"
         self._completion = limited_completion(completion_fn or _load_litellm_completion())
 
@@ -95,10 +94,11 @@ class LiteLLMNativeWebSearchGateway:
         normalized_query = query.strip()
         if not normalized_query:
             raise ValueError("联网搜索 query 不能为空。")
-        with resource_call(ResourceUsage(resource="web_search",model=self._model)) as call:
-            response = self._completion(
-                model=self._model,
-                messages=[
+        with resource_call(ResourceUsage(resource="web_search", model=self._model)) as call:
+            request: dict[str, Any] = {
+                "model": self._model,
+                "custom_llm_provider": self._provider,
+                "messages": [
                     {
                         "role": "user",
                         "content": (
@@ -108,14 +108,16 @@ class LiteLLMNativeWebSearchGateway:
                         ),
                     }
                 ],
-                api_base=self._base_url,
-                api_key=self._api_key,
-                temperature=0,
-                timeout=timeout_seconds,
-                web_search_options={
+                "api_key": self._api_key,
+                "temperature": 0,
+                "timeout": timeout_seconds,
+                "web_search_options": {
                     "search_context_size": self._search_context_size,
                 },
-            )
+            }
+            if self._base_url:
+                request["api_base"] = self._base_url
+            response = self._completion(**request)
             usage = response.get("usage") if isinstance(response, Mapping) else getattr(response, "usage", None)
             if usage is not None:
                 incoming, outgoing = response_usage(response)

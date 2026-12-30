@@ -86,6 +86,34 @@ class AgentStreamErrorTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("联网搜索失败：请求超时，请稍后重试或关闭联网搜索。", response.text)
 
+    def test_non_stream_deduplicates_web_search_prefix_and_hides_litellm_docs_url(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            container = FakeContainer(
+                Path(temp_dir),
+                RuntimeError(
+                    "联网搜索失败：litellm.BadRequestError: LLM Provider NOT provided. "
+                    "You passed model=group/ds-v4.1-flash-1017 "
+                    "Learn more: https://docs.litellm.ai/docs/providers"
+                ),
+            )
+            client = TestClient(create_app(container))
+
+            response = client.post(
+                "/api/agent/chat",
+                json={
+                    "session_id": "video|series-1|video-1",
+                    "message": "联网查一下",
+                    "context": {"scope_type": "video", "series_id": "series-1", "video_id": "video-1"},
+                },
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json()["detail"],
+            "联网搜索失败：模型供应商配置无效，请检查模型设置或关闭联网搜索。",
+        )
+        self.assertNotIn("docs.litellm.ai", response.json()["detail"])
+
     def test_web_search_gateway_factory_rejects_unsupported_provider_mode(self) -> None:
         provider = LazyAgentRuntimeProvider(
             root_dir=Path("."),

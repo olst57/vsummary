@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -201,17 +202,17 @@ class LiteLLMCompletionGateway:
         usage_category: LlmUsageCategory | None = None,
         output_language: str = "auto",
     ) -> None:
-        self._provider = provider.strip().lower()
-        if not self._provider:
-            raise RuntimeError("缺少模型类型，无法调用模型。")
-        self._base_url = resolve_provider_api_base_url(self._provider, base_url)
-        normalized_api_key = api_key.strip()
-        if not normalized_api_key and not allows_empty_api_key(self._provider, self._base_url):
-            raise RuntimeError("缺少 API Key，无法调用模型。")
-        self._model = model.strip()
-        if not self._model:
-            raise RuntimeError("缺少模型名称，无法调用模型。")
-        self._api_key = resolve_effective_api_key(self._provider, self._base_url, api_key)
+        connection = resolve_litellm_connection_config(
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            action="调用模型",
+        )
+        self._provider = connection.provider
+        self._base_url = connection.base_url
+        self._model = connection.model
+        self._api_key = connection.api_key
         self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         self._structured_mode_cache_key = _build_structured_mode_cache_key(
             provider=self._provider,
@@ -1463,6 +1464,48 @@ def resolve_effective_api_key(provider: str, base_url: str, api_key: str) -> str
     if allows_empty_api_key(provider, base_url):
         return LOCAL_KEYLESS_API_KEY_PLACEHOLDER
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class LiteLLMConnectionConfig:
+    """归一化后的 LiteLLM 连接配置（provider/model/base_url/api_key）。"""
+
+    provider: str
+    model: str
+    base_url: str
+    api_key: str | None
+
+
+def resolve_litellm_connection_config(
+    *,
+    provider: str,
+    model: str,
+    base_url: str,
+    api_key: str,
+    action: str = "调用模型",
+) -> LiteLLMConnectionConfig:
+    """统一校验并规范化 LiteLLM 所需的 provider/model/base_url/api_key。
+
+    始终保留原始 ``model``（不根据是否包含 ``/`` 猜测或拼接前缀），
+    交由调用方显式传 ``custom_llm_provider=config.provider`` 给 LiteLLM。
+    """
+    normalized_provider = provider.strip().lower()
+    if not normalized_provider:
+        raise RuntimeError(f"缺少模型类型，无法{action}。")
+    resolved_base_url = resolve_provider_api_base_url(normalized_provider, base_url)
+    normalized_api_key = api_key.strip()
+    if not normalized_api_key and not allows_empty_api_key(normalized_provider, resolved_base_url):
+        raise RuntimeError(f"缺少 API Key，无法{action}。")
+    normalized_model = model.strip()
+    if not normalized_model:
+        raise RuntimeError(f"缺少模型名称，无法{action}。")
+    effective_api_key = resolve_effective_api_key(normalized_provider, resolved_base_url, api_key)
+    return LiteLLMConnectionConfig(
+        provider=normalized_provider,
+        model=normalized_model,
+        base_url=resolved_base_url,
+        api_key=effective_api_key,
+    )
 
 
 def _allows_empty_api_key(provider: str) -> bool:
