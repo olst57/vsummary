@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -234,16 +235,25 @@ def _attach_chapter_transcript(
         return summary
 
     assigned_segments: list[list[dict[str, Any]]] = [[] for _ in chapters]
-    ranges = [
-        (_as_optional_seconds(chapter.get("start_seconds")), _as_optional_seconds(chapter.get("end_seconds")))
-        if isinstance(chapter, dict) else (None, None)
-        for chapter in chapters
-    ]
-    for segment in transcript_segments:
-        for index, (start, end) in enumerate(ranges):
-            if start is not None and end is not None and start <= segment["start_seconds"] < end:
-                assigned_segments[index].append(segment)
-                break
+    valid_chapters: list[tuple[int, float, float]] = []
+    for index, chapter in enumerate(chapters):
+        if not isinstance(chapter, dict):
+            continue
+        start = _as_optional_seconds(chapter.get("start_seconds"))
+        end = _as_optional_seconds(chapter.get("end_seconds"))
+        if start is not None and end is not None and end >= start:
+            valid_chapters.append((index, start, end))
+
+    if valid_chapters:
+        valid_chapters.sort(key=lambda item: (item[1], item[2], item[0]))
+        for segment in transcript_segments:
+            if not isinstance(segment, dict):
+                continue
+            seg_start = _as_optional_seconds(segment.get("start_seconds"))
+            if seg_start is None:
+                continue
+            target_index = _find_target_chapter_index(seg_start, valid_chapters)
+            assigned_segments[target_index].append(segment)
 
     enriched_chapters: list[object] = []
     for index, chapter in enumerate(chapters):
@@ -252,6 +262,29 @@ def _attach_chapter_transcript(
             continue
         enriched_chapters.append({**chapter, "transcript_segments": assigned_segments[index]})
     return {**summary, "chapters": enriched_chapters}
+
+
+def _find_target_chapter_index(
+    segment_start: float,
+    valid_chapters: list[tuple[int, float, float]],
+) -> int:
+    """将转写分段唯一归属到一个有效章节，避免边界重复或间隙/首尾静默丢弃。"""
+    for chapter_index, start, end in valid_chapters:
+        if start <= segment_start < end:
+            return chapter_index
+    first_index, first_start, _ = valid_chapters[0]
+    if segment_start < first_start:
+        return first_index
+    last_index, last_start, _ = valid_chapters[-1]
+    if segment_start >= last_start:
+        return last_index
+    preceding_index = first_index
+    for chapter_index, start, _ in valid_chapters:
+        if start <= segment_start:
+            preceding_index = chapter_index
+        else:
+            break
+    return preceding_index
 
 
 def _attach_chapter_image_urls(
@@ -293,7 +326,8 @@ def _attach_chapter_image_urls(
 def _as_optional_seconds(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    numeric = float(value)
+    return numeric if math.isfinite(numeric) else None
 
 
 def _sha256_path(path: Path) -> str:

@@ -167,8 +167,12 @@ def export_video_subtitles_srt(series_id: str, video_id: str, container: Workspa
     transcript = container.get_video_transcript.run(series_id, video_id)
     if transcript is None or not transcript.segments:
         raise HTTPException(status_code=404, detail=f"subtitles not found for video '{series_id}/{video_id}'")
+    try:
+        srt_content = render_srt(transcript.segments)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=f"subtitles not found for video '{series_id}/{video_id}'") from error
     return Response(
-        content=render_srt(transcript.segments),
+        content=srt_content,
         media_type="application/x-subrip; charset=utf-8",
         headers={"Content-Disposition": _content_disposition_attachment(_media_filename(video, ".srt"))},
     )

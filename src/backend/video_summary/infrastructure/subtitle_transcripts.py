@@ -29,6 +29,16 @@ _LOCAL_CHINESE_LANGUAGE_PRIORITY = ("zh-hans", "zh-cn", "zh", "zho", "chi", "cmn
 _BILIBILI_CHINESE_LANGUAGE_PRIORITY = ("zh-Hans", "zh-CN", "zh", "ai-zh")
 _YOUTUBE_HOSTS = frozenset({"www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be"})
 _YOUTUBE_CHINESE_LANGUAGE_PRIORITY = ("zh-Hans", "zh-CN", "zh", "zh-SG", "zh-Hant", "zh-TW", "zh-HK")
+_ASS_OVERRIDE_TAG_RE = re.compile(r"\{\\[^}]*\}")
+_HTML_BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_HTML_SUBTITLE_TAG_RE = re.compile(
+    r"</?(?:(?:b|i|u|s)|font(?:\s+[^<>]*)?|c(?:\.[^<>]*)?)\s*>",
+    re.IGNORECASE,
+)
+_SRT_INDEX_LINE_RE = re.compile(r"^\s*\d+\s*$")
+_SRT_BROKEN_TIMESTAMP_LINE_RE = re.compile(
+    r"(?:-->|->|\d{1,2}:\d{2}(?::\d{2})?(?:\s*[-–—>]|\s*[,.]\d{1,3}))"
+)
 
 
 class BilibiliSubtitleFallback(Protocol):
@@ -98,7 +108,7 @@ class ManualSrtTranscriptProvider:
         path = output_dir / "transcript.manual.srt"
         if not path.is_file():
             return None
-        raw_srt = path.read_text(encoding="utf-8-sig")
+        raw_srt = read_srt_text(path)
         return ManualTranscriptInput(
             transcript=parse_srt_transcript(raw_srt),
             raw_srt=raw_srt,
@@ -255,7 +265,7 @@ def _load_youtube_subtitle(
                     for entry in subtitles[language]:
                         if isinstance(entry, dict) and entry.get("ext") == "srt" and entry.get("url"):
                             _raise_if_cancelled(cancellation)
-                            content = ydl.urlopen(entry["url"]).read().decode("utf-8-sig")
+                            content = decode_srt_bytes(ydl.urlopen(entry["url"]).read())
                             if content.strip():
                                 return parse_srt_transcript(content)
         return None
@@ -293,7 +303,7 @@ def _load_embedded_subtitle(
             ],
             cancellation,
         )
-        return parse_srt_transcript(output_path.read_text(encoding="utf-8-sig"))
+        return parse_srt_transcript(read_srt_text(output_path))
     except InterruptedError:
         raise
     except Exception:
@@ -362,20 +372,80 @@ def _run_subprocess(
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def parse_srt_transcript(content: str) -> Transcript:
-    """将非空 SRT 文本转换为按时间排序的中文 ``Transcript``。"""
-    subtitles = list(srt.parse(content))
+def decode_srt_bytes(raw: bytes) -> str:
+    """解码 SRT 字节流：优先 UTF-8（兼容 BOM），失败时回退 GB18030/GBK。"""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return raw.decode("gb18030")
+    except UnicodeDecodeError as error:
+        raise ValueError("SRT 字幕编码不受支持，请使用 UTF-8 或 GBK/GB18030 编码。") from error
+
+
+def read_srt_text(path: Path) -> str:
+    """读取本地 SRT 文件，自动兼容 UTF-8 BOM 与 GBK/GB18030 编码。"""
+    return decode_srt_bytes(path.read_bytes())
+
+
+def _validate_srt_cue_content(raw_content: str) -> None:
+    """轻量校验字幕块正文，拦截被吞入正文的损坏时间轴或孤立 `-->` 行。"""
+    lines = raw_content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for index, line in enumerate(lines):
+        if "-->" in line:
+            raise ValueError("SRT 字幕包含损坏的时间轴或格式异常的字幕块。")
+        if _SRT_INDEX_LINE_RE.match(line) and index + 1 < len(lines):
+            next_line = lines[index + 1]
+            if _SRT_BROKEN_TIMESTAMP_LINE_RE.search(next_line):
+                raise ValueError("SRT 字幕包含损坏的时间轴或格式异常的字幕块。")
+
+
+def _clean_srt_cue_text(raw_content: str) -> str:
+    """移除常见 ASS 样式标签与 HTML 字幕格式标签，同时保留普通 `<`/`>` 数学表达式。"""
+    normalized = raw_content.replace("\r\n", "\n").replace("\r", "\n")
+    without_ass = _ASS_OVERRIDE_TAG_RE.sub("", normalized)
+    with_breaks = _HTML_BR_TAG_RE.sub("\n", without_ass)
+    without_html = _HTML_SUBTITLE_TAG_RE.sub("", with_breaks)
+    return without_html.strip()
+
+
+def parse_srt_transcript(content: str | bytes) -> Transcript:
+    """将非空 SRT 文本或字节流转换为按时间稳定排序的中文 ``Transcript``。"""
+    if isinstance(content, bytes):
+        text_content = decode_srt_bytes(content)
+    elif isinstance(content, str):
+        text_content = content.lstrip("\ufeff")
+    else:
+        raise ValueError("SRT 字幕内容必须是文本或字节流。")
+
+    try:
+        subtitles = list(srt.parse(text_content))
+    except (srt.SRTParseError, OverflowError, ValueError) as error:
+        raise ValueError(f"SRT 字幕格式无效，无法解析时间轴或字幕块：{error}") from error
+
+    ordered_items: list[tuple[float, float, int, str]] = []
+    for original_index, item in enumerate(subtitles):
+        _validate_srt_cue_content(item.content)
+        cleaned_text = _clean_srt_cue_text(item.content)
+        if not cleaned_text or item.end <= item.start:
+            continue
+        start_seconds = item.start.total_seconds()
+        end_seconds = item.end.total_seconds()
+        ordered_items.append((start_seconds, end_seconds, original_index, cleaned_text))
+
+    if not ordered_items:
+        raise ValueError("字幕中没有有效时间片段。")
+
+    ordered_items.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
     segments = [
         TranscriptSegment(
-            start_seconds=item.start.total_seconds(),
-            end_seconds=item.end.total_seconds(),
-            text=item.content.strip(),
+            start_seconds=start_seconds,
+            end_seconds=end_seconds,
+            text=cleaned_text,
         )
-        for item in subtitles
-        if item.content.strip() and item.end > item.start
+        for start_seconds, end_seconds, _, cleaned_text in ordered_items
     ]
-    if not segments:
-        raise ValueError("字幕中没有有效时间片段。")
     return Transcript(language="zh", segments=segments)
 
 

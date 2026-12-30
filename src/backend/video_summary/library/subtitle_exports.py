@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from html import escape
+import math
 import re
 
 import srt
@@ -18,13 +19,21 @@ def render_webvtt(segments: list[TranscriptSegmentDTO]) -> str:
     """将带时间轴的转写分段转换为 UTF-8 WebVTT 文本。"""
     cues = ["WEBVTT"]
     for segment in segments:
+        window = _valid_time_window(segment, require_positive_duration=False)
+        if window is None:
+            continue
+        if not isinstance(segment.text, str) or not segment.text.strip():
+            continue
+        start_seconds, end_seconds = window
         visual_cues = _split_visual_cues(segment.text)
+        if not visual_cues:
+            continue
         total_characters = sum(len(cue) for cue in visual_cues)
-        elapsed = segment.start_seconds
-        duration = segment.end_seconds - segment.start_seconds
+        elapsed = start_seconds
+        duration = end_seconds - start_seconds
         for index, cue_text in enumerate(visual_cues):
             cue_end = (
-                segment.end_seconds
+                end_seconds
                 if index == len(visual_cues) - 1
                 else elapsed + duration * len(cue_text) / total_characters
             )
@@ -41,19 +50,64 @@ def render_webvtt(segments: list[TranscriptSegmentDTO]) -> str:
 
 def render_srt(segments: list[TranscriptSegmentDTO]) -> str:
     """将工作区标准转写渲染为 UTF-8 SRT。"""
-    subtitles = [
-        srt.Subtitle(
-            index=index,
-            start=timedelta(seconds=segment.start_seconds),
-            end=timedelta(seconds=segment.end_seconds),
-            content=segment.text.strip(),
+    subtitles: list[srt.Subtitle] = []
+    for segment in segments:
+        window = _valid_time_window(segment, require_positive_duration=True)
+        if window is None:
+            continue
+        content = _sanitize_srt_text(segment.text)
+        if not content:
+            continue
+        start_seconds, end_seconds = window
+        subtitles.append(
+            srt.Subtitle(
+                index=len(subtitles) + 1,
+                start=timedelta(seconds=start_seconds),
+                end=timedelta(seconds=end_seconds),
+                content=content,
+            )
         )
-        for index, segment in enumerate(segments, start=1)
-        if segment.text.strip() and segment.end_seconds > segment.start_seconds
-    ]
     if not subtitles:
         raise ValueError("转写中没有可导出的字幕片段。")
     return srt.compose(subtitles)
+
+
+def _valid_time_window(
+    segment: TranscriptSegmentDTO,
+    *,
+    require_positive_duration: bool,
+) -> tuple[float, float] | None:
+    """校验并规范化字幕片段时间窗；忽略 bool、非有限值、倒置或无效区间。"""
+    raw_start = segment.start_seconds
+    raw_end = segment.end_seconds
+    if (
+        isinstance(raw_start, bool)
+        or isinstance(raw_end, bool)
+        or not isinstance(raw_start, (int, float))
+        or not isinstance(raw_end, (int, float))
+    ):
+        return None
+    start = float(raw_start)
+    end = float(raw_end)
+    if not (math.isfinite(start) and math.isfinite(end)):
+        return None
+    if end < start:
+        return None
+    start = max(0.0, start)
+    if end < start:
+        return None
+    if require_positive_duration and end <= start:
+        return None
+    return start, end
+
+
+def _sanitize_srt_text(text: object) -> str:
+    """折叠正文中的空行（`\\n\\n`），防止单个 SRT 字幕块被意外截断。"""
+    if not isinstance(text, str):
+        return ""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.strip() for line in normalized.split("\n") if line.strip()]
+    return "\n".join(lines)
 
 
 def _split_visual_cues(text: str) -> list[str]:
@@ -84,8 +138,8 @@ def _split_long_phrase(phrase: str) -> list[str]:
 
 
 def _format_timestamp(seconds: float) -> str:
-    if not isinstance(seconds, int | float) or seconds < 0:
-        raise ValueError("字幕时间必须是非负数。")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("字幕时间必须是非负有限数字。")
     total_milliseconds = round(seconds * 1000)
     hours, remainder = divmod(total_milliseconds, 3_600_000)
     minutes, remainder = divmod(remainder, 60_000)

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 from string import Template
 
 from backend.shared.llm.output_language import build_output_language_rule
@@ -136,23 +137,35 @@ TRANSCRIPT_DOCUMENT_SUMMARY_PROMPT_TEMPLATE = (
 )
 
 
-def format_timestamp(seconds: float) -> str:
-    """把秒数格式化为 `HH:MM:SS` 或 `MM:SS` 文本。
+def format_timestamp(seconds: float, include_ms: bool = False) -> str:
+    """把秒数格式化为 `HH:MM:SS` 或 `MM:SS` 文本（可选带 3 位毫秒）。
 
-    负数会被夹到 0；超过一小时时切换到 `HH:MM:SS` 形态。
+    负数会被夹到 0；超过一小时时切换到 `HH:MM:SS`（支持 2 位及以上小时，如 `100:00:05.000`）。
 
     Args:
         seconds: 时间长度（秒）。
+        include_ms: 是否保留 3 位毫秒（`MM:SS.mmm` / `HH:MM:SS.mmm`）。
 
     Returns:
         格式化后的时间字符串。
     """
-    total_seconds = max(0, int(seconds))
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
+        raise ValueError("时间戳必须是有限数字。")
+    if not include_ms:
+        total_seconds = max(0, int(seconds))
+        minutes, remaining_seconds = divmod(total_seconds, 60)
+        hours, minutes = divmod(minutes, 60)
+        if hours:
+            return f"{hours:02d}:{minutes:02d}:{remaining_seconds:02d}"
+        return f"{minutes:02d}:{remaining_seconds:02d}"
+
+    total_milliseconds = max(0, round(float(seconds) * 1000))
+    total_seconds, milliseconds = divmod(total_milliseconds, 1000)
     minutes, remaining_seconds = divmod(total_seconds, 60)
     hours, minutes = divmod(minutes, 60)
     if hours:
-        return f"{hours:02d}:{minutes:02d}:{remaining_seconds:02d}"
-    return f"{minutes:02d}:{remaining_seconds:02d}"
+        return f"{hours:02d}:{minutes:02d}:{remaining_seconds:02d}.{milliseconds:03d}"
+    return f"{minutes:02d}:{remaining_seconds:02d}.{milliseconds:03d}"
 
 
 def chunk_segments(segments: list[TranscriptSegment], max_chars: int = 12000) -> list[list[TranscriptSegment]]:

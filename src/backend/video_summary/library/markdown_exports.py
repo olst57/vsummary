@@ -6,6 +6,7 @@ Markdown 文本；同时附带强类型校验，缺字段时抛出 `ValueError`�
 
 from __future__ import annotations
 
+import math
 from typing import Any
 import re
 
@@ -49,6 +50,10 @@ _ZH_KNOWLEDGE_CARD_KIND_LABELS: dict[str, str] = {
 }
 _TRANSCRIPT_TITLE_PATTERN = re.compile(r"# .+ (转写稿|Transcript)")
 _TRANSCRIPT_SECTIONS = ("## 原文转写", "## Transcript")
+_TRANSCRIPT_SEGMENT_HEADER_PATTERN = re.compile(
+    r"^###\s+(?P<start>(?:\d{2,}:)?\d{2}:\d{2}(?:\.\d{1,3})?)\s*-\s*(?P<end>(?:\d{2,}:)?\d{2}:\d{2}(?:\.\d{1,3})?)\s*$"
+)
+_DETAILS_TAG_PATTERN = re.compile(r"<(/?details\b[^>]*)>", re.IGNORECASE)
 _CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 _LATIN = re.compile(r"[A-Za-z]")
 
@@ -72,12 +77,13 @@ def _flatten_text(value: object) -> str:
     return ""
 
 
-def render_transcript_markdown(payload: dict[str, Any]) -> str:
+def render_transcript_markdown(payload: dict[str, Any], include_ms: bool = False) -> str:
     """把转写制品渲染为带时间戳小节的 Markdown。
 
     Args:
         payload: 包含 `title`、`language`（可选）、`duration_seconds`（可选）、
             `segments` 的字典，每个 segment 至少含 `start_seconds`/`end_seconds`/`text`。
+        include_ms: 是否在段落时间标题中包含 3 位毫秒精度。
 
     Returns:
         以 `\\n` 结尾的 Markdown 字符串。
@@ -85,7 +91,7 @@ def render_transcript_markdown(payload: dict[str, Any]) -> str:
     Raises:
         ValueError: 必填字段缺失或类型不匹配时抛出，错误信息含字段路径。
     """
-    title = _require_text(payload.get("title"), "title")
+    title = flatten_single_line(_require_text(payload.get("title"), "title"))
     segments = _require_list(payload.get("segments"), "segments")
 
     labels = _LABELS[_content_language([item.get("text") for item in segments if isinstance(item, dict)])]
@@ -95,7 +101,7 @@ def render_transcript_markdown(payload: dict[str, Any]) -> str:
     if isinstance(language, str) and language.strip():
         lines.append(f"- {labels['language']}{colon}{language.strip()}")
     duration = payload.get("duration_seconds")
-    if isinstance(duration, int | float):
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration):
         lines.append(f"- {labels['duration']}{colon}{format_timestamp(float(duration))}")
     if len(lines) > 2:
         lines.append("")
@@ -108,7 +114,9 @@ def render_transcript_markdown(payload: dict[str, Any]) -> str:
         start = _require_number(item.get("start_seconds"), f"segments[{index}].start_seconds")
         end = _require_number(item.get("end_seconds"), f"segments[{index}].end_seconds")
         text = _require_text(item.get("text"), f"segments[{index}].text")
-        lines.append(f"### {format_timestamp(start)} - {format_timestamp(end)}")
+        lines.append(
+            f"### {format_timestamp(start, include_ms=include_ms)} - {format_timestamp(end, include_ms=include_ms)}"
+        )
         lines.append(text)
         lines.append("")
 
@@ -124,19 +132,18 @@ def parse_transcript_markdown(markdown: str) -> list[dict[str, object]]:
     if section is None:
         raise ValueError("缺少 '## 原文转写' 标题。")
     start = lines.index(section) + 1
-    header = re.compile(r"^### (?P<start>\d{2}:\d{2}(?::\d{2})?) - (?P<end>\d{2}:\d{2}(?::\d{2})?)$")
     segments: list[dict[str, object]] = []
     index = start
     while index < len(lines):
         if not lines[index].strip():
             index += 1
             continue
-        match = header.fullmatch(lines[index])
+        match = _TRANSCRIPT_SEGMENT_HEADER_PATTERN.fullmatch(lines[index])
         if match is None:
             raise ValueError(f"原文转写第 {index + 1} 行必须是 '### 00:00 - 00:00'。")
         index += 1
         text_lines: list[str] = []
-        while index < len(lines) and not lines[index].startswith("### "):
+        while index < len(lines) and _TRANSCRIPT_SEGMENT_HEADER_PATTERN.fullmatch(lines[index]) is None:
             text_lines.append(lines[index])
             index += 1
         while text_lines and not text_lines[0].strip():
@@ -151,14 +158,31 @@ def parse_transcript_markdown(markdown: str) -> list[dict[str, object]]:
         if end_seconds < start_seconds:
             raise ValueError(f"时间段 {match.group('start')} - {match.group('end')} 的结束时间不能早于开始时间。")
         segments.append({"start_seconds": start_seconds, "end_seconds": end_seconds, "text": text})
+    if not segments:
+        raise ValueError("转写稿中至少需要一个有效时间段。")
     return segments
 
 
 def _parse_timestamp(value: str) -> float:
-    parts = [int(part) for part in value.split(":")]
+    if "." in value:
+        main_part, frac_part = value.split(".", 1)
+        if not frac_part or len(frac_part) > 3 or not frac_part.isdigit():
+            raise ValueError(f"无效的时间戳格式：{value}")
+        milliseconds = int(frac_part.ljust(3, "0"))
+    else:
+        main_part = value
+        milliseconds = 0
+    parts = [int(part) for part in main_part.split(":")]
     if len(parts) == 2:
-        return float(parts[0] * 60 + parts[1])
-    return float(parts[0] * 3600 + parts[1] * 60 + parts[2])
+        hours = 0
+        minutes, seconds = parts
+    elif len(parts) == 3:
+        hours, minutes, seconds = parts
+    else:
+        raise ValueError(f"无效的时间戳格式：{value}")
+    if not (0 <= minutes < 60 and 0 <= seconds < 60):
+        raise ValueError(f"时间戳分钟或秒数超出合法范围（0-59）：{value}")
+    return float(hours * 3600 + minutes * 60 + seconds) + milliseconds / 1000.0
 
 
 def render_knowledge_cards_markdown(payload: dict[str, Any]) -> str:
@@ -299,7 +323,7 @@ def render_mixed_overview_markdown(summary_payload: dict[str, Any], transcript_p
     Raises:
         ValueError: 必填字段缺失或类型不匹配时抛出。
     """
-    title = _require_text(summary_payload.get("title"), "title")
+    title = flatten_single_line(_require_text(summary_payload.get("title"), "title"))
     chapters = _require_list(summary_payload.get("chapters"), "chapters")
     transcript_segments = _require_list(transcript_payload.get("segments"), "segments")
 
@@ -418,7 +442,7 @@ def _render_mixed_chapter(
     Raises:
         ValueError: 必填字段缺失或类型不匹配时抛出。
     """
-    title = _require_text(chapter.get("title"), f"chapters[{index}].title")
+    title = flatten_single_line(_require_text(chapter.get("title"), f"chapters[{index}].title"))
     start = _require_number(chapter.get("start_seconds"), f"chapters[{index}].start_seconds")
     end = _require_number(chapter.get("end_seconds"), f"chapters[{index}].end_seconds")
     summary = _require_text(chapter.get("summary"), f"chapters[{index}].summary")
@@ -450,12 +474,19 @@ def _render_mixed_chapter(
             ]
         )
         for segment in chapter_segments:
+            safe_text = _sanitize_mixed_segment_text(segment["text"])
             lines.append(
                 f"- {format_timestamp(segment['start_seconds'])} - "
-                f"{format_timestamp(segment['end_seconds'])} {segment['text']}"
+                f"{format_timestamp(segment['end_seconds'])} {safe_text}"
             )
         lines.extend(["", "</details>", ""])
     return lines
+
+
+def _sanitize_mixed_segment_text(text: str) -> str:
+    """将混合总览折叠区中的转写片段压成单行并转义 `<details>` / `</details>` 标签。"""
+    flattened = flatten_single_line(text)
+    return _DETAILS_TAG_PATTERN.sub(r"&lt;\1&gt;", flattened)
 
 
 def _segments_in_range(segments: list[object], start: float, end: float) -> list[dict[str, Any]]:
@@ -507,7 +538,7 @@ def _require_text(value: object, label: str) -> str:
 
 
 def _require_number(value: object, label: str) -> float:
-    """校验 `value` 是 `int` 或 `float`，并归一为 `float`。
+    """校验 `value` 是有限的 `int` 或 `float`（不含 `bool`），并归一为 `float`。
 
     Args:
         value: 待校验值。
@@ -517,10 +548,10 @@ def _require_number(value: object, label: str) -> float:
         转成 `float` 后的值。
 
     Raises:
-        ValueError: `value` 不是 `int`/`float`（不含 `bool`）时抛出。
+        ValueError: `value` 不是有限数字或为 `bool` 时抛出。
     """
-    if not isinstance(value, int | float):
-        raise ValueError(f"{label} 必须是数字。")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{label} 必须是数字（不能是布尔值或非有限值）。")
     return float(value)
 
 
